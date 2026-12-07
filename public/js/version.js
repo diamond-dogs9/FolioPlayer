@@ -2,7 +2,7 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
-    version: '1.5.0',
+    version: '1.0.2',
     date: '2026-12-07',
     note: 'FolioPlayer is now an Android app, with a real phone layout. On Windows it stays an app you install from Chrome or Edge.',
     new: [
