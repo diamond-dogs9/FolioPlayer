@@ -39,8 +39,10 @@ export async function savedCount() { return (await db.keys('lyrics')).length; }
 export async function resolveLyrics(t) {
   const file = t.lyrics ? { raw: t.lyrics, source: t.lyricsSrc || 'file' } : null;
   const saved = await savedLyrics(t);
-  const pick = [file, saved && { raw: saved.raw, source: 'saved', from: saved.source }].filter(Boolean)
-    .sort((a, b) => isSynced(b.raw) - isSynced(a.raw))[0];
+  // lyrics you saved (found, pasted or loaded) are your choice, so they win over the file's own;
+  // otherwise synced lyrics win over plain ones
+  const pick = saved ? { raw: saved.raw, source: 'saved', from: saved.source }
+    : file;
   if (!pick) return { lyrics: null, source: null, saved: null };
   return { lyrics: parseLyrics(pick.raw), source: pick.source, from: pick.from, synced: isSynced(pick.raw), saved };
 }

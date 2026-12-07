@@ -64,6 +64,7 @@ const installed = () => NATIVE || (isStandalone() && !PHONE) || (LOCAL && localS
 
 // ---------- versions ----------
 const RELEASES = self.FOLIO_RELEASES || [];
+const ANDROID_KNOWN = self.FOLIO_ANDROID_KNOWN || [];
 const VERSION = self.FOLIO_VERSION || '1.0.0';
 const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
 const day = d => new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -238,13 +239,25 @@ async function enterFromLanding() {
 
 const setNote = t => { const n = $('.landing .note'); if (n) { n.textContent = t; gsap.fromTo(n, { autoAlpha: 0, y: 4 }, { autoAlpha: 1, y: 0, duration: 0.6 }); } };
 
+// Android beta: the known problems, said plainly once per version
+function showAndroidBeta() {
+  if (!NATIVE || !ANDROID_KNOWN.length || localStorage.getItem('folio.betaSeen') === VERSION) return;
+  localStorage.setItem('folio.betaSeen', VERSION);
+  const { el, close } = panel(`
+    <div class="eyebrow">Folio on Android · beta</div>
+    <h2 class="s">Not stable yet</h2>
+    <p class="rnote">The Android app is still a beta. Windows is the stable version. These problems are known and being worked on:</p>
+    <ul class="known">${ANDROID_KNOWN.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+    <button class="btn" data-close>Got it</button>`, 'beta');
+}
+
 function renderLanding() {
   // The web only offers the download: any other address or hash lands here, cleaned up
   const clean = () => { if (location.pathname !== '/' || location.search || location.hash) history.replaceState(null, '', '/'); };
   clean();
   window.addEventListener('hashchange', clean);
   const win = `<button class="get" data-act="install">${icon.desktop(22)}<span class="gt"><span class="gn">Windows</span><span class="gs">Install from Chrome or Edge</span></span></button>`;
-  const droid = `<a class="get" data-act="android" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">${icon.phone(22)}<span class="gt"><span class="gn">Android</span><span class="gs">Download the app from GitHub</span></span></a>`;
+  const droid = `<a class="get" data-act="android" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">${icon.phone(22)}<span class="gt"><span class="gn">Android</span><span class="gs">Beta · download from GitHub</span></span></a>`;
   app.innerHTML = `
   <div class="landing">
     <header><div class="s brand">FolioPlayer</div></header>
@@ -253,6 +266,7 @@ function renderLanding() {
         <h1 class="s">Your FLAC library, in one quiet place.</h1>
         <p class="lede">A calm music player for the music you already have. No accounts, no streaming, just your files.</p>
         <div class="gets">${PHONE ? droid + win : win + droid}</div>
+        <p class="beta"><b>Android is a beta and not stable yet.</b> It works, but expect rough edges: see the known issues in Updates. Windows is the stable version.</p>
         <div class="actions">
           <button class="btn ghost" data-act="how">How it works</button>
           <button class="btn ghost" data-act="terms">Terms of Service</button>
@@ -266,7 +280,8 @@ function renderLanding() {
         <div class="step"><span>03</span>Press play</div>
       </div>
     </div>
-    ${RELEASES.length ? `<section class="updates"><div class="eyebrow">Updates</div>${RELEASES.map(releaseHTML).join('')}</section>` : ''}
+    ${RELEASES.length ? `<section class="updates"><div class="eyebrow">Updates</div>${RELEASES.map(releaseHTML).join('')}
+      ${ANDROID_KNOWN.length ? `<div class="rel"><div class="rv"><span class="mo">Android</span><span>Beta · known issues</span></div><div class="rl"><ul>${ANDROID_KNOWN.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div></div>` : ''}</section>` : ''}
     <footer>
       <p><b>Windows:</b> installs from Chrome or Edge, which are the only browsers that can open a music folder. <b>Android:</b> an app you install from GitHub. iPhone is not supported yet.</p>
       <p><b>Non-commercial.</b> FolioPlayer is a personal project, free, with no ads or tracking, and it will not become a paid product unless something outside our control changes.</p>
@@ -579,8 +594,9 @@ function mountView(main, r) {
 // ---------- Folio Engine in Settings ----------
 let dictCached = false;
 function dictState() {
-  if (dictionaryLoaded() || dictCached) return `<span class="ready">${icon.check()}Ready</span>`;
-  return `<button class="btn ghost sm" data-set="dict">Open now</button>`;
+  if (dictionaryLoaded() || dictCached) return `<span class="ready">${icon.check()}Installed</span>`;
+  // the installed app downloads it by itself; this button is only a fallback when that did not finish
+  return `<button class="btn ghost sm" data-set="dict">Download now</button>`;
 }
 async function refreshEngineRows() {
   dictCached = await dictionaryCached().catch(() => false);
@@ -768,7 +784,7 @@ function viewSettings() {
     <div class="set" data-in><div class="grow"><div class="t">Hide duplicates</div><div class="m dup">${dupLine}</div></div>${toggleBtn('dedupe', settings.dedupe)}</div>
     <div class="label gap" data-in>${NATIVE ? 'Folio Engine M' : 'Folio Engine'}</div>
     <p class="note-line" data-in>${NATIVE ? 'Folio Engine M is the phone side of Folio Engine. Move saved lyrics to and from your PC with Export and Import.' : 'Folio Engine M, its phone side, uses the same lyrics. Move them with Export and Import.'}</p>
-    <div class="set" data-in><div class="grow"><div class="t">Romaji dictionary</div><div class="m">Japanese · 18 MB · works offline once opened</div></div><span data-dict>${dictState()}</span></div>
+    <div class="set" data-in><div class="grow"><div class="t">Romaji dictionary</div><div class="m">Japanese · 18 MB · ${NATIVE ? 'not available on Android yet' : 'comes with the installed app, works offline'}</div></div><span data-dict>${dictState()}</span></div>
     <div class="set" data-in><div class="grow"><div class="t">Korean romaja</div><div class="m">Built in · no download</div></div><span class="ready">${icon.check()}Ready</span></div>
     <div class="set" data-in><div class="grow"><div class="t">Saved lyrics</div><div class="m" data-savedcount>Counting…</div></div><button class="btn ghost sm" data-set="import">Import</button><button class="btn ghost sm" data-set="export">Export</button></div>
     <div class="set" data-in><div class="grow"><div class="t">Find lyrics automatically</div><div class="m">${settings.autoLyrics ? 'On: songs without lyrics are looked up when you open Lyrics' : 'Off: search only when you tap Find lyrics'}</div></div>${toggleBtn('autoLyrics', settings.autoLyrics)}</div>
@@ -997,7 +1013,8 @@ function bindSearch(input) {
 // Play and pause sit in one button; CSS swaps them by state, so they can never overlap.
 function ppHTML(attr, sizePx) {
   const i = sizePx > 64 ? 28 : 24;
-  return `<button class="ib pp" ${attr} aria-label="Play" style="width:${sizePx}px;height:${sizePx}px"><span class="i-play">${icon.play(i)}</span><span class="i-pause">${icon.pause(i)}</span></button>`;
+  // size comes from the stylesheet (in rem), so it scales with the interface and never jumps
+  return `<button class="ib pp" ${attr} aria-label="Play"><span class="i-play">${icon.play(i)}</span><span class="i-pause">${icon.pause(i)}</span></button>`;
 }
 
 function syncPP() {
@@ -1034,7 +1051,8 @@ function bindDock() {
   });
 }
 
-function press(el) { gsap.fromTo(el, { scale: 0.93 }, { scale: 1, duration: 0.6, overwrite: true }); }
+// one press animation, scaled from the centre, and the button's own transform is cleared after
+function press(el) { gsap.fromTo(el, { scale: 0.94 }, { scale: 1, duration: 0.45, ease: 'cozy', overwrite: true, transformOrigin: '50% 50%', clearProps: 'transform' }); }
 
 let scrubTo = null;
 function bindSeek(el) {
@@ -1268,7 +1286,8 @@ function lyricsCol(t, ly) {
   else body = `<div class="viewport"><div class="list">${ly.lines.map((l, i) => `<div class="s ln" data-i="${i}">${line(l, i)}</div>`).join('')}</div></div>`;
   const off = stage?.offset || 0;
   const timing = ly?.synced ? `<span class="loff"><button class="ib" data-off="-0.5" aria-label="Lyrics earlier">−0.5</button><span class="mo" data-offv>${offLabel(off)}</span><button class="ib" data-off="0.5" aria-label="Lyrics later">+0.5</button></span>` : '';
-  const src = ly && stage?.lsrc ? `<div class="lsrc"><span>${esc(sourceText(stage.lsrc))}</span>${timing}</div>` : '';
+  const find = `<button class="textlink lfind" data-s="find">${icon.search(14)}Find other lyrics</button>`;
+  const src = ly && stage?.lsrc ? `<div class="lsrc"><span class="lsrc-t">${esc(sourceText(stage.lsrc))} · ${find}</span>${timing}</div>` : '';
   const a = lib.albumMap.get(t.albumKey);
   return `<div class="lhead">${cover(a)}<div><div class="t">${esc(t.title)}</div><div class="m">${esc(t.artist)} · ${esc(t.album)}</div></div></div><div class="eyebrow">Lyrics · ${esc(t.title)}</div>${body}${src}`;
 }
@@ -1561,9 +1580,9 @@ function paintLyrics(time) {
   for (let i = from; i < to; i++) {
     const d = Math.abs(i - idx);
     gsap.to(lines[i], {
-      opacity: i === idx ? 1 : idx < 0 && i === 0 ? 0.5 : d === 1 ? 0.5 : d === 2 ? 0.3 : 0.16,
+      opacity: i === idx ? 1 : idx < 0 && i === 0 ? 0.45 : d === 1 ? 0.42 : d === 2 ? 0.24 : 0.12,
       // past and coming lines soften a little more the further they are from the one being sung
-      ...(SOFT_LYRICS ? { filter: `blur(${i === idx ? 0 : idx < 0 && i === 0 ? 0.6 : d === 1 ? 0.6 : d === 2 ? 1.1 : 1.6}px)` } : {}),
+      ...(SOFT_LYRICS ? { filter: `blur(${i === idx ? 0 : idx < 0 && i === 0 ? 1 : d === 1 ? 1.2 : d === 2 ? 2.2 : 3}px)` } : {}),
       scale: i === idx ? FOCUS_SCALE() : 1,
       color: i === idx ? '#A9BDAE' : '#E6E6E3',
       duration: dur, overwrite: true,
@@ -1962,6 +1981,7 @@ async function startApp() {
   await restore();
   renderShell();
   readyResolve();
+  setTimeout(showAndroidBeta, 1600);
   // kanji titles become searchable by romaji once the dictionary is on this device
   if (lib.songs.some(t => /[\u4e00-\u9fff]/.test(t.title + t.artist + t.album))) {
     dictionaryCached().then(ok => ok && (window.requestIdleCallback || setTimeout)(() => loadTokenizer().then(() => setSearchRomanizer(romanizeText)).catch(() => {}), { timeout: 4000 }));

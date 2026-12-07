@@ -15,9 +15,25 @@ const SHELL = [
   '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png', '/icons/favicon-48.png', '/icons/monochrome-512.png',
 ];
 
+// The romaji dictionary installs with the app, so Japanese lyrics work offline from the first day
+const DICT_FILES = ['base', 'cc', 'check', 'tid', 'tid_map', 'tid_pos', 'unk', 'unk_char', 'unk_compat', 'unk_invoke', 'unk_map', 'unk_pos']
+  .map(n => `/vendor/kuromoji/dict/${n}.dat.gz`).concat('/vendor/kuromoji/kuromoji.js');
+async function cacheDictionary() {
+  const c = await caches.open(DICT);
+  for (const url of DICT_FILES) {
+    if (await c.match(url)) continue; // already here from an earlier version: never downloaded twice
+    const r = await fetch(url, { cache: 'reload' });
+    if (r.ok) await c.put(url, r);
+  }
+}
+
 self.addEventListener('install', e => {
   // fetch fresh copies, never from the HTTP cache, so a new version is complete
-  e.waitUntil(caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
+  e.waitUntil(
+    caches.open(VERSION).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))))
+      .then(() => cacheDictionary().catch(() => { /* offline: Settings offers it again */ }))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener('activate', e => {
