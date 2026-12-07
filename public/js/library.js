@@ -1,0 +1,408 @@
+// Library: music sources, scanning, album grouping and file access.
+import { db } from './db.js';
+import { readMeta, isAudio } from './meta.js';
+
+const TONES = ['#38383C', '#2D2D30', '#45454A', '#34343A', '#3E3E42', '#2A2A2D', '#4A4A4F', '#323236', '#404044', '#2F2F33'];
+const COVER_NAMES = ['cover', 'folder', 'front', 'album', 'artwork'];
+
+export const lib = {
+  tracks: new Map(),   // id -> track
+  albums: [],          // sorted list
+  albumMap: new Map(), // key -> album
+  artists: [],         // [{name, albums}]
+  root: null,          // FileSystemDirectoryHandle
+  rootName: '',
+  coverUrls: new Map(),
+  memFiles: new Map(), // id -> File (drops without a handle, not persisted)
+  songs: [],           // every visible song, in album order
+  folders: [],         // [{ dir, name, parent, tracks }]
+  hidden: 0,           // duplicates kept out of sight
+  copies: new Map(),   // visible track id -> hidden copies of it
+  dedupe: true,
+};
+
+const SCHEMA = 2; // bump when the cached track shape changes, forces a re-read
+
+const dirCache = new Map();
+
+export const supportsFolders = 'showDirectoryPicker' in window;
+
+// ---------- permissions ----------
+export async function permission(handle, request = false) {
+  if (!handle?.queryPermission) return 'granted';
+  const opts = { mode: 'read' };
+  let state = await handle.queryPermission(opts);
+  if (state === 'prompt' && request) state = await handle.requestPermission(opts);
+  return state;
+}
+
+// ---------- load cached library ----------
+export async function loadCached() {
+  const [tracks, root] = await Promise.all([db.all('tracks'), db.get('kv', 'root')]);
+  lib.root = root || null;
+  lib.rootName = root?.name || '';
+  lib.tracks = new Map(tracks.map(t => [t.id, t]));
+  rebuild();
+}
+
+export async function setRoot(handle) {
+  const prev = lib.root;
+  lib.root = handle;
+  lib.rootName = handle.name;
+  dirCache.clear();
+  await db.set('kv', 'root', handle);
+  if (prev && !(await prev.isSameEntry?.(handle))) {
+    const old = [...lib.tracks.values()].filter(t => t.src === 'root').map(t => t.id);
+    old.forEach(id => lib.tracks.delete(id));
+    await db.delMany('tracks', old);
+  }
+}
+
+// ---------- scanning ----------
+async function walk(dir, path, out, onFound) {
+  const files = [];
+  const lrc = new Map();
+  const covers = [];
+  for await (const entry of dir.values()) {
+    if (entry.name.startsWith('.')) continue;
+    if (entry.kind === 'directory') {
+      dirCache.set([...path, entry.name].join('/'), entry);
+      await walk(entry, [...path, entry.name], out, onFound);
+    } else {
+      const lower = entry.name.toLowerCase();
+      if (isAudio(lower)) files.push(entry);
+      else if (lower.endsWith('.lrc')) lrc.set(lower.slice(0, -4), entry);
+      else if (/\.(jpe?g|png|webp)$/.test(lower) && COVER_NAMES.includes(lower.replace(/\.[^.]+$/, ''))) covers.push(entry);
+    }
+  }
+  for (const f of files) {
+    const base = f.name.toLowerCase().replace(/\.[^.]+$/, '');
+    out.push({ handle: f, path: [...path, f.name], lrc: lrc.get(base) || null, cover: covers[0] || null });
+    onFound?.(out.length);
+  }
+}
+
+function fallbackFromPath(t, segs) {
+  const file = segs[segs.length - 1];
+  const dirName = segs.length > 1 ? segs[segs.length - 2] : '';
+  const parent = segs.length > 2 ? segs[segs.length - 3] : '';
+  let title = file.replace(/\.[^.]+$/, '');
+  const num = title.match(/^(\d{1,3})[\s.\-_]+(.+)$/);
+  if (num) { t.track ||= parseInt(num[1]); title = num[2]; }
+  t.title ||= title.trim();
+  t.album ||= dirName || 'Loose files';
+  t.artist ||= parent || 'Unknown artist';
+}
+
+function albumKeyOf(t) {
+  return (t.album || '').toLowerCase().trim() + '|' + (t.albumArtist || t.dir || '').toLowerCase().trim();
+}
+
+async function toCoverBlob(pic) {
+  try {
+    const blob = pic instanceof Blob ? pic : new Blob([pic.data], { type: pic.mime });
+    const bmp = await createImageBitmap(blob, { resizeWidth: 640, resizeQuality: 'high' });
+    const ratio = bmp.height / bmp.width;
+    const canvas = new OffscreenCanvas(640, Math.round(640 * ratio));
+    canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    bmp.close();
+    return await canvas.convertToBlob({ type: 'image/webp', quality: 0.86 });
+  } catch {
+    return pic instanceof Blob ? pic : new Blob([pic.data], { type: pic.mime });
+  }
+}
+
+async function buildTrack(file, id, src, segs, extra = {}) {
+  const m = await readMeta(file);
+  const t = {
+    id, src, path: segs, name: file.name, size: file.size, mtime: file.lastModified,
+    dir: segs.slice(0, -1).join('/') || src,
+    format: m.format, title: m.title, artist: m.artist, albumArtist: m.albumArtist, album: m.album,
+    year: m.year, track: m.track, disc: m.disc, duration: m.duration,
+    sampleRate: m.sampleRate, bitDepth: m.bitDepth, channels: m.channels,
+    lyrics: m.lyrics || '', lyricsSrc: m.lyrics ? 'tags' : '', md5: m.md5, addedAt: Date.now(), v: SCHEMA,
+  };
+  fallbackFromPath(t, segs);
+  if (extra.lrc) {
+    try {
+      const text = await (await extra.lrc.getFile()).text();
+      if (text.trim() && (!t.lyrics || /\[\d+:\d+/.test(text))) { t.lyrics = text; t.lyricsSrc = 'lrc'; }
+    } catch { /* ignore */ }
+  }
+  t.albumKey = albumKeyOf(t);
+  return { track: t, picture: m.picture };
+}
+
+// Scans the linked folder. Unchanged files keep their cached tags.
+export async function scanRoot(onProgress) {
+  if (!lib.root) return;
+  const found = [];
+  onProgress?.({ phase: 'finding', done: 0, total: 0 });
+  await walk(lib.root, [], found, n => { if (n % 25 === 0) onProgress?.({ phase: 'finding', done: n, total: 0 }); });
+
+  const seen = new Set();
+  const changed = [];
+  const covers = new Map();
+  const haveCovers = new Set(await db.keys('covers'));
+  let done = 0;
+  let flushed = 0;
+  let flushing = null;
+  // Save and show progress in batches, so the library fills in while the scan runs
+  // and an interrupted scan picks up where it stopped next time.
+  const flush = async () => {
+    if (flushing) return flushing;
+    flushing = (async () => {
+      const batch = changed.slice(flushed);
+      flushed = changed.length;
+      if (batch.length) await db.putMany('tracks', batch);
+      const pending = new Map(covers); covers.clear();
+      for (const k of pending.keys()) haveCovers.add(k);
+      await saveCovers(pending);
+      rebuild();
+      onProgress?.({ phase: 'batch', done, total: found.length });
+    })();
+    await flushing;
+    flushing = null;
+  };
+  const queue = found.slice();
+  const workers = Array.from({ length: 6 }, async () => {
+    while (queue.length) {
+      const item = queue.shift();
+      const id = 'root:' + item.path.join('/');
+      seen.add(id);
+      try {
+        const file = await item.handle.getFile();
+        const cached = lib.tracks.get(id);
+        if (cached && cached.v === SCHEMA && cached.size === file.size && cached.mtime === file.lastModified) {
+          if (!haveCovers.has(cached.albumKey) && item.cover && !covers.has(cached.albumKey)) covers.set(cached.albumKey, item.cover);
+        } else {
+          const { track, picture } = await buildTrack(file, id, 'root', item.path, { lrc: item.lrc });
+          if (cached) track.addedAt = cached.addedAt;
+          lib.tracks.set(id, track);
+          changed.push([id, track]);
+          if (!haveCovers.has(track.albumKey) && !covers.has(track.albumKey)) {
+            if (picture) covers.set(track.albumKey, picture);
+            else if (item.cover) covers.set(track.albumKey, item.cover);
+          }
+        }
+      } catch (err) {
+        console.warn('[scan] skipped', item.path.join('/'), err);
+      }
+      done++;
+      if (done % 4 === 0 || done === found.length) onProgress?.({ phase: 'reading', done, total: found.length });
+      if (changed.length - flushed >= 20) await flush();
+    }
+  });
+  await Promise.all(workers);
+
+  const removed = [...lib.tracks.values()].filter(t => t.src === 'root' && !seen.has(t.id)).map(t => t.id);
+  removed.forEach(id => lib.tracks.delete(id));
+  await flush();
+  if (removed.length) await db.delMany('tracks', removed);
+  rebuild();
+  onProgress?.({ phase: 'done', done: found.length, total: found.length, changed: changed.length });
+}
+
+async function saveCovers(covers) {
+  const entries = [];
+  for (const [key, src] of covers) {
+    const pic = src.getFile ? await src.getFile() : src;
+    entries.push([key, await toCoverBlob(pic)]);
+    const old = lib.coverUrls.get(key);
+    if (old) { URL.revokeObjectURL(old); lib.coverUrls.delete(key); }
+  }
+  if (entries.length) await db.putMany('covers', entries);
+}
+
+// Adds single files: FileSystemFileHandles (kept across launches) or plain Files (this session only).
+export async function addFiles(items) {
+  const changed = [];
+  const covers = new Map();
+  for (const it of items) {
+    const isHandle = it.kind === 'file' && it.getFile;
+    const file = isHandle ? await it.getFile() : it;
+    if (!isAudio(file.name)) continue;
+    const id = 'file:' + file.name + ':' + file.size;
+    const { track, picture } = await buildTrack(file, id, isHandle ? 'file' : 'drop', ['Added files', file.name]);
+    if (isHandle) await db.set('kv', id, it); else lib.memFiles.set(id, file);
+    lib.tracks.set(id, track);
+    if (isHandle) changed.push([id, track]);
+    if (picture && !covers.has(track.albumKey)) covers.set(track.albumKey, picture);
+  }
+  if (changed.length) await db.putMany('tracks', changed);
+  await saveCovers(covers);
+  rebuild();
+  return changed.length;
+}
+
+// ---------- grouping ----------
+// ---------- duplicates ----------
+// Two entries are the same song when any of these match:
+//   1. FLAC audio MD5 (identical music, any tags, any path)
+//   2. byte size + duration (a plain copy of the file)
+//   3. artist + album + title + disc/track, with durations within 2 s (same song in another format)
+// The best copy stays: lossless first, then higher resolution, then the linked folder, then the shorter path.
+const norm = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/\s*(\(\d+\)|-\s*copy|copy)\s*$/, '').replace(/[^a-z0-9]+/g, '');
+const LOSSLESS = new Set(['FLAC', 'WAV', 'AIFF', 'AIF', 'ALAC']);
+const better = (a, b) =>
+  (LOSSLESS.has(b.format) - LOSSLESS.has(a.format)) ||
+  ((b.bitDepth || 16) * (b.sampleRate || 44100) - (a.bitDepth || 16) * (a.sampleRate || 44100)) ||
+  ((b.src === 'root') - (a.src === 'root')) ||
+  ((a.path?.length || 0) - (b.path?.length || 0)) ||
+  (a.name.length - b.name.length) ||
+  a.id.localeCompare(b.id);
+
+function dedupe(all) {
+  const parent = all.map((_, i) => i);
+  const find = i => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const join = (i, j) => { parent[find(i)] = find(j); };
+  const seen = new Map();
+  const link = (key, i) => { if (!key) return; seen.has(key) ? join(i, seen.get(key)) : seen.set(key, i); };
+  const byTag = new Map();
+  all.forEach((t, i) => {
+    link(t.md5 && 'm' + t.md5, i);
+    link(t.size && t.duration ? `s${t.size}|${Math.round(t.duration * 10)}` : '', i);
+    const title = norm(t.title);
+    if (!title) return;
+    const key = [norm(t.artist), norm(t.album), title, t.disc || 0, t.track || 0].join('|');
+    const near = (byTag.get(key) || []).find(j => Math.abs((all[j].duration || 0) - (t.duration || 0)) <= 2);
+    if (near !== undefined) join(i, near);
+    else byTag.set(key, [...(byTag.get(key) || []), i]);
+  });
+  const best = new Map();
+  const groups = new Map();
+  all.forEach((t, i) => {
+    const r = find(i);
+    const cur = best.get(r);
+    if (!cur || better(t, cur) < 0) best.set(r, t);
+    groups.set(r, [...(groups.get(r) || []), t]);
+  });
+  lib.copies = new Map();
+  for (const [r, t] of best) { const rest = groups.get(r).filter(x => x !== t); if (rest.length) lib.copies.set(t.id, rest); }
+  return [...best.values()];
+}
+
+export function rebuild() {
+  const all = [...lib.tracks.values()];
+  if (!lib.dedupe) lib.copies = new Map();
+  const visible = lib.dedupe ? dedupe(all) : all;
+  lib.hidden = all.length - visible.length;
+  const map = new Map();
+  for (const t of visible) {
+    let a = map.get(t.albumKey);
+    if (!a) {
+      a = { key: t.albumKey, title: t.album, artists: new Map(), albumArtist: t.albumArtist, year: t.year, tracks: [], duration: 0, size: 0, bitDepth: 0, sampleRate: 0, format: t.format, addedAt: t.addedAt };
+      map.set(t.albumKey, a);
+    }
+    a.tracks.push(t);
+    a.duration += t.duration || 0;
+    a.size += t.size || 0;
+    a.year ||= t.year;
+    a.addedAt = Math.min(a.addedAt, t.addedAt || Infinity);
+    a.artists.set(t.artist, (a.artists.get(t.artist) || 0) + 1);
+    if ((t.bitDepth || 0) * (t.sampleRate || 0) > a.bitDepth * a.sampleRate) { a.bitDepth = t.bitDepth; a.sampleRate = t.sampleRate; a.format = t.format; }
+  }
+  const albums = [...map.values()];
+  for (const a of albums) {
+    a.tracks.sort((x, y) => (x.disc || 0) - (y.disc || 0) || (x.track || 999) - (y.track || 999) || x.name.localeCompare(y.name, undefined, { numeric: true }));
+    const ranked = [...a.artists.entries()].sort((x, y) => y[1] - x[1]);
+    a.artist = a.albumArtist || (ranked.length > 2 && ranked[0][1] < a.tracks.length / 2 ? 'Various artists' : ranked[0]?.[0] || 'Unknown artist');
+    delete a.artists;
+  }
+  albums.sort((x, y) => x.artist.localeCompare(y.artist) || (x.year || '').localeCompare(y.year || '') || x.title.localeCompare(y.title));
+  albums.forEach((a, i) => { a.index = i + 1; a.tone = TONES[i % TONES.length]; });
+  lib.albums = albums;
+  lib.albumMap = new Map(albums.map(a => [a.key, a]));
+
+  const artists = new Map();
+  for (const a of albums) {
+    if (!artists.has(a.artist)) artists.set(a.artist, []);
+    artists.get(a.artist).push(a);
+  }
+  lib.artists = [...artists.entries()].map(([name, list]) => ({ name, albums: list })).sort((x, y) => x.name.localeCompare(y.name));
+  lib.songs = albums.flatMap(a => a.tracks);
+
+  const dirs = new Map();
+  for (const t of lib.songs) {
+    if (!dirs.has(t.dir)) dirs.set(t.dir, []);
+    dirs.get(t.dir).push(t);
+  }
+  lib.folders = [...dirs.entries()].map(([dir, tracks]) => {
+    const parts = dir.split('/');
+    return {
+      dir, name: parts.pop() || dir, parent: parts.join(' / '),
+      tracks: tracks.sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true })),
+    };
+  }).sort((x, y) => x.dir.localeCompare(y.dir, undefined, { numeric: true }));
+  searchIndex = null;
+}
+
+// ---------- search ----------
+let searchIndex = null;
+let romanize = () => '';
+// Lets search match "hoshi" to 星: the romaniser comes from the Folio Engine dictionary.
+export function setSearchRomanizer(fn) { romanize = fn; searchIndex = null; }
+const fold = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+// tokyo, toukyou and tookyoo all meet: long vowels and spaces fold away
+const squash = s => s.replace(/[\s'’-]+/g, '').replace(/ou/g, 'o').replace(/([aeiou])\1+/g, '$1');
+export function search(query, limit = 8) {
+  const q = fold(query).trim();
+  if (!q) return [];
+  searchIndex ||= lib.songs.map(t => {
+    const rt = romanize(t.title), rr = romanize(t.artist) + ' ' + romanize(t.album);
+    return { t, title: fold(t.title), rest: fold(t.artist) + ' ' + fold(t.album), roman: squash(rt + ' ' + rr), romanTitle: squash(rt) };
+  });
+  const terms = q.split(/\s+/);
+  const sq = squash(q);
+  const out = [];
+  for (const e of searchIndex) {
+    const all = e.title + ' ' + e.rest;
+    if (!terms.every(w => all.includes(w))) {
+      if (e.roman && sq.length > 1 && e.roman.includes(sq)) out.push([e.romanTitle.startsWith(sq) ? 1 : 3, e.t]);
+      continue;
+    }
+    const score = e.title.startsWith(q) ? 0 : e.title.includes(q) ? 1 : terms.every(w => e.title.includes(w)) ? 2 : 3;
+    out.push([score, e.t]);
+  }
+  return out.sort((a, b) => a[0] - b[0] || a[1].title.localeCompare(b[1].title)).slice(0, limit).map(x => x[1]);
+}
+
+// ---------- access ----------
+export async function coverUrl(key) {
+  if (lib.coverUrls.has(key)) return lib.coverUrls.get(key);
+  const blob = await db.get('covers', key);
+  const url = blob ? URL.createObjectURL(blob) : '';
+  lib.coverUrls.set(key, url);
+  return url;
+}
+
+async function dirFor(segs) {
+  let dir = lib.root;
+  for (let i = 0; i < segs.length; i++) {
+    const p = segs.slice(0, i + 1).join('/');
+    let next = dirCache.get(p);
+    if (!next) { next = await dir.getDirectoryHandle(segs[i]); dirCache.set(p, next); }
+    dir = next;
+  }
+  return dir;
+}
+
+export async function getFile(track, request = true) {
+  if (track.src === 'drop') return lib.memFiles.get(track.id) || null;
+  if (track.src === 'file') {
+    const h = await db.get('kv', track.id);
+    if (!h || (await permission(h, request)) !== 'granted') return null;
+    return h.getFile();
+  }
+  if (!lib.root || (await permission(lib.root, request)) !== 'granted') return null;
+  const dir = await dirFor(track.path.slice(0, -1));
+  const fh = await dir.getFileHandle(track.path[track.path.length - 1]);
+  return fh.getFile();
+}
+
+export function stats() {
+  let size = 0;
+  for (const t of lib.songs) size += t.size || 0;
+  return { tracks: lib.songs.length, size };
+}

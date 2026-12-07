@@ -1,0 +1,57 @@
+// One place for the version and the change log. Read by the page and by the service worker.
+// To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
+self.FOLIO_RELEASES = [
+  {
+    version: '1.0.2',
+    date: '2026-12-07',
+    note: 'FolioPlayer now has a real phone layout: tabs at the bottom, a mini player, and Now Playing you can swipe.',
+    new: [
+      'Up next: add any song with the queue button, reorder by dragging, remove or clear',
+      'Lyrics timing: shift a song\'s lyrics earlier or later in half seconds, remembered per song',
+      'Volume levelling with ReplayGain: album gain for whole albums, track gain otherwise',
+      'Gapless playback: the next song waits, loaded, and starts as this one ends',
+      'Phones: swipe the mini player up, pull Now Playing down, swipe the cover for next or previous',
+      'Big libraries open right away and fill in while they are read; a stopped scan picks up where it left off',
+    ],
+    fixed: [
+      'Closing Lyrics returns to Now Playing',
+      'The phone\'s Back button closes Now Playing and panels instead of changing pages',
+      'The player only runs as an installed app; the web page always shows the install page',
+      'No more text selection, right-click menu or long-press actions in the app',
+      'Reading MP3 and Ogg files is much faster on phones',
+    ],
+  },
+  {
+    version: '1.0.1',
+    date: '2026-12-07',
+    note: 'FolioPlayer is coming to phones. The design for Android is done, and the same Folio Engine will run there.',
+    new: [
+      'Folio Engine: find lyrics by title and artist, then save them on this device',
+      'Saved lyrics follow the song even after it moves, and move between devices with Export and Import',
+      'Song info: file details, where the lyrics came from, hidden duplicate copies',
+      'Romaji works fully offline: the Japanese dictionary now ships with the app',
+      'Search understands romaji: typing hoshi finds 星',
+    ],
+    fixed: [
+      'Romaji no longer depends on an outside server',
+    ],
+  },
+  {
+    version: '1.0.0',
+    date: '2026-12-06',
+    new: [
+      'Romaji for Japanese and Korean lyrics',
+      'Bigger cover in the Lyrics view',
+      'Search: type a song, press Enter, it plays',
+      'Library, Albums, Artists and Folders list every song, one click plays',
+      'Duplicate songs are detected and only the best copy is shown',
+      'Waveforms come from the song itself, softened to stay calm',
+    ],
+    fixed: [
+      'Play and pause icons no longer overlap',
+      'The installed window can be moved again',
+      'After installing, Refresh opens the player straight away',
+    ],
+  },
+];
+self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;

@@ -1,0 +1,1852 @@
+import { db } from './db.js';
+import { lib, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, rebuild, search, setSearchRomanizer } from './library.js';
+import { player, play, toggle, next, prev, seek, playAlbum, playQueue, restore, setFades, setOption, addToQueue, playNext, removeAt, moveItem, jumpTo, clearUpNext } from './player.js';
+import { parseLyrics, isAudio } from './meta.js';
+import { sfx, setSoundsEnabled } from './sounds.js';
+import { icon } from './icons.js';
+import { loudness, cachedLoudness, shape } from './peaks.js';
+import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dictionaryLoaded } from './romaji.js';
+import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './engine.js';
+
+// ---------- motion: two named curves, no plugins ----------
+const gsap = window.gsap;
+gsap.registerEase('cozy', gsap.parseEase('power3.out'));     // long, unhurried settle
+gsap.registerEase('drift', gsap.parseEase('power2.inOut'));  // soft, for things leaving
+gsap.defaults({ ease: 'cozy', duration: 0.8 });
+gsap.config({ nullTargetWarn: false });
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const applyMotion = () => gsap.globalTimeline.timeScale(reduceMotion.matches ? 40 : 1);
+applyMotion();
+reduceMotion.addEventListener?.('change', applyMotion);
+
+// ---------- helpers ----------
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const app = $('#app');
+const layer = $('#layer');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad2 = n => String(n).padStart(2, '0');
+const fmt = s => { s = Math.max(0, Math.floor(s || 0)); const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); return h ? `${h}:${pad2(m)}:${pad2(s % 60)}` : `${m}:${pad2(s % 60)}`; };
+const mins = s => Math.max(1, Math.round((s || 0) / 60));
+const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const khz = sr => { const k = sr / 1000; return Number.isInteger(k) ? String(k) : k.toFixed(1).replace(/\.0$/, ''); };
+const res = x => (x.bitDepth && x.sampleRate ? `${x.bitDepth}/${khz(x.sampleRate)}` : x.sampleRate ? `${khz(x.sampleRate)} kHz` : '');
+const hiRes = x => (x.bitDepth || 0) > 16 || (x.sampleRate || 0) > 48000;
+const size = b => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1e6)) + ' MB');
+const DISPLAY_MODES = ['standalone', 'minimal-ui', 'fullscreen', 'window-controls-overlay'];
+const isStandalone = () => DISPLAY_MODES.some(m => matchMedia(`(display-mode: ${m})`).matches) || navigator.standalone === true;
+
+const settings = { sounds: true, fades: true, gapless: true, replaygain: true, drop: true, dedupe: true, romaji: false, autoLyrics: false, termsAccepted: false };
+const isMobile = matchMedia('(max-width: 760px)');
+const saveSettings = () => db.set('kv', 'settings', { ...settings });
+
+// Preview the installed app in a normal tab: open with ?app (and ?web to go back)
+const qs = new URLSearchParams(location.search);
+// Android app (Capacitor): the web files ship inside the APK, so it always counts as installed
+const NATIVE = !!window.Capacitor?.isNativePlatform?.();
+const LOCAL = !NATIVE && ['localhost', '127.0.0.1'].includes(location.hostname);
+if (!LOCAL) localStorage.removeItem('folio.preview');
+else if (qs.has('app')) localStorage.setItem('folio.preview', '1');
+else if (qs.has('web')) localStorage.removeItem('folio.preview');
+// The player exists only in the installed app. A browser tab always shows the install page.
+const installed = () => NATIVE || isStandalone() || (LOCAL && localStorage.getItem('folio.preview') === '1');
+
+// ---------- versions ----------
+const RELEASES = self.FOLIO_RELEASES || [];
+const VERSION = self.FOLIO_VERSION || '1.0.0';
+const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
+const day = d => new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+const releaseHTML = r => `<div class="rel"><div class="rv"><span class="mo">v${esc(r.version)}</span><span>${day(r.date)}</span></div><div class="rl">
+  ${r.note ? `<p class="rnote">${esc(r.note)}</p>` : ''}
+  ${r.new?.length ? `<div class="rk">New</div><ul>${r.new.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+  ${r.fixed?.length ? `<div class="rk">Fixed</div><ul>${r.fixed.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+</div></div>`;
+
+// ---------- no selecting, no context menu, no long-press actions (text fields excepted) ----------
+const editable = t => t?.closest?.('input, textarea');
+document.addEventListener('contextmenu', e => { if (!editable(e.target)) e.preventDefault(); });
+document.addEventListener('selectstart', e => { if (!editable(e.target)) e.preventDefault(); });
+document.addEventListener('dragstart', e => { if (!e.target.closest?.('.qh')) e.preventDefault(); });
+
+// ---------- gestures ----------
+// One small helper: locks to the first axis the finger moves along, then reports moves and the release.
+function drag(el, { filter, onStart, onMove, onEnd }) {
+  let st = null;
+  el.addEventListener('pointerdown', e => {
+    if (e.button > 0 || (filter && !filter(e))) return;
+    st = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId, axis: null, target: e.target };
+  });
+  el.addEventListener('pointermove', e => {
+    if (!st || e.pointerId !== st.id) return;
+    const dx = e.clientX - st.x, dy = e.clientY - st.y;
+    if (!st.axis) {
+      if (Math.hypot(dx, dy) < 8) return;
+      st.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+      if (onStart?.(st.axis, st.target) === false) { st = null; return; }
+      el.setPointerCapture(e.pointerId);
+    }
+    onMove?.(dx, dy, st.axis);
+  });
+  const end = e => {
+    if (!st || e.pointerId !== st.id) return;
+    const s0 = st; st = null;
+    if (!s0.axis) return;
+    const dt = Math.max(0.016, (performance.now() - s0.t) / 1000);
+    const dx = e.clientX - s0.x, dy = e.clientY - s0.y;
+    el.dataset.dragged = Date.now();
+    onEnd?.(dx, dy, s0.axis, dx / dt, dy / dt, s0.target);
+  };
+  el.addEventListener('pointerup', end);
+  // the browser took the gesture over (a scroll): settle back without acting
+  el.addEventListener('pointercancel', e => { if (st?.axis && e.pointerId === st.id) { st = null; onEnd?.(0, 0, 'cancel', 0, 0); } else st = null; });
+  // a drag that ends on a button is not a tap
+  el.addEventListener('click', e => { if (Date.now() - (+el.dataset.dragged || 0) < 350) { e.stopPropagation(); e.preventDefault(); } }, true);
+}
+
+// Panels become bottom sheets on phones: pull the top edge down to close
+function sheetDrag(el) {
+  const p = $('.panel', el);
+  drag(p, {
+    filter: e => isMobile.matches && (e.target.closest('.grab') || (e.clientY - p.getBoundingClientRect().top < 72 && !e.target.closest('input, button'))),
+    onStart: axis => axis === 'y',
+    onMove: (dx, dy) => gsap.set(p, { y: Math.max(0, dy) }),
+    onEnd: (dx, dy, axis, vx, vy) => { if (dy > 110 || vy > 700) requestClose(); else gsap.to(p, { y: 0, duration: 0.5 }); },
+  });
+}
+
+// ---------- covers ----------
+function cover(album, n) {
+  if (!album) return `<div class="cover"><div class="ring"></div></div>`;
+  return `<div class="cover" data-key="${esc(album.key)}" style="background:${album.tone}"><div class="ring"></div><div class="s no">${pad2(n ?? album.index)}</div></div>`;
+}
+
+// Only fetch artwork that is about to be seen.
+const coverObserver = new IntersectionObserver(entries => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    coverObserver.unobserve(e.target);
+    loadCover(e.target);
+  }
+}, { rootMargin: '300px' });
+
+function loadCover(el) {
+  coverUrl(el.dataset.key).then(url => {
+    if (!url || !el.isConnected) return;
+    const img = new Image();
+    img.alt = '';
+    img.decoding = 'async';
+    img.onload = () => requestAnimationFrame(() => img.classList.add('ready'));
+    img.src = url;
+    el.appendChild(img);
+  });
+}
+
+function hydrateCovers(root = document) {
+  for (const el of $$('.cover[data-key]:not([data-h])', root)) {
+    el.dataset.h = '1';
+    coverObserver.observe(el);
+  }
+}
+
+// ---------- toast ----------
+let toastEl = null;
+function toast(msg, action, fn) {
+  toastEl?.remove();
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.innerHTML = `<span>${esc(msg)}</span>${action ? `<button>${esc(action)}</button>` : ''}`;
+  const hide = () => gsap.to(el, { autoAlpha: 0, y: 8, duration: 0.4, ease: 'drift', onComplete: () => el.remove() });
+  if (action) el.querySelector('button').onclick = () => { sfx('tap'); fn?.(); hide(); };
+  document.body.appendChild(el);
+  toastEl = el;
+  gsap.fromTo(el, { autoAlpha: 0, y: 12 }, { autoAlpha: 1, y: 0, duration: 0.6 });
+  setTimeout(hide, action ? 7000 : 3800);
+}
+
+// ---------- what's new ----------
+function showWhatsNew(list, title) {
+  const el = document.createElement('div');
+  el.className = 'modal';
+  el.innerHTML = `<div class="panel" role="dialog" aria-label="What's new">
+    <div class="eyebrow">WHAT'S NEW</div>
+    <h2 class="s">${esc(title)}</h2>
+    <div class="rels">${list.map(releaseHTML).join('')}</div>
+    <button class="btn" data-ok>Got it</button>
+  </div>`;
+  layer.appendChild(el);
+  sfx('done');
+  const close = () => gsap.to(el, { autoAlpha: 0, duration: 0.4, ease: 'drift', onComplete: () => el.remove() });
+  pushLayer(close);
+  el.addEventListener('click', e => { if (e.target === el || e.target.closest('[data-ok]')) { sfx('tap'); requestClose(); } });
+  gsap.timeline()
+    .fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.5 })
+    .from($('.panel', el), { y: 18, scale: 0.98, duration: 0.9 }, 0)
+    .from($$('.panel > *', el), { autoAlpha: 0, y: 10, stagger: 0.06, duration: 0.8 }, 0.15);
+}
+
+// ---------- layers ----------
+// Each open layer (Now Playing, Lyrics, a panel) adds one history entry, so the phone's Back
+// button and Esc close the top layer instead of moving between menus.
+const layers = [];
+function pushLayer(close) {
+  layers.push(close);
+  history.pushState({ folioLayer: layers.length }, '');
+}
+function requestClose(n = 1) {
+  n = Math.min(n, layers.length);
+  if (n) history.go(-n);
+}
+window.addEventListener('popstate', e => {
+  const depth = e.state?.folioLayer || 0;
+  while (layers.length > depth) layers.pop()();
+});
+
+// =====================================================================
+// Landing: shown in a normal browser tab. The app itself runs installed.
+// =====================================================================
+let deferredInstall = null;
+let appStarted = false;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredInstall = e; });
+window.addEventListener('appinstalled', () => { deferredInstall = null; markInstalled(); });
+
+// Knowing the app is installed: the install event, the installed window itself (shared storage),
+// or the browser's own record of related apps.
+const knownInstalled = () => localStorage.getItem('folio.installed') === '1';
+function markInstalled() {
+  localStorage.setItem('folio.installed', '1');
+  setNote('FolioPlayer is installed. Open it from your home screen or app list.');
+}
+DISPLAY_MODES.forEach(m => matchMedia(`(display-mode: ${m})`).addEventListener?.('change', e => { if (e.matches) enterFromLanding(); }));
+
+async function enterFromLanding() {
+  if (appStarted) return;
+  const L = $('.landing');
+  if (L) await gsap.to(L, { autoAlpha: 0, y: -10, duration: 0.5, ease: 'drift' });
+  startApp();
+}
+
+const setNote = t => { const n = $('.landing .note'); if (n) { n.textContent = t; gsap.fromTo(n, { autoAlpha: 0, y: 4 }, { autoAlpha: 1, y: 0, duration: 0.6 }); } };
+
+function renderLanding() {
+  app.innerHTML = `
+  <div class="landing">
+    <header><div class="s brand">FolioPlayer</div></header>
+    <div class="hero">
+      <div class="hero-text">
+        <h1 class="s">Your FLAC library, in one quiet place.</h1>
+        <p class="lede">A calm music player for the folder you already have. No accounts, no streaming, just your files.</p>
+        <div class="actions">
+          <button class="btn" data-act="install">Install FolioPlayer</button>
+          <button class="btn ghost" data-act="how">How it works</button>
+          <button class="btn ghost" data-act="terms">Terms of Service</button>
+        </div>
+        <div class="note"></div>
+        ${RELEASES.length ? `<button class="textlink ver" data-act="updates"><span class="mo">v${esc(VERSION)}</span> · What's new</button>` : ''}
+      </div>
+      <div class="steps">
+        <div class="step"><span>01</span>Install FolioPlayer from your browser</div>
+        <div class="step"><span>02</span>Choose your music folder once</div>
+        <div class="step"><span>03</span>Press play</div>
+      </div>
+    </div>
+    ${RELEASES.length ? `<section class="updates"><div class="eyebrow">UPDATES</div>${RELEASES.map(releaseHTML).join('')}</section>` : ''}
+    <footer>
+      <p><b>Best on Chrome or Edge.</b> Folder access works seamlessly only there; other browsers may not work at all.</p>
+      <p><b>Non-commercial.</b> FolioPlayer is a personal project, free, with no ads or tracking, and it will not become a paid product unless something outside our control changes.</p>
+      <p>Your files never leave your device. Not available as a web app: install it to use it.</p>
+    </footer>
+  </div>`;
+  const L = $('.landing');
+  gsap.timeline()
+    .from($('header', L), { autoAlpha: 0, y: -8, duration: 0.9 })
+    .from($('h1', L), { autoAlpha: 0, y: 28, duration: 1.3 }, 0.1)
+    .from($('.lede', L), { autoAlpha: 0, y: 16, duration: 1.1 }, 0.3)
+    .from($$('.actions .btn:not([hidden]), .ver', L), { autoAlpha: 0, y: 12, stagger: 0.08, duration: 1 }, 0.42)
+    .from($$('.step', L), { autoAlpha: 0, x: 16, stagger: 0.12, duration: 1.1 }, 0.5)
+    .from($('footer', L), { autoAlpha: 0, duration: 1.2 }, 0.7);
+
+  L.addEventListener('click', async e => {
+    const b = e.target.closest('[data-act]');
+    if (!b) return;
+    sfx('tap');
+    if (b.dataset.act === 'install') {
+      if (deferredInstall) {
+        deferredInstall.prompt();
+        const { outcome } = await deferredInstall.userChoice;
+        deferredInstall = null;
+        setNote(outcome === 'accepted' ? 'Installing. FolioPlayer opens in its own window.' : '');
+      } else if (/iphone|ipad|ipod/i.test(navigator.userAgent)) {
+        setNote('On iPhone or iPad: tap Share, then Add to Home Screen.');
+      } else if (/chrome|edg/i.test(navigator.userAgent)) {
+        setNote('Use the install icon in the address bar, or the browser menu, then Install FolioPlayer.');
+      } else {
+        setNote('This browser cannot install FolioPlayer. Chrome or Edge can.');
+      }
+    } else if (b.dataset.act === 'how') {
+      const steps = $$('.step', L);
+      steps[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
+      gsap.timeline()
+        .to(steps, { x: 10, color: '#A9BDAE', stagger: 0.22, duration: 0.7 })
+        .to(steps, { x: 0, color: '#E6E6E3', stagger: 0.22, duration: 1.2 }, 0.9);
+    } else if (b.dataset.act === 'terms') {
+      openTerms();
+    } else if (b.dataset.act === 'updates') {
+      $('.updates', L).scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  });
+  if (knownInstalled()) markInstalled();
+  navigator.getInstalledRelatedApps?.().then(apps => { if (apps.length) markInstalled(); }).catch(() => {});
+}
+
+// =====================================================================
+// Terms of Service (full-screen layer)
+// =====================================================================
+const TERMS = [
+  ['What this is', 'FolioPlayer is a personal, non-commercial music player. Free, no ads, no tracking, no accounts.'],
+  ['Yes, it was vibe coded', 'Built with an AI assistant. A human had the ideas and pressed the buttons; the AI wrote most of the code. If something feels odd, now you know why.'],
+  ['Your music stays yours', 'Files never leave your device. There is no server to send them to, and we could not upload them if we tried.'],
+  ['Things may break', 'Works on the maker’s laptop. Yours may differ. Back up your FLACs, always.'],
+  ['Browsers', 'Chrome and Edge are the happy path. Anywhere else, good luck and kind thoughts.'],
+  ['Not a company', 'It will not become a paid product unless something outside our control forces a change. If so, you will hear it from us first.'],
+  ['Bugs', 'Bugs are features still waiting for a better name. Report them kindly.'],
+  ['Changes', 'These terms may change. We will keep it casual about it, and short.'],
+];
+
+function openTerms() {
+  const el = document.createElement('div');
+  el.className = 'stage';
+  el.style.zIndex = 55;
+  el.innerHTML = `
+    <div class="terms">
+      <div class="s brand">FolioPlayer</div>
+      <h1 class="s">Terms of Service, the honest version.</h1>
+      <div class="cols">
+        ${TERMS.map(([h, p], i) => `<div class="item"><div class="h"><span class="mo">${pad2(i + 1)}</span>${esc(h)}</div><p>${esc(p)}</p></div>`).join('')}
+      </div>
+      <div class="actions">
+        <button class="btn" data-t="ok">I understand</button>
+        <button class="btn ghost" data-t="back">Back</button>
+      </div>
+    </div>`;
+  layer.appendChild(el);
+  sfx('open');
+  gsap.timeline()
+    .fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.5 })
+    .from($('h1', el), { y: 20, autoAlpha: 0, duration: 1 }, 0.1)
+    .from($$('.item', el), { y: 14, autoAlpha: 0, stagger: 0.05, duration: 0.9 }, 0.2)
+    .from($$('.actions .btn', el), { y: 10, autoAlpha: 0, stagger: 0.08, duration: 0.8 }, 0.45);
+  const close = () => {
+    sfx('close');
+    gsap.to(el, { autoAlpha: 0, y: 10, duration: 0.45, ease: 'drift', onComplete: () => el.remove() });
+  };
+  pushLayer(close);
+  el.addEventListener('click', e => {
+    const b = e.target.closest('[data-t]');
+    if (!b) return;
+    if (b.dataset.t === 'ok') { settings.termsAccepted = true; saveSettings(); }
+    requestClose();
+  });
+}
+
+// =====================================================================
+// Onboarding: one question
+// =====================================================================
+function renderOnboard() {
+  app.innerHTML = `
+  <div class="center onboard">
+    <div class="s brand">FolioPlayer</div>
+    <h1 class="s">Where is your music?</h1>
+    <p class="sub">One choice. You can change it later.</p>
+    <button class="btn" data-act="pick">${supportsFolders ? 'Choose music folder' : 'Choose files'}</button>
+    <p class="hint">${supportsFolders ? 'Other ways to add music live in Settings.' : 'This browser cannot open folders. Chrome or Edge can.'}</p>
+    <div class="scan" hidden><div class="bar"><i></i></div><div class="scan-label num">Looking for music</div></div>
+  </div>`;
+  const root = $('.onboard');
+  gsap.timeline()
+    .from($('.brand', root), { autoAlpha: 0, y: 10, duration: 1 })
+    .from($('h1', root), { autoAlpha: 0, y: 24, duration: 1.3 }, 0.12)
+    .from([$('.sub', root), $('.btn', root), $('.hint', root)], { autoAlpha: 0, y: 12, stagger: 0.1, duration: 1 }, 0.3);
+
+  $('[data-act="pick"]', root).onclick = async () => {
+    sfx('tap');
+    if (!supportsFolders) { pickFiles(true); return; }
+    let handle;
+    try { handle = await window.showDirectoryPicker({ id: 'music', mode: 'read', startIn: 'music' }); } catch { return; }
+    await linkFolder(handle, root);
+  };
+}
+
+// The player opens straight away; the library fills in while the scan runs.
+async function linkFolder(handle, root) {
+  await setRoot(handle);
+  await gsap.to(root.children, { autoAlpha: 0, y: -10, stagger: 0.04, duration: 0.5, ease: 'drift' });
+  location.hash = '#/library';
+  folderState = 'scanning';
+  renderShell();
+  backgroundScan(true);
+}
+
+// =====================================================================
+// App shell
+// =====================================================================
+const NAV = [['home', 'Home'], ['library', 'Library'], ['albums', 'Albums'], ['artists', 'Artists'], ['folders', 'Folders']];
+const VIEWS = ['home', 'library', 'albums', 'artists', 'folders', 'settings'];
+const route = () => { const v = location.hash.replace(/^#\/?/, '').split('/')[0]; return VIEWS.includes(v) ? v : 'home'; };
+
+let shellReady = false;
+function renderShell() {
+  shellReady = true;
+  app.innerHTML = `
+  <div class="shell">
+    <div class="body">
+      <aside class="sidebar">
+        <div class="s brand">FolioPlayer</div>
+        <label class="search">${icon.search()}<input type="search" placeholder="Search" aria-label="Search songs" autocomplete="off" spellcheck="false"><kbd class="mo">/</kbd></label>
+        <nav class="nav"><div class="pill"></div>${NAV.map(([k, l]) => `<button class="n" data-nav="${k}"><span class="ni">${icon[k]()}</span><span class="nl">${l}</span></button>`).join('')}</nav>
+        <div class="side-foot">
+          <div class="meta"></div>
+          <button class="ib gear" data-nav="settings" aria-label="Settings" title="Settings">${icon.settings()}</button>
+        </div>
+      </aside>
+      <main class="main"></main>
+    </div>
+    <footer class="dock idle">
+      <button class="now" aria-label="Open now playing">${cover(null)}<div class="txt"><div class="t">Nothing playing</div><div class="a">Pick a song</div></div></button>
+      <div class="ctrls">
+        <button class="ib" data-p="prev" aria-label="Previous">${icon.prev()}</button>
+        ${ppHTML('data-p="toggle"', 52)}
+        <button class="ib" data-p="next" aria-label="Next">${icon.next()}</button>
+      </div>
+      <div class="time num"><span class="cur">0:00</span><div class="seek"><div class="bar"><i></i></div><div class="knob"></div></div><span class="dur">0:00</span></div>
+      <span class="tag fmt num" hidden></span>
+      <button class="ib lyr" data-p="queue" aria-label="Up next" title="Up next">${icon.queue()}</button>
+      <button class="ib lyr" data-p="lyrics" aria-label="Lyrics" title="Lyrics (L)">${icon.lyrics()}</button>
+      <div class="mprog"><i></i></div>
+    </footer>
+    <div class="scanbar" hidden><span class="sl num">Reading your library</span><div class="bar"><i></i></div></div>
+  </div>`;
+  const shell = $('.shell');
+  $('.sidebar', shell).addEventListener('click', e => {
+    const b = e.target.closest('[data-nav]');
+    if (b) { sfx('nav'); location.hash = '#/' + b.dataset.nav; }
+    if (e.target.closest('[data-reconnect]')) reconnect();
+  });
+  bindSearch($('.search input', shell));
+  bindDock();
+  renderMeta();
+  updateDock(true);
+  showView(route(), true);
+  gsap.timeline()
+    .from($$('.sidebar .brand, .sidebar .search', shell), { autoAlpha: 0, y: -6, stagger: 0.06, duration: 0.9 })
+    .from($$('.sidebar .n', shell), { autoAlpha: 0, x: -10, stagger: 0.06, duration: 0.9 }, 0.1)
+    .from($('.side-foot', shell), { autoAlpha: 0, duration: 1 }, 0.4)
+    .from($('.dock', shell), { autoAlpha: 0, y: 24, duration: 1.1 }, 0.2);
+}
+
+window.addEventListener('hashchange', () => { if (shellReady) showView(route()); });
+
+let folderState = 'none'; // none | granted | prompt | scanning
+function renderMeta() {
+  const el = $('.sidebar .meta');
+  if (!el) return;
+  const s = stats();
+  let status = 'No folder linked';
+  if (folderState === 'scanning') status = 'Checking for new music';
+  else if (folderState === 'granted') status = 'Folder linked';
+  else if (folderState === 'prompt') status = '<button data-reconnect>Reconnect folder</button>';
+  el.innerHTML = `<span class="num">${s.tracks} tracks · ${size(s.size)}</span><br>${status}`;
+}
+
+async function reconnect() {
+  if (!lib.root) return;
+  sfx('tap');
+  if ((await permission(lib.root, true)) === 'granted') { folderState = 'granted'; renderMeta(); backgroundScan(); }
+}
+
+let scanning = false;
+let lastRefresh = 0;
+async function backgroundScan(first = false) {
+  if (!lib.root || scanning) return;
+  scanning = true;
+  folderState = 'scanning';
+  renderMeta();
+  const bar = $('.scanbar');
+  const show = on => { if (!bar) return; if (on && bar.hidden) { bar.hidden = false; gsap.fromTo(bar, { autoAlpha: 0, y: -8 }, { autoAlpha: 1, y: 0, duration: 0.6 }); } else if (!on && !bar.hidden) gsap.to(bar, { autoAlpha: 0, y: -8, duration: 0.5, onComplete: () => { bar.hidden = true; } }); };
+  try {
+    await scanRoot(p => {
+      if (!bar) return;
+      if (p.phase === 'finding' && (first || p.done > 25)) { show(true); $('.sl', bar).textContent = p.done ? `Finding music · ${p.done}` : 'Finding music'; }
+      if (p.phase === 'reading' || p.phase === 'batch') {
+        if (p.total > 25 || first) show(true);
+        $('.sl', bar).textContent = `Reading your library · ${p.done} of ${p.total}`;
+        gsap.to($('.bar i', bar), { scaleX: p.total ? p.done / p.total : 0, duration: 0.6, overwrite: true });
+      }
+      if (p.phase === 'batch' && Date.now() - lastRefresh > 1500) { lastRefresh = Date.now(); refreshView(); }
+      if (p.phase === 'done' && p.changed) refreshView();
+    });
+  } catch (err) { console.warn(err); }
+  scanning = false;
+  folderState = 'granted';
+  show(false);
+  renderMeta();
+  refreshView();
+  if (first) {
+    if (lib.songs.length) { sfx('done'); toast(`${plural(lib.songs.length, 'song')} ready${lib.hidden ? ` · ${plural(lib.hidden, 'duplicate')} hidden` : ''}`); }
+    else toast(`No music found in ${lib.rootName}. Choose another folder in Settings.`);
+  }
+}
+
+function movePill(key, instant) {
+  const nav = $('.nav');
+  if (!nav) return;
+  if (isMobile.matches) { $$('.n', nav).forEach(n => n.classList.toggle('on', n.dataset.nav === key)); $('.gear')?.classList.toggle('on', key === 'settings'); return; }
+  const pill = $('.pill', nav);
+  const btn = $(`.n[data-nav="${key}"]`, nav);
+  $$('.n', nav).forEach(n => n.classList.toggle('on', n === btn));
+  $('.gear')?.classList.toggle('on', key === 'settings');
+  if (!btn) { gsap.to(pill, { autoAlpha: 0, duration: 0.3 }); return; }
+  const row = getComputedStyle(nav).flexDirection === 'row';
+  const vars = row
+    ? { x: btn.offsetLeft, y: 0, width: btn.offsetWidth, height: btn.offsetHeight, autoAlpha: 1 }
+    : { y: btn.offsetTop, x: 0, width: nav.clientWidth, height: btn.offsetHeight, autoAlpha: 1 };
+  if (instant) gsap.set(pill, vars);
+  else gsap.to(pill, { ...vars, duration: 0.75, overwrite: true });
+}
+
+let viewToken = 0;
+async function showView(r, first = false) {
+  const token = ++viewToken;
+  const main = $('.main');
+  if (!main) return;
+  movePill(r, first);
+  const old = main.firstElementChild;
+  if (old && !first) {
+    await gsap.to(old, { autoAlpha: 0, y: -8, duration: 0.3, ease: 'drift', overwrite: true });
+    if (token !== viewToken) return;
+  }
+  mountView(main, r);
+  main.scrollTop = 0;
+  const v = main.firstElementChild;
+  gsap.timeline()
+    .from($('.title', v), { autoAlpha: 0, y: 14, duration: 0.9 })
+    .from($$('[data-in]', v).slice(0, 24), { autoAlpha: 0, y: 16, stagger: 0.035, duration: 0.95 }, 0.08);
+}
+
+function mountView(main, r) {
+  lists = [];
+  main.innerHTML = `<div class="view">${renderView(r)}</div>`;
+  hydrateCovers(main);
+  updateTrackHighlights();
+  if (r === 'settings') refreshEngineRows();
+}
+
+// ---------- Folio Engine in Settings ----------
+let dictCached = false;
+function dictState() {
+  if (dictionaryLoaded() || dictCached) return `<span class="ready">${icon.check()}Ready</span>`;
+  return `<button class="btn ghost sm" data-set="dict">Open now</button>`;
+}
+async function refreshEngineRows() {
+  dictCached = await dictionaryCached().catch(() => false);
+  const d = $('[data-dict]'); if (d) d.innerHTML = dictState();
+  const c = $('[data-savedcount]');
+  if (c) { const n = await savedCount(); c.textContent = n ? `${plural(n, 'song')} saved on this device` : 'None yet. Find lyrics saves them here'; }
+}
+async function downloadDictionary(btn) {
+  btn.disabled = true;
+  btn.textContent = 'Opening…';
+  try { await loadTokenizer(); setSearchRomanizer(romanizeText); sfx('done'); toast('Japanese dictionary ready. Romaji now works offline.'); }
+  catch { sfx('error'); toast('The dictionary could not be opened. Try again online.'); }
+  refreshEngineRows();
+}
+function pickOne(accept) {
+  return new Promise(r => {
+    const input = Object.assign(document.createElement('input'), { type: 'file', accept });
+    input.onchange = () => r(input.files[0] || null);
+    input.click();
+  });
+}
+
+function refreshView() {
+  // quiet refresh after a scan: no exit animation, keep the scroll
+  const main = $('.main');
+  if (!main) return;
+  renderMeta();
+  const top = main.scrollTop;
+  mountView(main, route());
+  main.scrollTop = top;
+}
+
+// ---------- views ----------
+// Every list view is made of groups of songs; a click plays straight away.
+let lists = []; // group index -> { ids, context }
+
+function renderView(r) {
+  switch (r) {
+    case 'library': return viewLibrary();
+    case 'albums': return viewAlbums();
+    case 'artists': return viewArtists();
+    case 'folders': return viewFolders();
+    case 'settings': return viewSettings();
+    default: return viewHome();
+  }
+}
+
+function emptyLibrary() {
+  if (folderState === 'scanning') return `<p class="empty" data-in>Reading your library. Songs appear here as they are found.</p>`;
+  return `<p class="empty" data-in>Your library is empty. Link a folder or add files in <a href="#/settings">Settings</a>.</p>`;
+}
+
+// Page title; on phones it also carries the settings button and, in Library, a search field
+const head = (title, search = false) => `<div class="vhead"><h1 class="s title">${title}</h1><button class="ib mgear" data-gear aria-label="Settings">${icon.settings()}</button></div>${search ? `<button class="msearch" data-msearch>${icon.search(18)}Search songs</button>` : ''}`;
+
+function addList(tracks, context) {
+  lists.push({ ids: tracks.map(t => t.id), context });
+  return lists.length - 1;
+}
+
+function rowHTML(t, g, i, { no, sub = '', album = '' } = {}) {
+  return `<div class="trkw" data-in><button class="trk" data-g="${g}" data-i="${i}" data-id="${esc(t.id)}">
+    <span class="no mo">${pad2(no ?? i + 1)}</span>
+    <span class="tt"><span>${esc(t.title)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}</span>
+    ${album ? `<span class="al">${esc(album)}</span>` : ''}
+    ${hiRes(t) ? `<span class="tag num">${res(t)}</span>` : ''}
+    <span class="d num">${t.duration ? fmt(t.duration) : '–'}</span>
+  </button><button class="ib qadd" data-qadd="${esc(t.id)}" aria-label="Add ${esc(t.title)} to Up next" title="Add to Up next">${icon.qadd()}</button></div>`;
+}
+
+function groupHTML(g, head, rows) {
+  return `<section class="group">
+    <div class="gh" data-in>${head}<button class="ib gplay" data-playgroup="${g}" aria-label="Play all">${icon.play(18)}</button></div>
+    ${rows}
+  </section>`;
+}
+
+function viewHome() {
+  const started = Object.entries(player.progress)
+    .map(([key, p]) => ({ a: lib.albumMap.get(key), p }))
+    .filter(x => x.a)
+    .sort((x, y) => y.p.at - x.p.at)
+    .slice(0, 6);
+  if (!started.length) {
+    const recent = lib.albums.slice().sort((x, y) => (y.addedAt || 0) - (x.addedAt || 0)).slice(0, 10);
+    return `${head('Pick up where you left off')}
+      ${recent.length ? `<p class="empty" data-in style="margin-bottom:28px">Nothing started yet. Albums you leave halfway will wait here.</p>
+      <div class="grid">${recent.map(a => `<button class="card" data-in data-startalbum="${esc(a.key)}">${cover(a)}<div class="t">${esc(a.title)}</div><div class="m num">${esc(a.artist)}${res(a) ? ' · ' + res(a) : ''}</div></button>`).join('')}</div>` : emptyLibrary()}`;
+  }
+  return `${head('Pick up where you left off')}
+    <div class="resume">${started.map(({ a, p }) => {
+      const before = a.tracks.slice(0, p.i).reduce((s, t) => s + (t.duration || 0), 0) + (p.pos || 0);
+      const pct = a.duration ? Math.min(1, before / a.duration) : 0;
+      return `<button class="card" data-in data-resume="${esc(a.key)}">
+        ${cover(a)}
+        <div class="t">${esc(a.title)}</div>
+        <div class="bar"><i style="transform:scaleX(${pct.toFixed(3)})"></i></div>
+        <div class="m num">Track ${p.i + 1} of ${a.tracks.length} · ${mins(a.duration - before)} min left</div>
+      </button>`;
+    }).join('')}</div>
+    <div class="section-note" data-in>STARTED, NOT FINISHED · ${started.length} ALBUM${started.length > 1 ? 'S' : ''}</div>`;
+}
+
+function viewLibrary() {
+  if (!lib.songs.length) return `${head('Library')}${emptyLibrary()}`;
+  const g = addList(lib.songs, null);
+  return `${head('Library', true)}
+    <div class="list-head"><span>${plural(lib.songs.length, 'song')}</span><button class="btn ghost sm" data-playgroup="${g}">${icon.play(16)}Play all</button></div>
+    <div class="songs">${lib.songs.map((t, i) => rowHTML(t, g, i, { sub: t.artist, album: t.album })).join('')}</div>`;
+}
+
+function viewAlbums() {
+  if (!lib.albums.length) return `${head('Albums')}${emptyLibrary()}`;
+  const albums = lib.albums.slice().sort((x, y) => x.title.localeCompare(y.title));
+  return `${head('Albums')}${albums.map(a => {
+    const g = addList(a.tracks, { type: 'album', key: a.key });
+    const head = `${cover(a)}<div class="gt"><div class="s t">${esc(a.title)}</div><div class="m num">${esc(a.artist)}${a.year ? ' · ' + esc(a.year) : ''} · ${plural(a.tracks.length, 'track')} · ${mins(a.duration)} min${res(a) ? ' · ' + res(a) : ''}</div></div>`;
+    return groupHTML(g, head, a.tracks.map((t, i) => rowHTML(t, g, i, { no: t.track || i + 1, sub: t.artist !== a.artist ? t.artist : '' })).join(''));
+  }).join('')}`;
+}
+
+function viewArtists() {
+  if (!lib.artists.length) return `${head('Artists')}${emptyLibrary()}`;
+  return `${head('Artists')}${lib.artists.map(ar => {
+    const tracks = ar.albums.flatMap(a => a.tracks);
+    const g = addList(tracks, ar.albums.length === 1 ? { type: 'album', key: ar.albums[0].key } : null);
+    const head = `${cover(ar.albums[0])}<div class="gt"><div class="s t">${esc(ar.name)}</div><div class="m num">${plural(ar.albums.length, 'album')} · ${plural(tracks.length, 'track')}</div></div>`;
+    return groupHTML(g, head, tracks.map((t, i) => rowHTML(t, g, i, { sub: t.album })).join(''));
+  }).join('')}`;
+}
+
+function viewFolders() {
+  if (!lib.folders.length) return `${head('Folders')}${emptyLibrary()}`;
+  return `${head('Folders')}${lib.folders.map(f => {
+    const g = addList(f.tracks, null);
+    const head = `<div class="gt"><div class="s t">${esc(f.name)}</div><div class="m num">${f.parent ? esc(f.parent) + ' · ' : ''}${plural(f.tracks.length, 'track')}</div></div>`;
+    return groupHTML(g, head, f.tracks.map((t, i) => rowHTML(t, g, i, { sub: t.artist })).join(''));
+  }).join('')}`;
+}
+
+function viewSettings() {
+  const rootCount = lib.songs.filter(t => t.src === 'root').length;
+  const folderLine = lib.root
+    ? (folderState === 'prompt' ? `${esc(lib.rootName)} · needs permission` : `${esc(lib.rootName)} · ${plural(rootCount, 'track')}`)
+    : 'Not linked';
+  const toggleBtn = (k, on) => `<button class="btn ghost sm" data-toggle="${k}">${on ? 'On' : 'Off'}</button>`;
+  const dupLine = settings.dedupe
+    ? (lib.hidden ? `${lib.hidden} ${lib.hidden === 1 ? 'copy' : 'copies'} hidden, the best version stays` : 'No duplicates found')
+    : 'Every file is shown, copies included';
+  return `${head('Settings')}
+  <div class="settings">
+    <div class="label" data-in>MUSIC SOURCES</div>
+    <div class="set" data-in><div class="grow"><div class="t">Music folder</div><div class="m">${folderLine}</div></div><button class="btn ghost sm" data-set="folder" ${supportsFolders ? '' : 'disabled'}>${lib.root ? 'Change folder' : 'Choose folder'}</button></div>
+    <div class="set" data-in><div class="grow"><div class="t">Add single files</div><div class="m">For a few songs outside your folder</div></div><button class="btn ghost sm" data-set="files">Choose files</button></div>
+    <div class="set" data-in><div class="grow"><div class="t">Drag and drop</div><div class="m">Drop FLAC files onto the window to add them</div></div>${toggleBtn('drop', settings.drop)}</div>
+    <div class="set" data-in><div class="grow"><div class="t">Hide duplicates</div><div class="m dup">${dupLine}</div></div>${toggleBtn('dedupe', settings.dedupe)}</div>
+    <div class="label gap" data-in>FOLIO ENGINE</div>
+    <p class="note-line" data-in>The same engine runs on phone and PC. Move saved lyrics with Export and Import.</p>
+    <div class="set" data-in><div class="grow"><div class="t">Romaji dictionary</div><div class="m">Japanese · 18 MB · works offline once opened</div></div><span data-dict>${dictState()}</span></div>
+    <div class="set" data-in><div class="grow"><div class="t">Korean romaja</div><div class="m">Built in · no download</div></div><span class="ready">${icon.check()}Ready</span></div>
+    <div class="set" data-in><div class="grow"><div class="t">Saved lyrics</div><div class="m" data-savedcount>Counting…</div></div><button class="btn ghost sm" data-set="import">Import</button><button class="btn ghost sm" data-set="export">Export</button></div>
+    <div class="set" data-in><div class="grow"><div class="t">Find lyrics automatically</div><div class="m">${settings.autoLyrics ? 'On: songs without lyrics are looked up when you open Lyrics' : 'Off: search only when you tap Find lyrics'}</div></div>${toggleBtn('autoLyrics', settings.autoLyrics)}</div>
+    <div class="set order" data-in><div class="grow"><div class="t">Where lyrics come from</div>
+      <ol><li>Tags inside the file</li><li>A .lrc file next to the song</li><li>Saved in Folio Engine</li><li>Find online, only when you ask</li></ol>
+      <div class="m">When two exist, synced lyrics win over plain ones.</div></div></div>
+    <div class="label gap" data-in>SOUND</div>
+    <div class="set" data-in><div class="grow"><div class="t">Interface sounds</div><div class="m">Soft taps and chimes, kept quiet</div></div>${toggleBtn('sounds', settings.sounds)}</div>
+    <div class="set" data-in><div class="grow"><div class="t">Volume levelling</div><div class="m">Uses ReplayGain tags: album gain for whole albums, track gain otherwise</div></div>${toggleBtn('replaygain', settings.replaygain)}</div>
+    <div class="set" data-in><div class="grow"><div class="t">Gapless playback</div><div class="m">The next song waits, loaded, and starts as this one ends</div></div>${toggleBtn('gapless', settings.gapless)}</div>
+    <div class="set" data-in><div class="grow"><div class="t">Gentle fades</div><div class="m">Music eases in and out when you play or pause</div></div>${toggleBtn('fades', settings.fades)}</div>
+    <div class="label gap" data-in>ABOUT</div>
+    <div class="set" data-in><div class="grow"><div class="t">Version ${esc(VERSION)}</div><div class="m">Updates arrive on their own</div></div><button class="btn ghost sm" data-set="whatsnew">What's new</button></div>
+    <div class="set" data-in><div class="grow"><div class="t">Terms of Service</div><div class="m">The short, honest one</div></div><button class="btn ghost sm" data-set="terms">Read</button></div>
+  </div>`;
+}
+
+// ---------- main area interactions ----------
+function playFromList(g, i) {
+  const l = lists[g];
+  if (!l) return;
+  if (l.context?.type === 'album') { const a = lib.albumMap.get(l.context.key); if (a) return playAlbum(a, i); }
+  return playQueue(l.ids, i, l.context);
+}
+
+document.addEventListener('click', async e => {
+  if (!e.target.closest('.main')) return;
+  const t = e.target;
+  if (t.closest('[data-gear]')) { sfx('nav'); location.hash = '#/settings'; return; }
+  if (t.closest('[data-msearch]')) { sfx('tap'); openSearchSheet(); return; }
+  const qa = t.closest('[data-qadd]');
+  if (qa) {
+    const id = qa.dataset.qadd;
+    const wasEmpty = !player.current();
+    addToQueue(id);
+    sfx('toggle');
+    gsap.fromTo(qa, { scale: 0.85 }, { scale: 1, duration: 0.5 });
+    if (!wasEmpty) toast('Added to Up next', 'Play next', () => { const i = player.queue.lastIndexOf(id); if (i > player.index + 1) moveItem(i, player.index + 1); });
+    return;
+  }
+  const row = t.closest('.trk[data-g]');
+  if (row) {
+    if (player.current()?.id === row.dataset.id) { sfx(player.playing() ? 'pause' : 'play'); toggle(); }
+    else { sfx('play'); playFromList(+row.dataset.g, +row.dataset.i); }
+    return;
+  }
+  const pg = t.closest('[data-playgroup]');
+  if (pg) { sfx('play'); press(pg); playFromList(+pg.dataset.playgroup, 0); return; }
+  const rs = t.closest('[data-resume]');
+  if (rs) {
+    const a = lib.albumMap.get(rs.dataset.resume);
+    const p = player.progress[a?.key];
+    if (a) { sfx('play'); playAlbum(a, p?.i || 0, p?.pos || 0); }
+    return;
+  }
+  const sa = t.closest('[data-startalbum]');
+  if (sa) { const a = lib.albumMap.get(sa.dataset.startalbum); if (a) { sfx('play'); playAlbum(a, 0); } return; }
+  const tg = t.closest('[data-toggle]');
+  if (tg) {
+    const k = tg.dataset.toggle;
+    settings[k] = !settings[k];
+    if (k === 'sounds') setSoundsEnabled(settings.sounds);
+    if (k === 'fades') setFades(settings.fades);
+    if (k === 'replaygain' || k === 'gapless') setOption(k, settings[k]);
+    if (k === 'dedupe') { lib.dedupe = settings.dedupe; rebuild(); renderMeta(); }
+    if (k === 'autoLyrics') { saveSettings(); refreshView(); sfx('toggle'); return; }
+    saveSettings();
+    sfx('toggle');
+    gsap.timeline()
+      .to(tg, { autoAlpha: 0, y: -4, duration: 0.18, ease: 'drift' })
+      .add(() => { if (k === 'dedupe') refreshView(); else tg.textContent = settings[k] ? 'On' : 'Off'; })
+      .fromTo(tg, { autoAlpha: 0, y: 4 }, { autoAlpha: 1, y: 0, duration: 0.45 });
+    return;
+  }
+  const st = t.closest('[data-set]');
+  if (st) {
+    sfx('tap');
+    if (st.dataset.set === 'terms') openTerms();
+    if (st.dataset.set === 'export') { const n = await exportLyrics(); toast(n ? `Exported ${plural(n, 'song')}` : 'No saved lyrics yet'); }
+    if (st.dataset.set === 'import') {
+      const f = await pickOne('.json,application/json');
+      if (f) { try { const n = await importLyrics(f); toast(`Imported lyrics for ${plural(n, 'song')}`); refreshEngineRows(); } catch { toast('That file is not a Folio lyrics export.'); } }
+    }
+    if (st.dataset.set === 'dict') { downloadDictionary(st); }
+    if (st.dataset.set === 'whatsnew') showWhatsNew(RELEASES.slice(0, 1), `FolioPlayer v${VERSION}`);
+    if (st.dataset.set === 'files') pickFiles();
+    if (st.dataset.set === 'folder') {
+      let handle;
+      try { handle = await window.showDirectoryPicker({ id: 'music', mode: 'read', startIn: 'music' }); } catch { return; }
+      await setRoot(handle);
+      folderState = 'granted';
+      toast(`Reading ${handle.name}`);
+      await backgroundScan();
+      refreshView();
+      sfx('done');
+      toast(`${lib.songs.length} tracks ready`);
+    }
+  }
+});
+
+async function pickFiles(fromOnboard = false) {
+  let items = [];
+  if ('showOpenFilePicker' in window) {
+    try {
+      items = await window.showOpenFilePicker({
+        id: 'music-files', multiple: true, startIn: 'music',
+        types: [{ description: 'Audio', accept: { 'audio/*': ['.flac', '.mp3', '.m4a', '.ogg', '.opus', '.wav'] } }],
+      });
+    } catch { return; }
+  } else {
+    items = await new Promise(r => {
+      const input = Object.assign(document.createElement('input'), { type: 'file', multiple: true, accept: 'audio/*,.flac' });
+      input.onchange = () => r([...input.files]);
+      input.click();
+    });
+  }
+  await addAndAnnounce(items);
+  if (fromOnboard && lib.songs.length) { location.hash = '#/library'; renderShell(); }
+}
+
+async function addAndAnnounce(items) {
+  if (!items.length) return;
+  const before = new Set(lib.songs.map(t => t.id));
+  const hiddenBefore = lib.hidden;
+  await addFiles(items);
+  const added = lib.songs.filter(t => !before.has(t.id)).map(t => t.id);
+  if (shellReady) refreshView();
+  const dup = lib.hidden - hiddenBefore;
+  if (!added.length) { toast(dup ? 'Already in your library. Nothing was doubled.' : 'Those files are not audio.'); return; }
+  sfx('done');
+  toast(`Added ${plural(added.length, 'song')}${dup > 0 ? `, ${dup} already here` : ''}`, 'Play', () => playQueue(added, 0));
+}
+
+// =====================================================================
+// Search: type, then the chosen song plays
+// =====================================================================
+let srEl = null, srItems = [], srActive = 0;
+
+function bindSearch(input) {
+  const close = () => {
+    if (!srEl) return;
+    const el = srEl;
+    srEl = null;
+    gsap.to(el, { autoAlpha: 0, y: -4, duration: 0.25, ease: 'drift', onComplete: () => el.remove() });
+  };
+  const choose = t => {
+    if (!t) return;
+    const a = lib.albumMap.get(t.albumKey);
+    sfx('play');
+    if (a) playAlbum(a, a.tracks.indexOf(t)); else playQueue([t.id], 0);
+    input.value = '';
+    input.blur();
+    close();
+  };
+  const draw = () => {
+    srItems = search(input.value);
+    srActive = 0;
+    if (!input.value.trim()) { close(); return; }
+    if (!srEl) {
+      srEl = document.createElement('div');
+      srEl.className = 'sr';
+      srEl.addEventListener('pointerdown', e => {
+        const b = e.target.closest('[data-sr]');
+        if (b) { e.preventDefault(); choose(srItems[+b.dataset.sr]); }
+      });
+      document.body.appendChild(srEl);
+      gsap.fromTo(srEl, { autoAlpha: 0, y: -6 }, { autoAlpha: 1, y: 0, duration: 0.45 });
+    }
+    const r = input.closest('.search').getBoundingClientRect();
+    srEl.style.left = r.left + 'px';
+    srEl.style.top = r.bottom + 8 + 'px';
+    srEl.innerHTML = srItems.length
+      ? srItems.map((t, i) => `<button class="sr-row${i === 0 ? ' on' : ''}" data-sr="${i}"><span class="tt"><span>${esc(t.title)}</span><small>${esc(t.artist)} · ${esc(t.album)}</small></span><span class="d num">${fmt(t.duration)}</span></button>`).join('')
+      : `<div class="sr-empty">No songs match</div>`;
+  };
+  const mark = () => $$('.sr-row', srEl).forEach((b, i) => b.classList.toggle('on', i === srActive));
+  input.addEventListener('input', draw);
+  input.addEventListener('focus', () => { if (input.value.trim()) draw(); });
+  input.addEventListener('blur', () => setTimeout(close, 120));
+  input.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown' && srItems.length) { srActive = (srActive + 1) % srItems.length; mark(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp' && srItems.length) { srActive = (srActive - 1 + srItems.length) % srItems.length; mark(); e.preventDefault(); }
+    else if (e.key === 'Enter') { choose(srItems[srActive]); e.preventDefault(); }
+    else if (e.key === 'Escape') { input.value = ''; input.blur(); close(); }
+  });
+}
+
+// =====================================================================
+// Dock (footer player)
+// =====================================================================
+// Play and pause sit in one button; CSS swaps them by state, so they can never overlap.
+function ppHTML(attr, sizePx) {
+  const i = sizePx > 64 ? 28 : 24;
+  return `<button class="ib pp" ${attr} aria-label="Play" style="width:${sizePx}px;height:${sizePx}px"><span class="i-play">${icon.play(i)}</span><span class="i-pause">${icon.pause(i)}</span></button>`;
+}
+
+function syncPP() {
+  const playing = player.playing();
+  for (const b of $$('.pp')) {
+    b.classList.toggle('is-playing', playing);
+    b.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+  }
+}
+
+function bindDock() {
+  const dock = $('.dock');
+  dock.addEventListener('click', e => {
+    const b = e.target.closest('[data-p]');
+    if (b) {
+      const a = b.dataset.p;
+      if (a === 'toggle') { sfx(player.playing() ? 'pause' : 'play'); press(b); toggle(); }
+      if (a === 'next') { sfx('skip'); next(); }
+      if (a === 'prev') { sfx('skip'); prev(); }
+      if (a === 'lyrics') openStage('lyrics');
+      if (a === 'queue') openQueue();
+      return;
+    }
+    if (e.target.closest('.now') && player.current()) openStage('now');
+  });
+  bindSeek($('.dock .seek'));
+  // phones: swipe the mini player up to open Now Playing
+  drag($('.dock .now'), {
+    filter: () => isMobile.matches && !!player.current(),
+    onStart: axis => axis === 'y',
+    onMove: (dx, dy) => gsap.set(dock, { y: Math.min(0, dy) * 0.3 }),
+    onEnd: (dx, dy, axis, vx, vy) => { gsap.to(dock, { y: 0, duration: 0.5 }); if (dy < -40 || vy < -500) openStage('now'); },
+  });
+}
+
+function press(el) { gsap.fromTo(el, { scale: 0.93 }, { scale: 1, duration: 0.6, overwrite: true }); }
+
+let scrubTo = null;
+function bindSeek(el) {
+  let dragging = false;
+  const at = e => { const r = el.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
+  el.addEventListener('pointerdown', e => {
+    if (!player.current()) return;
+    dragging = true;
+    el.classList.add('drag');
+    el.setPointerCapture(e.pointerId);
+    scrubTo = at(e);
+    kick();
+  });
+  el.addEventListener('pointermove', e => { if (dragging) scrubTo = at(e); });
+  el.addEventListener('pointerup', e => {
+    if (!dragging) return;
+    dragging = false;
+    el.classList.remove('drag');
+    seek(at(e) * player.duration());
+    scrubTo = null;
+    sfx('soft');
+    kick();
+  });
+  el.addEventListener('pointercancel', () => { dragging = false; scrubTo = null; el.classList.remove('drag'); });
+}
+
+let lastTrackId = null;
+async function updateDock(first = false) {
+  const dock = $('.dock');
+  if (!dock) return;
+  syncPP();
+  const t = player.current();
+  dock.classList.toggle('idle', !t);
+  if (!t || t.id === lastTrackId) return;
+  lastTrackId = t.id;
+  const a = lib.albumMap.get(t.albumKey);
+  const now = $('.now', dock);
+  const txt = $('.txt', now);
+  const fmtTag = $('.fmt', dock);
+  const swap = () => {
+    $('.cover', now).outerHTML = cover(a, a?.index);
+    txt.innerHTML = `<div class="t">${esc(t.title)}</div><div class="a">${esc(t.artist)}</div>`;
+    fmtTag.hidden = false;
+    fmtTag.textContent = `${t.format}${res(t) ? ' ' + res(t) : ''}`;
+    $('.dur', dock).textContent = fmt(t.duration);
+    const c = $('.cover', now);
+    if (c.dataset.key) loadCover(c);
+  };
+  if (first) { swap(); kick(); return; }
+  await gsap.to([txt, $('.cover', now)], { autoAlpha: 0, y: -6, duration: 0.28, ease: 'drift' });
+  swap();
+  gsap.fromTo([txt, $('.cover', now)], { autoAlpha: 0, y: 8 }, { autoAlpha: 1, y: 0, duration: 0.8, stagger: 0.05 });
+  kick();
+}
+
+function updateTrackHighlights() {
+  const id = player.current()?.id;
+  for (const el of $$('.trk.on')) if (el.dataset.id !== id) el.classList.remove('on');
+  if (id) for (const el of $$(`.trk[data-id="${CSS.escape(id)}"]`)) el.classList.add('on');
+}
+
+// ---------- frame loop: runs only while music plays or the user scrubs ----------
+let lastSec = -1, looping = false;
+function kick() { if (!looping) { looping = true; requestAnimationFrame(frame); } }
+function frame() {
+  paint();
+  if (player.playing() || scrubTo != null) requestAnimationFrame(frame);
+  else looping = false;
+}
+function paint() {
+  const t = player.current();
+  if (!t) return;
+  const d = player.duration() || 1;
+  const time = scrubTo != null ? scrubTo * d : player.time();
+  const p = Math.min(1, time / d);
+  const fill = $('.dock .seek .bar i');
+  if (fill) { fill.style.transform = `scaleX(${p})`; $('.dock .seek .knob').style.left = (p * 100) + '%'; }
+  const mp = $('.dock .mprog i');
+  if (mp) mp.style.transform = `scaleX(${p})`;
+  const sec = Math.floor(time);
+  if (sec !== lastSec) {
+    lastSec = sec;
+    const cur = $('.dock .cur');
+    if (cur) cur.textContent = fmt(time);
+    $$('.stage .clock').forEach(c => { c.textContent = `${fmt(time)} / ${fmt(d)}`; });
+    $$('.stage .tcur').forEach(c => { c.textContent = fmt(time); });
+  }
+  if (stage) {
+    $$('.wave', stage.el).forEach(w => paintWave(w, p));
+    if (stage.mode === 'lyrics') paintLyrics(time);
+  }
+}
+
+// =====================================================================
+// Stage: Now Playing and Lyrics
+// =====================================================================
+let stage = null; // { el, mode, track, lyrics, lyricIdx }
+
+// Each song gets its own calm, curvy silhouette, fixed for that song.
+const PEAKS = 160;
+function songShape(id) {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) { h ^= id.charCodeAt(i); h = Math.imul(h, 16777619); }
+  let x = (h >>> 0) || 1;
+  const rnd = () => { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; return ((x >>> 0) % 1000) / 1000; };
+  return Array.from({ length: PEAKS }, (_, i) => {
+    const swell = 0.55 + 0.45 * Math.sin((i / PEAKS) * Math.PI);
+    return Math.max(0.12, Math.min(1, (0.25 + rnd() * 0.75) * swell));
+  });
+}
+
+async function fillWave(w, t, grow = true) {
+  w.dataset.track = t.id;
+  const draw = (peaks, anim) => {
+    const count = Math.max(24, Math.floor(w.clientWidth / 8));
+    const h = w.clientHeight || 80;
+    let html = '';
+    for (let i = 0; i < count; i++) html += `<i style="height:${Math.max(4, Math.round(peaks[Math.floor((i / count) * peaks.length)] * h))}px"></i>`;
+    w.innerHTML = html;
+    w.dataset.p = '-1';
+    if (anim) gsap.from(w.children, { scaleY: 0.05, autoAlpha: 0, duration: 1.1, stagger: { each: 0.008 } });
+    paintWave(w, player.time() / (player.duration() || 1));
+  };
+  const cached = await cachedLoudness(t);
+  if (w.dataset.track !== t.id) return;
+  if (cached) { draw(shape(cached), grow); return; }
+  // read the song first; until then a quiet line, so the shape appears once and stays
+  w.innerHTML = '';
+  const rms = await loudness(t);
+  if (!w.isConnected || w.dataset.track !== t.id) return;
+  draw(rms ? shape(rms) : songShape(t.id), true);
+}
+
+function paintWave(w, p) {
+  const bars = w.children;
+  if (!bars.length) return;
+  const n = Math.round(p * bars.length);
+  if (n === +w.dataset.p) return;
+  const prev = Math.max(0, +w.dataset.p);
+  w.dataset.p = n;
+  // only touch the bars that changed
+  const [a, b] = n > prev ? [prev, n] : [n, bars.length];
+  for (let i = a; i < b; i++) bars[i].classList.toggle('p', i < n);
+}
+
+function bindWave(w) {
+  w.addEventListener('pointerdown', e => {
+    const move = ev => { const r = w.getBoundingClientRect(); scrubTo = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)); };
+    move(e);
+    kick();
+    w.setPointerCapture(e.pointerId);
+    const up = ev => {
+      move(ev);
+      seek(scrubTo * player.duration());
+      scrubTo = null;
+      sfx('soft');
+      kick();
+      w.removeEventListener('pointermove', move);
+      w.removeEventListener('pointerup', up);
+    };
+    w.addEventListener('pointermove', move);
+    w.addEventListener('pointerup', up);
+  });
+  w.addEventListener('keydown', e => {
+    if (e.key === 'ArrowRight') { seek(player.time() + 5); e.preventDefault(); e.stopPropagation(); kick(); }
+    if (e.key === 'ArrowLeft') { seek(player.time() - 5); e.preventDefault(); e.stopPropagation(); kick(); }
+  });
+}
+
+const waveHTML = () => `<div class="wave" role="slider" aria-label="Seek" tabindex="0"></div>`;
+const ctrlsHTML = s => `<button class="ib" data-s="prev" aria-label="Previous">${icon.prev()}</button>${ppHTML('data-s="toggle"', s)}<button class="ib" data-s="next" aria-label="Next">${icon.next()}</button>`;
+
+function npHTML(t, a) {
+  const tags = [t.format];
+  if (t.bitDepth) tags.push(`${t.bitDepth}-bit`);
+  return `<div class="np">
+    <div class="art">${cover(a)}</div>
+    <div class="info">
+      <div class="eyebrow">NOW PLAYING</div>
+      <h1 class="s">${esc(t.title)}</h1>
+      <div class="sub">${esc(t.artist)} · ${esc(t.album)}</div>
+      <div class="tags">${tags.map(x => `<span class="tag">${esc(x)}</span>`).join('')}${t.sampleRate ? `<span class="tag on num">${khz(t.sampleRate)} kHz</span>` : ''}</div>
+      ${waveHTML()}
+      <div class="np-times mo"><span class="tcur">0:00</span><span>${fmt(t.duration)}</span></div>
+      <div class="ctrls">${ctrlsHTML(72)}<span class="clock num"></span></div>
+      <div class="np-actions"><button class="ib" data-s="mode">${icon.lyrics()}Lyrics</button><button class="ib" data-s="info">${icon.info()}Info</button><button class="ib" data-s="queue">${icon.queue()}Up next</button></div>
+    </div>
+  </div>`;
+}
+
+function lyricsCol(t, ly) {
+  const rm = settings.romaji && ly ? romanCache.get(ly.lines.map(l => l.text).join('\n')) : null;
+  const line = (l, i) => `<span class="o">${esc(l.text)}</span>${rm?.[i] ? `<span class="rm">${esc(rm[i])}</span>` : ''}`;
+  let body;
+  if (!ly) body = `<div class="none"><h2 class="s">There's no lyrics, I know you recognized the lyric :)</h2><p>Lyrics are read from the file's metadata. This one has none.</p><button class="btn ghost sm" data-s="find">${icon.search()}Find lyrics</button></div>`;
+  else if (!ly.synced) body = `<div class="free">${ly.lines.map((l, i) => `<div class="s ln">${line(l, i)}</div>`).join('')}</div>`;
+  else body = `<div class="viewport"><div class="list">${ly.lines.map((l, i) => `<div class="s ln" data-i="${i}">${line(l, i)}</div>`).join('')}</div></div>`;
+  const off = stage?.offset || 0;
+  const timing = ly?.synced ? `<span class="loff"><button class="ib" data-off="-0.5" aria-label="Lyrics earlier">−0.5</button><span class="mo" data-offv>${offLabel(off)}</span><button class="ib" data-off="0.5" aria-label="Lyrics later">+0.5</button></span>` : '';
+  const src = ly && stage?.lsrc ? `<div class="lsrc"><span>${esc(sourceText(stage.lsrc))}</span>${timing}</div>` : '';
+  const a = lib.albumMap.get(t.albumKey);
+  return `<div class="lhead">${cover(a)}<div><div class="t">${esc(t.title)}</div><div class="m">${esc(t.artist)} · ${esc(t.album)}</div></div></div><div class="eyebrow">LYRICS · ${esc(t.title.toUpperCase())}</div>${body}${src}`;
+}
+
+const offLabel = v => (v ? `Timing ${v > 0 ? '+' : ''}${v.toFixed(1)} s` : 'Timing 0.0 s');
+
+const sourceText = r => {
+  if (!r?.source) return '';
+  if (r.source === 'saved') return `Saved in Folio Engine · ${r.synced ? 'synced' : 'plain'} · ${r.from === 'lrclib' ? 'from LRCLIB' : r.from === 'paste' ? 'pasted' : 'from a .lrc file'}`;
+  return r.source === 'lrc' ? `From the .lrc file next to the song · ${r.synced ? 'synced' : 'plain'}` : `From the file's tags · ${r.synced ? 'synced' : 'plain'}`;
+};
+
+// Folio Engine decides which lyrics to show; the stage asks again after a save
+async function refreshLyrics(autoFind = true) {
+  if (!stage) return;
+  const t = stage.track;
+  const r = await resolveLyrics(t);
+  if (stage?.track.id !== t.id) return;
+  if (!r.lyrics && autoFind && settings.autoLyrics && navigator.onLine) {
+    const hit = await getExact(t);
+    if (hit) { await saveLyrics(t, hit.raw, 'lrclib', hit.id); return refreshLyrics(false); }
+  }
+  stage.lyrics = r.lyrics;
+  stage.lsrc = r;
+  stage.offset = await getOffset(t);
+  stage.lang = r.lyrics ? lyricLang(r.lyrics.lines.map(l => l.text).join('\n')) : null;
+  romanButton();
+  if (stage.mode === 'lyrics') { redrawLyrics(); ensureRoman(); }
+}
+
+function lyricsHTML(t, a, ly) {
+  return `<div class="lyrics">
+      <div class="art">${cover(a)}</div>
+      <div class="col">${lyricsCol(t, ly)}</div>
+    </div>
+    <div class="lyrics-foot">${ctrlsHTML(64)}${waveHTML()}<span class="clock num"></span></div>`;
+}
+
+function stageInner(mode) {
+  const t = stage.track;
+  const a = lib.albumMap.get(t.albumKey);
+  return mode === 'lyrics' ? lyricsHTML(t, a, stage.lyrics) : npHTML(t, a);
+}
+
+const artSel = mode => (mode === 'lyrics' ? '.lyrics .art .cover' : '.np .art .cover');
+
+function openStage(mode = 'now') {
+  const t = player.current();
+  if (!t) return;
+  if (stage) { if (stage.mode !== mode) toggleLyrics(); return; }
+  const el = document.createElement('div');
+  el.className = 'stage';
+  el.innerHTML = `<div class="top">
+      <button class="ib" data-s="close" aria-label="Close">${icon.down()}<span class="lbl">Close</span></button>
+      <span class="mid">NOW PLAYING</span>
+      <div class="right">
+        <button class="ib" data-s="roman" hidden></button>
+        <button class="ib" data-s="queue" aria-label="Up next">${icon.queue()}<span class="lbl">Up next</span></button>
+        <button class="ib" data-s="info" aria-label="Song info">${icon.info()}<span class="lbl">Info</span></button>
+        <button class="ib${mode === 'lyrics' ? ' on' : ''}" data-s="mode" aria-label="Lyrics">${icon.lyrics()}<span class="lbl">Lyrics</span></button>
+      </div>
+    </div><div class="content"></div>`;
+  layer.appendChild(el);
+  el.classList.toggle('is-lyrics', mode === 'lyrics');
+  stage = { el, mode, track: t, lyrics: parseLyrics(t.lyrics), lyricIdx: -2, lsrc: null, offset: 0 };
+  stageGestures(el);
+  stage.lang = stage.lyrics ? lyricLang(stage.lyrics.lines.map(l => l.text).join('\n')) : null;
+  $('.content', el).innerHTML = stageInner(mode);
+  wireStage();
+  pushLayer(closeStage);
+  if (mode === 'lyrics') pushLayer(() => switchStage('now'));
+  sfx('open');
+  refreshLyrics();
+
+  // the artwork grows out of the dock
+  const from = $('.dock .now .cover');
+  const art = $(artSel(mode), el);
+  const tl = gsap.timeline();
+  tl.fromTo(el, { backgroundColor: 'rgba(20,20,21,0)' }, { backgroundColor: 'rgba(20,20,21,1)', duration: 0.6, ease: 'drift' });
+  if (from && art?.offsetWidth) {
+    const fr = from.getBoundingClientRect(), ar = art.getBoundingClientRect();
+    const s = fr.width / ar.width;
+    gsap.set(from, { autoAlpha: 0 });
+    tl.fromTo(art, { x: fr.left - ar.left, y: fr.top - ar.top, scale: s, transformOrigin: '0 0', borderRadius: 8 / s },
+      { x: 0, y: 0, scale: 1, borderRadius: 8, duration: 1.1, clearProps: 'transform,borderRadius' }, 0);
+  }
+  tl.from($$('.info > *, .col, .lyrics-foot > *, .top > *', el), { autoAlpha: 0, y: 16, stagger: 0.05, duration: 1 }, 0.2);
+}
+
+function wireStage() {
+  const el = stage.el;
+  el.onclick = e => {
+    const b = e.target.closest('[data-s]');
+    if (b) {
+      const a = b.dataset.s;
+      if (a === 'close') requestClose();
+      if (a === 'mode') toggleLyrics();
+      if (a === 'queue') openQueue();
+      if (a === 'roman') toggleRoman();
+      if (a === 'info') openInfo(stage.track);
+      if (a === 'find') openFind(stage.track);
+      if (a === 'toggle') { sfx(player.playing() ? 'pause' : 'play'); press(b); toggle(); }
+      if (a === 'next') { sfx('skip'); next(); }
+      if (a === 'prev') { sfx('skip'); prev(); }
+      return;
+    }
+    const off = e.target.closest('[data-off]');
+    if (off) {
+      const t = stage.track;
+      setOffset(t, (stage.offset || 0) + parseFloat(off.dataset.off)).then(v => {
+        if (stage?.track.id !== t.id) return;
+        stage.offset = v;
+        const lbl = $('[data-offv]', stage.el);
+        if (lbl) lbl.textContent = offLabel(v);
+        stage.lyricIdx = -2;
+        paint();
+      });
+      sfx('soft');
+      return;
+    }
+    const ln = e.target.closest('.viewport .ln');
+    if (ln && stage.lyrics?.synced) { seek(stage.lyrics.lines[+ln.dataset.i].t + (stage.offset || 0)); sfx('soft'); kick(); }
+  };
+  $$('.wave', el).forEach(w => { bindWave(w); fillWave(w, stage.track); });
+  hydrateCovers(el);
+  syncPP();
+  stage.lyricIdx = -2;
+  lastSec = -1;
+  paint();
+  romanButton();
+  ensureRoman();
+}
+
+// ---------- romaji ----------
+const romanCache = new Map(); // lyrics text -> romanised lines
+let romanLoading = false;
+
+const romanKey = () => stage?.lyrics ? stage.lyrics.lines.map(l => l.text).join('\n') : '';
+
+function romanButton() {
+  const b = stage && $('[data-s="roman"]', stage.el);
+  if (!b) return;
+  const show = stage.mode === 'lyrics' && !!stage.lang;
+  b.hidden = !show;
+  b.textContent = (stage.lang === 'ko' ? 'Romaja' : 'Romaji') + (romanLoading ? ' ·' : '');
+  b.classList.toggle('on', settings.romaji);
+}
+
+async function ensureRoman() {
+  if (!stage || !settings.romaji || !stage.lang || stage.mode !== 'lyrics' || romanCache.has(romanKey())) return;
+  const t = stage.track;
+  romanLoading = true;
+  romanButton();
+  const key = romanKey();
+  const kanji = stage.lang === 'ja' && /[\u4e00-\u9fff]/.test(key) && !dictionaryLoaded();
+  const slow = kanji && setTimeout(() => toast('Opening the Japanese dictionary. Only slow the first time.'), 600);
+  try {
+    romanCache.set(key, await romanize(stage.lyrics.lines.map(l => l.text), stage.lang));
+    if (kanji) setSearchRomanizer(romanizeText);
+  } catch {
+    toast('The Japanese dictionary could not be opened.');
+  }
+  clearTimeout(slow);
+  romanLoading = false;
+  romanButton();
+  if (stage?.track.id === t.id) redrawLyrics();
+}
+
+function redrawLyrics() {
+  const col = stage && $('.lyrics .col', stage.el);
+  if (!col) return;
+  gsap.to(col, {
+    autoAlpha: 0, duration: 0.25, ease: 'drift', onComplete: () => {
+      if (!stage) return;
+      col.innerHTML = lyricsCol(stage.track, stage.lyrics);
+      stage.lyricIdx = -2;
+      paintLyrics(player.time());
+      gsap.to(col, { autoAlpha: 1, duration: 0.6 });
+    },
+  });
+}
+
+function toggleRoman() {
+  settings.romaji = !settings.romaji;
+  saveSettings();
+  sfx('toggle');
+  romanButton();
+  if (settings.romaji && !romanCache.has(romanKey())) ensureRoman();
+  else redrawLyrics();
+}
+
+async function switchStage(mode) {
+  if (!stage) return;
+  sfx('nav');
+  stage.mode = mode;
+  stage.el.classList.toggle('is-lyrics', mode === 'lyrics');
+  $('[data-s="mode"]', stage.el).classList.toggle('on', mode === 'lyrics');
+  romanButton();
+  const content = $('.content', stage.el);
+  await gsap.to(content, { autoAlpha: 0, y: -10, duration: 0.35, ease: 'drift' });
+  if (!stage) return;
+  content.innerHTML = stageInner(mode);
+  wireStage();
+  gsap.fromTo(content, { autoAlpha: 0, y: 14 }, { autoAlpha: 1, y: 0, duration: 0.9 });
+}
+
+function refreshStageTrack() {
+  if (!stage) return;
+  const t = player.current();
+  if (!t || t.id === stage.track.id) return;
+  stage.track = t;
+  stage.lyrics = parseLyrics(t.lyrics);
+  stage.lang = stage.lyrics ? lyricLang(stage.lyrics.lines.map(l => l.text).join('\n')) : null;
+  const content = $('.content', stage.el);
+  gsap.to(content, {
+    autoAlpha: 0, x: -14, duration: 0.35, ease: 'drift', onComplete: () => {
+      if (!stage) return;
+      content.innerHTML = stageInner(stage.mode);
+      wireStage();
+      refreshLyrics();
+      gsap.fromTo(content, { autoAlpha: 0, x: 18 }, { autoAlpha: 1, x: 0, duration: 0.9 });
+    },
+  });
+}
+
+// Lyrics sit one layer above Now Playing: closing them (button, Back, swipe) returns there.
+function toggleLyrics() {
+  if (!stage) return;
+  if (stage.mode === 'lyrics') requestClose();
+  else { pushLayer(() => switchStage('now')); switchStage('lyrics'); }
+}
+
+function closeStage() {
+  if (!stage) return;
+  const { el, mode, dragClose } = stage;
+  stage = null;
+  if (dragClose) {
+    sfx('close');
+    gsap.to(el, { y: innerHeight, duration: 0.45, ease: 'power2.in', onComplete: () => el.remove() });
+    gsap.to($('.dock .now .cover'), { autoAlpha: 1, duration: 0.3, delay: 0.3 });
+    return;
+  }
+  sfx('close');
+  const to = $('.dock .now .cover');
+  const art = $(artSel(mode), el);
+  const tl = gsap.timeline({ onComplete: () => { el.remove(); if (to) gsap.to(to, { autoAlpha: 1, duration: 0.3 }); } });
+  tl.to($$('.info > *, .col, .lyrics-foot > *, .top > *', el), { autoAlpha: 0, y: 10, stagger: 0.02, duration: 0.35, ease: 'drift' }, 0);
+  if (to && art?.offsetWidth && getComputedStyle(art.parentElement).display !== 'none') {
+    const tr = to.getBoundingClientRect(), ar = art.getBoundingClientRect();
+    const s = tr.width / ar.width;
+    tl.to(art, { x: tr.left - ar.left, y: tr.top - ar.top, scale: s, transformOrigin: '0 0', borderRadius: 8 / s, duration: 0.8 }, 0.05);
+  }
+  tl.to(el, { backgroundColor: 'rgba(20,20,21,0)', duration: 0.55, ease: 'drift' }, 0.25);
+}
+
+// lyrics follow the music
+function lyricIndex(lines, time) {
+  let lo = 0, hi = lines.length - 1, ans = -1;
+  while (lo <= hi) { const mid = (lo + hi) >> 1; if (lines[mid].t <= time + 0.15) { ans = mid; lo = mid + 1; } else hi = mid - 1; }
+  return ans;
+}
+
+function paintLyrics(time) {
+  const ly = stage?.lyrics;
+  if (!ly?.synced) return;
+  const idx = lyricIndex(ly.lines, time - (stage.offset || 0));
+  if (idx === stage.lyricIdx) return;
+  const jump = Math.abs(idx - stage.lyricIdx) > 2;
+  stage.lyricIdx = idx;
+  const vp = $('.lyrics .viewport', stage.el);
+  const list = vp && $('.list', vp);
+  if (!list) return;
+  const lines = list.children;
+  const focus = Math.max(0, idx);
+  const target = lines[focus];
+  if (!target) return;
+  const y = -(target.offsetTop + target.offsetHeight / 2 - vp.clientHeight / 2);
+  const dur = jump ? 0.7 : 1.15;
+  gsap.to(list, { y, duration: dur, overwrite: true });
+  // only the lines near the focus change; the rest stay dim
+  const from = jump ? 0 : Math.max(0, focus - 4), to = jump ? lines.length : Math.min(lines.length, focus + 5);
+  for (let i = from; i < to; i++) {
+    const d = Math.abs(i - idx);
+    gsap.to(lines[i], {
+      opacity: i === idx ? 1 : idx < 0 && i === 0 ? 0.5 : d === 1 ? 0.5 : d === 2 ? 0.3 : 0.16,
+      scale: i === idx ? 44 / 34 : 1,
+      color: i === idx ? '#A9BDAE' : '#E6E6E3',
+      duration: dur, overwrite: true,
+    });
+  }
+}
+
+let resizeTimer = 0;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (stage) { $$('.wave', stage.el).forEach(w => fillWave(w, stage.track, false)); stage.lyricIdx = -2; paint(); }
+    if (shellReady) movePill(route(), true);
+  }, 200);
+});
+
+// ---------- phone gestures on the stage ----------
+// Pull down: Lyrics back to Now Playing, Now Playing closed. Swipe the artwork sideways: next or previous.
+function stageGestures(el) {
+  const zone = t => t.closest('.top, .np .art, .lhead, .lyrics .viewport, .np h1, .np .sub') && !t.closest('button, .wave');
+  let artX = false;
+  drag(el, {
+    filter: e => isMobile.matches && zone(e.target),
+    onStart: (axis, target) => {
+      artX = axis === 'x' && !!target.closest('.np .art') && stage?.mode === 'now';
+      return axis === 'y' || artX;
+    },
+    onMove: (dx, dy, axis) => {
+      if (artX) gsap.set($('.np .art', el), { x: dx * 0.7, rotation: dx * 0.01 });
+      else gsap.set(el, { y: Math.max(0, dy) });
+    },
+    onEnd: (dx, dy, axis, vx, vy) => {
+      if (artX) {
+        const art = $('.np .art', el);
+        if (Math.abs(dx) > 90 || Math.abs(vx) > 700) {
+          sfx('skip');
+          gsap.to(art, { x: Math.sign(dx) * innerWidth, autoAlpha: 0, duration: 0.3, ease: 'power2.in', onComplete: () => { dx < 0 ? next() : prev(); gsap.set(art, { x: 0, rotation: 0, autoAlpha: 1 }); } });
+        } else gsap.to(art, { x: 0, rotation: 0, duration: 0.5 });
+        return;
+      }
+      if (dy > 120 || vy > 800) {
+        if (stage?.mode === 'lyrics') { gsap.to(el, { y: 0, duration: 0.5 }); requestClose(); }
+        else { if (stage) stage.dragClose = true; requestClose(); }
+      } else gsap.to(el, { y: 0, duration: 0.5 });
+    },
+  });
+}
+
+// ---------- Up next ----------
+let queuePanel = null;
+function openQueue() {
+  const { el } = panel(`<div class="grab"></div>
+    <div class="eyebrow">UP NEXT</div>
+    <h2 class="s">Queue</h2>
+    <div class="q"></div>
+    <div class="foot"><button class="textlink" data-clear>Clear up next</button><button class="textlink" data-close>Close</button></div>`, 'queue');
+  queuePanel = el;
+  drawQueue();
+  el.addEventListener('click', e => {
+    const rm = e.target.closest('[data-rm]');
+    if (rm) { sfx('tap'); removeAt(+rm.dataset.rm); return; }
+    const go = e.target.closest('[data-go]');
+    if (go) { sfx('play'); jumpTo(+go.dataset.go); return; }
+    if (e.target.closest('[data-clear]')) { sfx('tap'); clearUpNext(); }
+  });
+}
+
+function drawQueue() {
+  const el = queuePanel;
+  if (!el?.isConnected) { queuePanel = null; return; }
+  const q = $('.q', el);
+  const cur = player.current();
+  const item = (t, i, now) => {
+    const a = lib.albumMap.get(t.albumKey);
+    return `<div class="qi${now ? ' now' : ''}" data-qi="${i}">
+      ${now ? '' : `<span class="qh" aria-label="Drag to reorder">${icon.grip()}</span>`}
+      <button class="qt" ${now ? '' : `data-go="${i}"`}>${cover(a)}<span class="tt"><span>${esc(t.title)}</span><small>${esc(t.artist)}</small></span></button>
+      ${now ? '<span class="qnow">Playing</span>' : `<button class="ib" data-rm="${i}" aria-label="Remove">${icon.x()}</button>`}
+    </div>`;
+  };
+  const upcoming = player.queue.slice(player.index + 1).map((id, k) => [lib.tracks.get(id), player.index + 1 + k]).filter(([t]) => t);
+  q.innerHTML = (cur ? item(cur, player.index, true) : '')
+    + (upcoming.length ? upcoming.map(([t, i]) => item(t, i, false)).join('') : '<p class="hint">Nothing after this song. Use the queue button on any song to add it.</p>');
+  hydrateCovers(q);
+  // drag a handle to reorder
+  for (const h of $$('.qh', q)) {
+    const row = h.closest('.qi');
+    drag(h, {
+      onStart: axis => axis === 'y',
+      onMove: (dx, dy) => { gsap.set(row, { y: dy, zIndex: 2, boxShadow: '0 8px 24px rgba(0,0,0,.35)' }); },
+      onEnd: (dx, dy) => {
+        const from = +row.dataset.qi;
+        const rows = $$('.qi:not(.now)', q);
+        const hgt = row.offsetHeight || 60;
+        const steps = Math.round(dy / hgt);
+        const pos = rows.indexOf(row);
+        const target = Math.max(0, Math.min(rows.length - 1, pos + steps));
+        gsap.set(row, { clearProps: 'all' });
+        if (target !== pos) { sfx('soft'); moveItem(from, +rows[target].dataset.qi); }
+      },
+    });
+  }
+}
+player.addEventListener('queue', drawQueue);
+player.addEventListener('track', drawQueue);
+
+// ---------- phone search: a full screen of its own ----------
+function playTrack(t) {
+  const a = lib.albumMap.get(t.albumKey);
+  if (a) playAlbum(a, a.tracks.indexOf(t)); else playQueue([t.id], 0);
+}
+function openSearchSheet() {
+  const el = document.createElement('div');
+  el.className = 'msheet';
+  el.innerHTML = `<div class="mtop"><button class="ib" data-close aria-label="Back">${icon.left(20)}</button>
+    <label class="search">${icon.search()}<input type="search" placeholder="Search songs" aria-label="Search songs" autocomplete="off" spellcheck="false"></label></div>
+    <div class="mcount"></div><div class="mres"></div>`;
+  layer.appendChild(el);
+  const close = () => gsap.to(el, { autoAlpha: 0, y: 12, duration: 0.35, ease: 'drift', onComplete: () => el.remove() });
+  pushLayer(close);
+  gsap.fromTo(el, { autoAlpha: 0, y: 12 }, { autoAlpha: 1, y: 0, duration: 0.5 });
+  const input = $('input', el), out = $('.mres', el), count = $('.mcount', el);
+  let items = [];
+  const draw = () => {
+    items = search(input.value, 40);
+    const q = input.value.trim();
+    count.innerHTML = q ? `<span>${plural(items.length, 'song')}</span><span>Tap one and it plays</span>` : '<span>Title, artist or album. Romaji works too.</span>';
+    out.innerHTML = items.map((t, i) => `<button class="sr-row" data-sr="${i}">${cover(lib.albumMap.get(t.albumKey))}<span class="tt"><span>${esc(t.title)}</span><small>${esc(t.artist)} · ${esc(t.album)}</small></span><span class="d num">${t.duration ? fmt(t.duration) : '–'}</span></button>`).join('');
+    hydrateCovers(out);
+  };
+  input.addEventListener('input', draw);
+  input.addEventListener('keydown', e => { if (e.key === 'Enter' && items[0]) { sfx('play'); playTrack(items[0]); requestClose(); } });
+  el.addEventListener('click', e => {
+    if (e.target.closest('[data-close]')) { requestClose(); return; }
+    const b = e.target.closest('[data-sr]');
+    if (b) { sfx('play'); playTrack(items[+b.dataset.sr]); input.blur(); requestClose(); }
+  });
+  draw();
+  setTimeout(() => input.focus(), 250);
+}
+
+// =====================================================================
+// Folio Engine panels: find lyrics, song info
+// =====================================================================
+function panel(html, cls = '') {
+  const el = document.createElement('div');
+  el.className = 'modal ' + cls;
+  el.innerHTML = `<div class="panel wide" role="dialog">${html.includes('class="grab"') ? '' : '<div class="grab"></div>'}${html}</div>`;
+  layer.appendChild(el);
+  const close = () => gsap.to(el, { autoAlpha: 0, duration: 0.35, ease: 'drift', onComplete: () => el.remove() });
+  pushLayer(close);
+  el.addEventListener('click', e => { if (e.target === el || e.target.closest('[data-close]')) { sfx('close'); requestClose(); } });
+  sheetDrag(el);
+  gsap.timeline().fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.45 }).from($('.panel', el), { y: 18, duration: 0.8 }, 0);
+  sfx('open');
+  return { el, close: () => requestClose() };
+}
+
+function openFind(t, mode = 'search') {
+  const { el, close } = panel(`
+    <div class="eyebrow">FOLIO ENGINE</div>
+    <h2 class="s">Find lyrics</h2>
+    <label class="search big">${icon.search()}<input value="${esc(t.title + '  ' + t.artist)}" aria-label="Title and artist" spellcheck="false"></label>
+    <div class="hint">${icon.globe()}Only title, artist and length leave this device</div>
+    <div class="results"></div>
+    <div class="paste" hidden><textarea spellcheck="false" placeholder="Paste lyrics. Lines like [01:23.45] make them synced."></textarea><button class="btn sm" data-savepaste>Save to Folio</button></div>
+    <div class="foot"><button class="textlink" data-pastemode>Paste lyrics</button><button class="textlink" data-lrc>Load a .lrc file</button><button class="textlink" data-close>Close</button></div>`, 'find');
+  const input = $('input', el), out = $('.results', el);
+  let found = [];
+  const saved = async (raw, source, ref) => {
+    await saveLyrics(t, raw, source, ref);
+    sfx('done');
+    toast('Saved in Folio Engine');
+    close();
+    if (stage?.track.id === t.id) refreshLyrics(false);
+  };
+  const draw = () => {
+    out.innerHTML = found.length ? found.map((r, i) => `<div class="hit${i === 0 ? ' first' : ''}">
+        <div class="hrow"><span class="ht">${esc(r.title)}</span><span class="tag${r.synced ? ' on' : ''}">${r.synced ? 'Synced' : 'Plain'}</span></div>
+        <div class="hm">${esc(r.artist)}${r.album ? ' · ' + esc(r.album) : ''} · <span class="mo">${fmt(r.duration)}</span> <span class="${Math.abs(r.diff ?? 99) <= 2 ? 'same' : ''}">${r.diff == null ? '' : Math.abs(r.diff) <= 2 ? 'Same length' : (r.diff > 0 ? '+' : '') + r.diff + ' s'}</span></div>
+        <div class="hp" data-pv="${i}">${preview(r.raw).map(esc).join('<br>')}</div>
+        <div class="ha"><button class="btn ${i === 0 ? '' : 'ghost '}sm" data-pick="${i}">${i === 0 ? 'Save to Folio' : 'Preview'}</button></div>
+      </div>`).join('') : '';
+    gsap.from($$('.hit', out), { autoAlpha: 0, y: 10, stagger: 0.05, duration: 0.6 });
+  };
+  const run = async () => {
+    out.innerHTML = '<div class="hint">Searching LRCLIB…</div>';
+    try {
+      found = await findOnline(input.value.trim(), t);
+      if (!found.length) { out.innerHTML = '<div class="hint">Nothing found. Try fewer words, or paste the lyrics.</div>'; return; }
+      draw();
+    } catch (err) {
+      out.innerHTML = `<div class="hint">${err.message === 'offline' ? 'You are offline. Finding lyrics needs the internet; everything else works without it.' : 'LRCLIB did not answer. Try again in a moment.'}</div>`;
+    }
+  };
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); run(); } if (e.key === 'Escape') close(); });
+  el.addEventListener('click', async e => {
+    const pick = e.target.closest('[data-pick]');
+    if (pick) {
+      const r = found[+pick.dataset.pick];
+      if (pick.textContent === 'Preview') {
+        const pv = $(`[data-pv="${pick.dataset.pick}"]`, el);
+        pv.innerHTML = r.raw.replace(/\[[^\]]*\]/g, '').split('\n').map(l => l.trim()).filter(Boolean).slice(0, 10).map(esc).join('<br>');
+        pick.textContent = 'Save to Folio';
+        sfx('tap');
+      } else saved(r.raw, 'lrclib', r.id);
+    }
+    if (e.target.closest('[data-pastemode]')) { $('.paste', el).hidden = false; out.hidden = true; $('textarea', el).focus(); sfx('tap'); }
+    if (e.target.closest('[data-savepaste]')) { const v = $('textarea', el).value.trim(); if (v) saved(v, 'paste'); }
+    if (e.target.closest('[data-lrc]')) { const f = await pickOne('.lrc,.txt,text/plain'); if (f) saved(await f.text(), 'lrc-file'); }
+  });
+  if (mode === 'paste') { $('.paste', el).hidden = false; out.hidden = true; $('textarea', el).value = t.__raw || ''; }
+  else run();
+}
+
+async function openInfo(t) {
+  const r = await resolveLyrics(t);
+  const copies = lib.copies.get(t.id) || [];
+  const lang = r.lyrics ? lyricLang(r.lyrics.lines.map(l => l.text).join('\n')) : null;
+  const row = (k, v, cls = '') => `<div class="irow"><span>${k}</span><span class="${cls}">${v}</span></div>`;
+  const a = lib.albumMap.get(t.albumKey);
+  const { el, close } = panel(`
+    <div class="ihead">${cover(a)}<div><h2 class="s">${esc(t.title)}</h2><div class="muted">${esc(t.artist)} · ${esc(t.album)}</div></div></div>
+    <div class="eyebrow">FILE</div>
+    ${row('Format', esc(t.format))}
+    ${row('Resolution', [t.bitDepth && t.bitDepth + '-bit', t.sampleRate && khz(t.sampleRate) + ' kHz'].filter(Boolean).join(' · ') || '—', hiRes(t) ? 'accent' : '')}
+    ${row('Length', fmt(t.duration))}
+    ${row('Size', t.size ? (t.size / 1e6).toFixed(1) + ' MB' : '—')}
+    ${row('Location', esc((t.src === 'root' ? lib.rootName + '/' : '') + (t.path || []).join('/')), 'mo')}
+    <div class="eyebrow">FOLIO ENGINE</div>
+    ${row('Lyrics', r.source ? esc(sourceText(r)) : 'None yet')}
+    ${row('Romaji', lang === 'ja' ? 'Japanese, offline dictionary' : lang === 'ko' ? 'Korean, built in' : 'Not needed')}
+    ${row('Duplicates', copies.length ? `${plural(copies.length, 'copy')} hidden · ${copies.map(c => esc(c.format + (res(c) ? ' ' + res(c) : ''))).join(', ')}`.replace('copys', 'copies') : 'None')}
+    ${row('Played', plural(player.plays[t.id] || 0, 'time'))}
+    <div class="iact"><button class="btn ghost sm" data-find>Find lyrics${r.source ? ' again' : ''}</button><button class="btn ghost sm" data-edit>Edit lyrics</button>${r.saved ? '<button class="btn ghost sm" data-remove>Remove saved lyrics</button>' : ''}<button class="textlink" data-close>Close</button></div>`, 'info');
+  hydrateCovers(el);
+  el.addEventListener('click', async e => {
+    if (e.target.closest('[data-find]')) { close(); openFind(t); }
+    if (e.target.closest('[data-edit]')) { close(); openFind(Object.assign(Object.create(t), { __raw: r.saved?.raw || t.lyrics || '' }), 'paste'); }
+    if (e.target.closest('[data-remove]')) { await removeLyrics(t); sfx('tap'); toast('Saved lyrics removed'); close(); if (stage?.track.id === t.id) refreshLyrics(false); }
+  });
+}
+
+// =====================================================================
+// End of album (the peak at the end)
+// =====================================================================
+function showEnd(album) {
+  if (!album || !shellReady) return;
+  const plays = player.plays;
+  const best = album.tracks.map((t, i) => ({ t, i, n: plays[t.id] || 0 }))
+    .sort((x, y) => y.n - x.n || ((y.t.bitDepth || 0) * (y.t.sampleRate || 0)) - ((x.t.bitDepth || 0) * (x.t.sampleRate || 0)) || x.i - y.i)[0];
+  const others = Object.keys(player.progress).filter(k => k !== album.key && lib.albumMap.has(k)).map(k => lib.albumMap.get(k));
+  for (let step = 1; others.length < 3 && step < lib.albums.length; step++) {
+    const a = lib.albums[(album.index - 1 + step) % lib.albums.length];
+    if (a && a.key !== album.key && !others.includes(a)) others.push(a);
+  }
+  const words = `That was ${album.title}.`.split(' ');
+  const m = mins(album.duration);
+  const el = document.createElement('div');
+  el.className = 'end';
+  el.innerHTML = `
+    <button class="ib close textlink">${icon.down()}Close</button>
+    <div class="center">
+      <div class="eyebrow">END OF ALBUM</div>
+      <h1 class="s">${words.map(w => `<span class="w">${esc(w)}</span>`).join(' ')}</h1>
+      <div class="stats num"><span>${plural(album.tracks.length, 'track')}</span><span>${plural(m, 'minute')}</span>${best ? `<span>Best moment: <b>Track ${pad2(best.t.track || best.i + 1)}${res(best.t) ? ', ' + res(best.t) : ''}</b></span>` : ''}</div>
+      <button class="btn" data-again>Play it again</button>
+      ${others.length ? `<div class="eyebrow try">Or try next</div>
+      <div class="next">${others.slice(0, 3).map(a => `<button class="card" data-next="${esc(a.key)}">${cover(a)}<div class="t">${esc(a.title)}</div></button>`).join('')}</div>` : ''}
+    </div>`;
+  layer.appendChild(el);
+  hydrateCovers(el);
+  sfx('chime');
+  const close = () => gsap.to(el, { autoAlpha: 0, duration: 0.6, ease: 'drift', onComplete: () => { el.remove(); if (route() === 'home') refreshView(); } });
+  pushLayer(close);
+  gsap.timeline()
+    .fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 1, ease: 'drift' })
+    .from($('.eyebrow', el), { autoAlpha: 0, y: 8, duration: 1 }, 0.3)
+    .from($$('h1 .w', el), { autoAlpha: 0, y: 30, rotation: 2, stagger: 0.12, duration: 1.4 }, 0.45)
+    .from($$('.stats span', el), { autoAlpha: 0, y: 10, stagger: 0.12, duration: 1 }, 1)
+    .from($('[data-again]', el), { autoAlpha: 0, y: 10, duration: 1 }, 1.3)
+    .from($$('.try, .next .card', el), { autoAlpha: 0, y: 18, stagger: 0.1, duration: 1.1 }, 1.5);
+  el.addEventListener('click', e => {
+    if (e.target.closest('.close')) { sfx('close'); requestClose(); return; }
+    if (e.target.closest('[data-again]')) { sfx('play'); playAlbum(album, 0); requestClose(); return; }
+    const n = e.target.closest('[data-next]');
+    if (n) { sfx('play'); const a = lib.albumMap.get(n.dataset.next); const p = player.progress[a.key]; playAlbum(a, p?.i || 0, p?.pos || 0); requestClose(); }
+  });
+}
+
+// =====================================================================
+// Player events
+// =====================================================================
+player.addEventListener('track', () => { updateDock(); updateTrackHighlights(); refreshStageTrack(); lastSec = -1; kick(); });
+player.addEventListener('state', () => { syncPP(); updateDock(); kick(); });
+player.addEventListener('seek', kick);
+player.addEventListener('albumend', e => { const wasOpen = !!stage; if (stage) requestClose(stage.mode === 'lyrics' ? 2 : 1); setTimeout(() => showEnd(e.detail), wasOpen ? 800 : 0); });
+player.addEventListener('error', e => {
+  const r = e.detail?.reason;
+  sfx('error');
+  if (r === 'permission') toast('FolioPlayer needs to see your music folder again.', 'Allow', async () => { if (await permission(lib.root, true) === 'granted') { folderState = 'granted'; renderMeta(); play(); } });
+  else if (r === 'file') toast('This file could not be opened. It may have moved.');
+  else if (r === 'decode') toast('This file could not be played in this browser.');
+});
+
+// keyboard
+document.addEventListener('keydown', e => {
+  const tag = e.target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if (e.key === 'Escape') { requestClose(); return; }
+  if (!shellReady) return;
+  if ((e.key === '/' || (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey))) && !stage) { e.preventDefault(); $('.search input')?.focus(); return; }
+  if (e.key === ' ' && tag !== 'BUTTON') { e.preventDefault(); if (player.current()) { sfx(player.playing() ? 'pause' : 'play'); toggle(); } }
+  if (e.key === 'ArrowRight' && !e.target.closest?.('.wave')) { e.shiftKey ? next() : seek(player.time() + 10); }
+  if (e.key === 'ArrowLeft' && !e.target.closest?.('.wave')) { e.shiftKey ? prev() : seek(player.time() - 10); }
+  if (e.key.toLowerCase() === 'l' && !e.metaKey && !e.ctrlKey) { if (stage) toggleLyrics(); else openStage('lyrics'); }
+});
+
+// drag and drop
+let dropEl = null, dragDepth = 0;
+window.addEventListener('dragenter', e => {
+  if (!settings.drop || !shellReady || !e.dataTransfer?.types?.includes('Files')) return;
+  e.preventDefault();
+  if (dragDepth++ === 0) {
+    dropEl = document.createElement('div');
+    dropEl.className = 'drop';
+    dropEl.innerHTML = '<div class="s">Drop to add</div>';
+    document.body.appendChild(dropEl);
+    gsap.fromTo(dropEl, { autoAlpha: 0, scale: 0.985 }, { autoAlpha: 1, scale: 1, duration: 0.5 });
+  }
+});
+window.addEventListener('dragover', e => { if (settings.drop && shellReady) e.preventDefault(); });
+const clearDrop = () => { dragDepth = 0; if (dropEl) { const d = dropEl; dropEl = null; gsap.to(d, { autoAlpha: 0, duration: 0.35, onComplete: () => d.remove() }); } };
+window.addEventListener('dragleave', () => { if (--dragDepth <= 0) clearDrop(); });
+window.addEventListener('drop', async e => {
+  if (!settings.drop || !shellReady) return;
+  e.preventDefault();
+  clearDrop();
+  const items = [...(e.dataTransfer?.items || [])].filter(i => i.kind === 'file');
+  const handles = await Promise.all(items.map(i => (i.getAsFileSystemHandle ? i.getAsFileSystemHandle().catch(() => null) : null)));
+  const dir = handles.find(h => h?.kind === 'directory');
+  if (dir) {
+    await setRoot(dir);
+    folderState = 'granted';
+    toast(`Reading ${dir.name}`);
+    await backgroundScan();
+    refreshView();
+    sfx('done');
+    return;
+  }
+  const files = handles.some(Boolean) ? handles.filter(h => h && isAudio(h.name)) : [...e.dataTransfer.files].filter(f => isAudio(f.name));
+  await addAndAnnounce(files);
+});
+
+// opened from the OS ("Open with FolioPlayer")
+let readyResolve;
+const ready = new Promise(r => { readyResolve = r; });
+if ('launchQueue' in window) {
+  window.launchQueue.setConsumer(async params => {
+    if (!params.files?.length) return;
+    await ready;
+    await addFiles(params.files);
+    if (!shellReady) { location.hash = '#/library'; renderShell(); } else refreshView();
+    const names = new Set(params.files.map(h => h.name));
+    const ids = lib.songs.filter(t => names.has(t.name)).map(t => t.id);
+    if (ids.length) playQueue(ids, 0);
+  });
+}
+
+// =====================================================================
+// Boot
+// =====================================================================
+async function startApp() {
+  if (appStarted) return;
+  appStarted = true;
+  if (isStandalone()) localStorage.setItem('folio.installed', '1');
+  const seen = localStorage.getItem('folio.seen');
+  localStorage.setItem('folio.seen', VERSION);
+  if (seen && newer(VERSION, seen)) {
+    const list = RELEASES.filter(r => newer(r.version, seen));
+    if (list.length) setTimeout(() => showWhatsNew(list, `Updated to v${VERSION}`), 1200);
+  }
+  lib.dedupe = settings.dedupe;
+  await loadCached();
+  if (lib.root) folderState = await permission(lib.root, false);
+  if (!lib.tracks.size && !lib.root) {
+    renderOnboard();
+    readyResolve();
+    return;
+  }
+  setSearchRomanizer(romanizeText);
+  await restore();
+  renderShell();
+  readyResolve();
+  // kanji titles become searchable by romaji once the dictionary is on this device
+  if (lib.songs.some(t => /[\u4e00-\u9fff]/.test(t.title + t.artist + t.album))) {
+    dictionaryCached().then(ok => ok && (window.requestIdleCallback || setTimeout)(() => loadTokenizer().then(() => setSearchRomanizer(romanizeText)).catch(() => {}), { timeout: 4000 }));
+  }
+  if (lib.root && folderState === 'granted') backgroundScan();
+}
+
+async function boot() {
+  // No service worker inside the APK: an update ships as a new APK, and a cached shell would outlive it
+  if (!NATIVE && 'serviceWorker' in navigator && location.protocol === 'https:') {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('/sw.js').then(reg => {
+      // look for a new release whenever the app comes back to the front
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+    }).catch(() => {});
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController) toast('A new version of FolioPlayer is ready.', 'Reload', () => location.reload());
+    }, { once: true });
+  }
+  Object.assign(settings, (await db.get('kv', 'settings').catch(() => null)) || {});
+  setSoundsEnabled(settings.sounds);
+  setFades(settings.fades);
+  setOption('replaygain', settings.replaygain);
+  setOption('gapless', settings.gapless);
+  if (installed()) return startApp();
+  renderLanding();
+  readyResolve();
+  if (location.hash === '#/terms') openTerms();
+}
+
+boot().catch(err => {
+  console.error(err);
+  app.innerHTML = `<div class="center"><h1 class="s" style="font-size:40px">Something went quiet.</h1><p class="muted" style="margin-top:12px">${esc(err.message)}</p></div>`;
+});
+
+// test hook
+window.__folio = { lib, player, addFiles: addAndAnnounce, showEnd, renderShell: () => { location.hash = '#/library'; renderShell(); } };

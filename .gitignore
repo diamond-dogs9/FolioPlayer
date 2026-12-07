@@ -1,0 +1,24 @@
+# Dependencies and build output
+node_modules/
+.firebase/
+*.log
+.DS_Store
+
+# Secrets: never commit these. Signing keys and cloud credentials live in GitHub Secrets only.
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+keystore.properties
+local.properties
+.env
+.env.*
+*service-account*.json
+*-credentials.json
+google-services.json
+firebase-debug.log
+
+# Release output
+*.apk
+*.aab

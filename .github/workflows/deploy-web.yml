@@ -1,0 +1,56 @@
+name: Deploy web (Firebase)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'public/**'
+      - 'firebase.json'
+      - '.firebaserc'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-web
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The "production" environment holds the Firebase settings and can require your approval.
+    environment:
+      name: production
+      url: https://folioplayer.web.app
+    permissions:
+      contents: read
+      id-token: write # short-lived Google login through Workload Identity, no stored key
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: node scripts/check.mjs
+      - name: Check Firebase setup
+        id: setup
+        env:
+          WIF: ${{ vars.GCP_WIF_PROVIDER }}
+        run: |
+          if [ -z "$WIF" ]; then
+            echo "::notice::Firebase deploy skipped: production variables are not set yet (see docs/SETUP-GITHUB.md, step 4)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.setup.outputs.ready == 'true'
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - name: Deploy hosting
+        if: steps.setup.outputs.ready == 'true'
+        run: npx --yes firebase-tools@15.38.1 deploy --only hosting --project "${{ vars.FIREBASE_PROJECT_ID }}" --non-interactive

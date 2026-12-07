@@ -1,0 +1,394 @@
+// Playback engine.
+// Two decks (audio elements). The next song waits, loaded, on the idle deck and starts the moment
+// the current one ends: a gapless workaround for the web. Each deck runs through its own
+// ReplayGain and fade gain, so levelling and gentle fades never fight each other.
+import { db } from './db.js';
+import { lib, getFile, coverUrl } from './library.js';
+import { readGain } from './meta.js';
+import { audioCtx } from './sounds.js';
+
+const opts = { fades: true, gapless: true, replaygain: true };
+let saveTimer = 0;
+let loadToken = 0;
+
+function makeDeck() {
+  const el = new Audio();
+  el.preload = 'auto';
+  return { el, url: '', id: null, src: null, rg: null, fade: null };
+}
+const decks = [makeDeck(), makeDeck()];
+let cur = 0;
+const deck = () => decks[cur];
+const other = () => decks[1 - cur];
+
+export const player = new EventTarget();
+Object.assign(player, {
+  queue: [],
+  index: -1,
+  context: null,     // { type: 'album', key } | null
+  loaded: false,     // file attached to the current deck
+  pendingSeek: 0,
+  progress: {},      // albumKey -> { i, pos, at }
+  plays: {},
+  get audio() { return deck().el; },
+});
+
+const emit = (type, detail) => player.dispatchEvent(new CustomEvent(type, { detail }));
+
+function wire(d) {
+  if (d.src) return;
+  const c = audioCtx();
+  d.src = c.createMediaElementSource(d.el);
+  d.rg = c.createGain();
+  d.fade = c.createGain();
+  d.src.connect(d.rg).connect(d.fade).connect(c.destination);
+}
+
+function ramp(d, to, seconds) {
+  if (!d.fade) return Promise.resolve();
+  const g = d.fade.gain;
+  const now = audioCtx().currentTime;
+  g.cancelScheduledValues(now);
+  g.setValueAtTime(g.value, now);
+  if (!opts.fades || seconds <= 0) { g.setValueAtTime(to, now); return Promise.resolve(); }
+  g.setTargetAtTime(to, now, seconds / 3.2); // slow-in: unhurried, never clicks
+  return new Promise(r => setTimeout(r, seconds * 1000));
+}
+
+export function setOption(key, value) {
+  opts[key] = value;
+  if (key === 'replaygain') applyGain(deck(), player.current());
+  if (key === 'gapless' && !value) release(other());
+}
+export const setFades = v => setOption('fades', v);
+
+player.current = () => lib.tracks.get(player.queue[player.index]) || null;
+player.playing = () => !deck().el.paused && !deck().el.ended;
+player.time = () => (player.loaded ? deck().el.currentTime : player.pendingSeek) || 0;
+player.duration = () => (player.loaded && Number.isFinite(deck().el.duration) ? deck().el.duration : player.current()?.duration || 0);
+
+// ---------- ReplayGain ----------
+// Album gain while an album plays in order, track gain otherwise; never louder than the peak allows.
+async function loadGain(t, file) {
+  if (t.rg !== undefined) return t.rg;
+  t.rg = await readGain(file).catch(() => null);
+  return t.rg;
+}
+function applyGain(d, t) {
+  if (!d.rg) return;
+  let db_ = 0, peak = 0;
+  const rg = t?.rg;
+  if (opts.replaygain && rg) {
+    const album = player.context?.type === 'album' && rg.album != null;
+    db_ = album ? rg.album : rg.track ?? rg.album ?? 0;
+    peak = album ? rg.albumPeak || rg.trackPeak : rg.trackPeak || rg.albumPeak;
+  }
+  let lin = Math.pow(10, db_ / 20);
+  if (peak > 0) lin = Math.min(lin, 1 / peak);
+  d.rg.gain.setValueAtTime(lin, audioCtx().currentTime);
+}
+
+// ---------- loading ----------
+async function load(d, t, request) {
+  const file = await getFile(t, request).catch(() => null);
+  if (!file) return false;
+  if (d.url) URL.revokeObjectURL(d.url);
+  d.url = URL.createObjectURL(file);
+  d.id = t.id;
+  d.el.src = d.url;
+  await loadGain(t, file);
+  await new Promise(res => {
+    const ok = () => { d.el.removeEventListener('loadedmetadata', ok); res(); };
+    d.el.addEventListener('loadedmetadata', ok);
+    setTimeout(ok, 4000);
+  });
+  // durations not known at scan time (some formats) are filled in on first play
+  if (!t.duration && Number.isFinite(d.el.duration)) { t.duration = d.el.duration; db.set('tracks', t.id, t); }
+  return true;
+}
+
+function release(d) {
+  if (d === deck()) return;
+  d.el.pause();
+  d.el.removeAttribute('src');
+  d.el.load();
+  if (d.url) URL.revokeObjectURL(d.url);
+  d.url = '';
+  d.id = null;
+}
+
+async function attach(t, request) {
+  const token = ++loadToken;
+  const d = deck();
+  const ok = await load(d, t, request);
+  if (token !== loadToken) return false;
+  player.loaded = ok;
+  if (!ok) return false;
+  if (player.pendingSeek) { d.el.currentTime = Math.min(player.pendingSeek, d.el.duration || player.pendingSeek); player.pendingSeek = 0; }
+  return true;
+}
+
+async function startTrack(i, { autoplay = true, at = 0, request = true, fade = true } = {}) {
+  if (i < 0 || i >= player.queue.length) return;
+  const wasPlaying = player.playing();
+  if (wasPlaying && fade) await ramp(deck(), 0, 0.28);
+  player.index = i;
+  player.pendingSeek = at;
+  player.loaded = false;
+  deck().el.pause();
+  release(other());
+  emit('track', player.current());
+  updateSession();
+  const ok = await attach(player.current(), request);
+  if (!ok) { emit('state'); if (autoplay) emit('error', { reason: 'file' }); return; }
+  if (autoplay) await play(fade && wasPlaying ? 0.55 : 0.7);
+  else emit('state');
+  persist();
+}
+
+export async function play(fadeIn = 0.7) {
+  const t = player.current();
+  if (!t) return;
+  const d = deck();
+  wire(d);
+  const c = audioCtx();
+  if (c.state === 'suspended') await c.resume();
+  if (!player.loaded) {
+    const ok = await attach(t, true);
+    if (!ok) { emit('error', { reason: 'permission' }); return; }
+  }
+  applyGain(d, t);
+  d.fade.gain.cancelScheduledValues(c.currentTime);
+  d.fade.gain.setValueAtTime(opts.fades ? 0 : 1, c.currentTime);
+  try { await d.el.play(); } catch (err) { emit('error', { reason: 'play', err }); return; }
+  ramp(d, 1, fadeIn);
+  emit('state');
+}
+
+export async function pause() {
+  if (!player.playing()) return;
+  emit('state', { pausing: true });
+  await ramp(deck(), 0, 0.38);
+  deck().el.pause();
+  persist();
+  emit('state');
+}
+
+export const toggle = () => (player.playing() ? pause() : play());
+
+export function playQueue(ids, index = 0, context = null, at = 0) {
+  player.queue = ids.slice();
+  player.context = context;
+  emit('queue');
+  return startTrack(index, { at });
+}
+
+export function playAlbum(album, index = 0, at = 0) {
+  return playQueue(album.tracks.map(t => t.id), index, { type: 'album', key: album.key }, at);
+}
+
+export function next() {
+  if (player.index < player.queue.length - 1) return startTrack(player.index + 1);
+  return null;
+}
+
+export function prev() {
+  if (player.time() > 3 || player.index === 0) { seek(0); return null; }
+  return startTrack(player.index - 1);
+}
+
+export function seek(sec) {
+  if (!player.current()) return;
+  const d = player.duration();
+  sec = Math.max(0, Math.min(d ? d - 0.05 : sec, sec));
+  if (player.loaded) deck().el.currentTime = sec; else player.pendingSeek = sec;
+  emit('seek');
+  updatePosition();
+}
+
+// ---------- Up next ----------
+function queueChanged() {
+  if (other().id && other().id !== player.queue[player.index + 1]) release(other());
+  emit('queue');
+  persist();
+}
+export function playNext(id) {
+  if (!player.current()) return playQueue([id], 0);
+  player.queue.splice(player.index + 1, 0, id);
+  queueChanged();
+}
+export function addToQueue(id) {
+  if (!player.current()) return playQueue([id], 0);
+  player.queue.push(id);
+  queueChanged();
+}
+export function removeAt(i) {
+  if (i === player.index || i < 0 || i >= player.queue.length) return;
+  player.queue.splice(i, 1);
+  if (i < player.index) player.index--;
+  queueChanged();
+}
+export function moveItem(from, to) {
+  if (from === to || from === player.index) return;
+  const [id] = player.queue.splice(from, 1);
+  player.queue.splice(to, 0, id);
+  if (from < player.index && to >= player.index) player.index--;
+  else if (from > player.index && to <= player.index) player.index++;
+  queueChanged();
+}
+export const jumpTo = i => startTrack(i);
+export function clearUpNext() {
+  player.queue.splice(player.index + 1);
+  queueChanged();
+}
+
+// ---------- gapless: prepare the next song, then hand over on time ----------
+let handoff = 0;
+async function prepareNext() {
+  const nextId = player.queue[player.index + 1];
+  const o = other();
+  if (!opts.gapless || !nextId || o.id === nextId) return;
+  const t = lib.tracks.get(nextId);
+  if (!t) return;
+  o.id = nextId; // claim before awaiting so it is prepared once
+  const ok = await load(o, t, false);
+  if (!ok || o.id !== nextId) { if (o.id === nextId) o.id = null; return; }
+  wire(o);
+  o.el.currentTime = 0;
+}
+
+function handOver() {
+  const o = other();
+  const nextId = player.queue[player.index + 1];
+  if (!opts.gapless || !nextId || o.id !== nextId || o.el.readyState < 3) return false;
+  const t = lib.tracks.get(nextId);
+  const c = audioCtx();
+  applyGain(o, t);
+  o.fade.gain.cancelScheduledValues(c.currentTime);
+  o.fade.gain.setValueAtTime(1, c.currentTime);
+  o.el.play().catch(() => {});
+  const finished = player.current();
+  cur = 1 - cur;
+  player.index++;
+  player.loaded = true;
+  countPlay(finished);
+  emit('track', player.current());
+  endOfAlbum(finished);
+  updateSession();
+  emit('state');
+  persist();
+  return true;
+}
+
+function watchEnd(d) {
+  if (d !== deck() || !opts.gapless || handoff) return;
+  const left = d.el.duration - d.el.currentTime;
+  if (!Number.isFinite(left)) return;
+  if (left < 25) prepareNext();
+  if (left < 0.4 && left > 0) {
+    // timers drift a little; aim slightly early so the gap stays under a frame
+    handoff = setTimeout(() => { handoff = 0; if (d === deck()) handOver(); }, Math.max(0, left * 1000 - 30));
+  }
+}
+
+// ---------- events, for whichever deck is current ----------
+let counted = '';
+for (const d of decks) {
+  d.el.addEventListener('ended', () => {
+    if (d !== deck()) return; // the old deck finishing after a gapless hand-over
+    countPlay(player.current());
+    endOfAlbum(player.current());
+    if (player.index < player.queue.length - 1) startTrack(player.index + 1, { fade: false });
+    else emit('state');
+  });
+  d.el.addEventListener('play', () => { if (d === deck()) emit('state'); });
+  d.el.addEventListener('pause', () => { if (d === deck()) emit('state'); });
+  d.el.addEventListener('error', () => { if (d === deck() && player.loaded) emit('error', { reason: 'decode' }); });
+  d.el.addEventListener('timeupdate', () => {
+    if (d !== deck()) return;
+    const t = player.current();
+    if (!t) return;
+    if (counted !== t.id && d.el.duration && d.el.currentTime > d.el.duration * 0.5) countPlay(t);
+    watchEnd(d);
+    if (!saveTimer) saveTimer = setTimeout(() => { saveTimer = 0; persist(); }, 4000);
+  });
+  d.el.addEventListener('loadedmetadata', () => { if (d === deck()) updatePosition(); });
+  d.el.addEventListener('seeked', () => { if (d === deck()) { updatePosition(); clearTimeout(handoff); handoff = 0; } });
+}
+
+// The end-of-album moment follows the album's last track, wherever it sits in the queue
+function endOfAlbum(t) {
+  const ctx = player.context;
+  if (ctx?.type !== 'album' || !t) return;
+  const album = lib.albumMap.get(ctx.key);
+  if (!album || album.tracks[album.tracks.length - 1]?.id !== t.id) return;
+  delete player.progress[ctx.key];
+  db.set('kv', 'progress', player.progress);
+  emit('albumend', album);
+}
+
+function countPlay(t) {
+  if (!t || counted === t.id) return;
+  counted = t.id;
+  player.plays[t.id] = (player.plays[t.id] || 0) + 1;
+  db.set('kv', 'plays', player.plays);
+}
+
+// ---------- persistence ----------
+function persist() {
+  const t = player.current();
+  if (!t) return;
+  const pos = player.time();
+  db.set('kv', 'state', { queue: player.queue, index: player.index, context: player.context, pos });
+  const ctx = player.context;
+  if (ctx?.type === 'album' && !deck().el.ended) {
+    const album = lib.albumMap.get(ctx.key);
+    const i = album ? album.tracks.findIndex(x => x.id === t.id) : -1;
+    if (i >= 0) { player.progress[ctx.key] = { i, pos, at: Date.now() }; db.set('kv', 'progress', player.progress); }
+  }
+}
+
+export async function restore() {
+  const [state, progress, plays] = await Promise.all([db.get('kv', 'state'), db.get('kv', 'progress'), db.get('kv', 'plays')]);
+  player.progress = progress || {};
+  player.plays = plays || {};
+  for (const k of Object.keys(player.progress)) if (!lib.albumMap.has(k)) delete player.progress[k];
+  if (!state) return;
+  const queue = state.queue.filter(id => lib.tracks.has(id));
+  if (!queue.length) return;
+  player.queue = queue;
+  player.context = state.context;
+  player.index = Math.min(Math.max(0, queue.indexOf(state.queue[state.index])), queue.length - 1);
+  player.pendingSeek = state.pos || 0;
+  emit('track', player.current());
+  emit('queue');
+  updateSession();
+  attach(player.current(), false).then(() => emit('state'));
+}
+
+// ---------- media session ----------
+async function updateSession() {
+  if (!('mediaSession' in navigator)) return;
+  const t = player.current();
+  if (!t) return;
+  const art = await coverUrl(t.albumKey);
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: t.title, artist: t.artist, album: t.album,
+    artwork: art ? [{ src: art, sizes: '640x640', type: 'image/webp' }] : [{ src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' }],
+  });
+}
+
+function updatePosition() {
+  const el = deck().el;
+  if (!('mediaSession' in navigator) || !player.loaded || !el.duration) return;
+  try { navigator.mediaSession.setPositionState({ duration: el.duration, position: el.currentTime, playbackRate: 1 }); } catch { /* ignore */ }
+}
+
+if ('mediaSession' in navigator) {
+  const ms = navigator.mediaSession;
+  ms.setActionHandler('play', () => play());
+  ms.setActionHandler('pause', () => pause());
+  ms.setActionHandler('previoustrack', () => prev());
+  ms.setActionHandler('nexttrack', () => next());
+  try { ms.setActionHandler('seekto', e => seek(e.seekTime)); } catch { /* older browsers */ }
+}
