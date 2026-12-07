@@ -136,5 +136,11 @@ Ini bukan rahasia, jadi disimpan sebagai *variables*, bukan *secrets*. Tanpa rep
 ## 5. Cek akhir
 
 - Push ke `main` lewat pull request → **CI** hijau, **Deploy web** jalan, `https://folioplayer.web.app` ter-update.
-- `git tag v1.0.2 && git push origin v1.0.2` → **Release Android APK** menunggu persetujuan Anda di tab Actions → setujui → APK muncul di Releases.
-- Cek APK: `gh attestation verify FolioPlayer-v1.0.2.apk -R diamond-dogs9/FolioPlayer`
+- Buat tag rilis (hanya Anda yang bisa, karena ruleset tag) → **Release Android APK** menunggu persetujuan Anda di tab Actions → setujui → APK muncul di Releases:
+  ```powershell
+  $sha = gh api repos/diamond-dogs9/FolioPlayer/commits/main --jq .sha
+  gh api repos/diamond-dogs9/FolioPlayer/git/refs -f ref=refs/tags/v1.0.3 -f sha=$sha
+  ```
+- Rilis immutable: satu nama tag hanya sekali pakai. Build ulang versi yang sama memakai `v1.0.3-2`, `v1.0.3-3`, dan seterusnya.
+- Run gagal? Jangan dihapus. Klik **Re-run failed jobs**, atau **Run workflow** dengan memilih tag-nya.
+- Cek APK: `gh attestation verify FolioPlayer-v1.0.3.apk -R diamond-dogs9/FolioPlayer`

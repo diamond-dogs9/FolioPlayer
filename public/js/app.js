@@ -1,12 +1,13 @@
 import { db } from './db.js';
 import { lib, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, rebuild, search, setSearchRomanizer } from './library.js';
-import { player, play, toggle, next, prev, seek, playAlbum, playQueue, restore, setFades, setOption, addToQueue, playNext, removeAt, moveItem, jumpTo, clearUpNext } from './player.js';
+import { player, play, toggle, next, prev, seek, playAlbum, playQueue, restore, setFades, setOption, addToQueue, playNext, removeAt, moveItem, jumpTo, clearUpNext, setShuffle, setRepeat } from './player.js';
 import { parseLyrics, isAudio } from './meta.js';
 import { sfx, setSoundsEnabled } from './sounds.js';
 import { icon } from './icons.js';
 import { loudness, cachedLoudness, shape } from './peaks.js';
 import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dictionaryLoaded } from './romaji.js';
 import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './engine.js';
+import { NATIVE, nativeRoot, musicAccess } from './native.js';
 
 // ---------- motion: two named curves, no plugins ----------
 const gsap = window.gsap;
@@ -43,13 +44,16 @@ const saveSettings = () => db.set('kv', 'settings', { ...settings });
 // Preview the installed app in a normal tab: open with ?app (and ?web to go back)
 const qs = new URLSearchParams(location.search);
 // Android app (Capacitor): the web files ship inside the APK, so it always counts as installed
-const NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const LOCAL = !NATIVE && ['localhost', '127.0.0.1'].includes(location.hostname);
 if (!LOCAL) localStorage.removeItem('folio.preview');
 else if (qs.has('app')) localStorage.setItem('folio.preview', '1');
 else if (qs.has('web')) localStorage.removeItem('folio.preview');
 // The player exists only in the installed app. A browser tab always shows the install page.
-const installed = () => NATIVE || isStandalone() || (LOCAL && localStorage.getItem('folio.preview') === '1');
+// Phones use the Android app. A phone browser, or a phone PWA installed before the app existed, gets the download page.
+const PHONE = navigator.userAgentData?.mobile ?? /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
+const IOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+const RELEASES_URL = 'https://github.com/diamond-dogs9/FolioPlayer/releases/latest';
+const installed = () => NATIVE || (isStandalone() && !PHONE) || (LOCAL && localStorage.getItem('folio.preview') === '1');
 
 // ---------- versions ----------
 const RELEASES = self.FOLIO_RELEASES || [];
@@ -216,7 +220,7 @@ function markInstalled() {
   localStorage.setItem('folio.installed', '1');
   setNote('FolioPlayer is installed. Open it from your home screen or app list.');
 }
-DISPLAY_MODES.forEach(m => matchMedia(`(display-mode: ${m})`).addEventListener?.('change', e => { if (e.matches) enterFromLanding(); }));
+DISPLAY_MODES.forEach(m => matchMedia(`(display-mode: ${m})`).addEventListener?.('change', e => { if (e.matches && installed()) enterFromLanding(); }));
 
 async function enterFromLanding() {
   if (appStarted) return;
@@ -228,15 +232,21 @@ async function enterFromLanding() {
 const setNote = t => { const n = $('.landing .note'); if (n) { n.textContent = t; gsap.fromTo(n, { autoAlpha: 0, y: 4 }, { autoAlpha: 1, y: 0, duration: 0.6 }); } };
 
 function renderLanding() {
+  // The web only offers the download: any other address or hash lands here, cleaned up
+  const clean = () => { if (location.pathname !== '/' || location.search || location.hash) history.replaceState(null, '', '/'); };
+  clean();
+  window.addEventListener('hashchange', clean);
+  const win = `<button class="get" data-act="install">${icon.desktop(22)}<span class="gt"><span class="gn">Windows</span><span class="gs">Install from Chrome or Edge</span></span></button>`;
+  const droid = `<a class="get" data-act="android" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">${icon.phone(22)}<span class="gt"><span class="gn">Android</span><span class="gs">Download the app from GitHub</span></span></a>`;
   app.innerHTML = `
   <div class="landing">
     <header><div class="s brand">FolioPlayer</div></header>
     <div class="hero">
       <div class="hero-text">
         <h1 class="s">Your FLAC library, in one quiet place.</h1>
-        <p class="lede">A calm music player for the folder you already have. No accounts, no streaming, just your files.</p>
+        <p class="lede">A calm music player for the music you already have. No accounts, no streaming, just your files.</p>
+        <div class="gets">${PHONE ? droid + win : win + droid}</div>
         <div class="actions">
-          <button class="btn" data-act="install">Install FolioPlayer</button>
           <button class="btn ghost" data-act="how">How it works</button>
           <button class="btn ghost" data-act="terms">Terms of Service</button>
         </div>
@@ -244,16 +254,16 @@ function renderLanding() {
         ${RELEASES.length ? `<button class="textlink ver" data-act="updates"><span class="mo">v${esc(VERSION)}</span> · What's new</button>` : ''}
       </div>
       <div class="steps">
-        <div class="step"><span>01</span>Install FolioPlayer from your browser</div>
-        <div class="step"><span>02</span>Choose your music folder once</div>
+        <div class="step"><span>01</span>Get FolioPlayer for Windows or Android</div>
+        <div class="step"><span>02</span>Choose your music folder, or let it find the music on your phone</div>
         <div class="step"><span>03</span>Press play</div>
       </div>
     </div>
     ${RELEASES.length ? `<section class="updates"><div class="eyebrow">UPDATES</div>${RELEASES.map(releaseHTML).join('')}</section>` : ''}
     <footer>
-      <p><b>Best on Chrome or Edge.</b> Folder access works seamlessly only there; other browsers may not work at all.</p>
+      <p><b>Windows:</b> installs from Chrome or Edge, which are the only browsers that can open a music folder. <b>Android:</b> an app you install from GitHub. iPhone is not supported yet.</p>
       <p><b>Non-commercial.</b> FolioPlayer is a personal project, free, with no ads or tracking, and it will not become a paid product unless something outside our control changes.</p>
-      <p>Your files never leave your device. Not available as a web app: install it to use it.</p>
+      <p>Your files never leave your device. There is no web version: download it to use it.</p>
     </footer>
   </div>`;
   const L = $('.landing');
@@ -261,7 +271,7 @@ function renderLanding() {
     .from($('header', L), { autoAlpha: 0, y: -8, duration: 0.9 })
     .from($('h1', L), { autoAlpha: 0, y: 28, duration: 1.3 }, 0.1)
     .from($('.lede', L), { autoAlpha: 0, y: 16, duration: 1.1 }, 0.3)
-    .from($$('.actions .btn:not([hidden]), .ver', L), { autoAlpha: 0, y: 12, stagger: 0.08, duration: 1 }, 0.42)
+    .from($$('.get, .actions .btn, .ver', L), { autoAlpha: 0, y: 12, stagger: 0.08, duration: 1 }, 0.42)
     .from($$('.step', L), { autoAlpha: 0, x: 16, stagger: 0.12, duration: 1.1 }, 0.5)
     .from($('footer', L), { autoAlpha: 0, duration: 1.2 }, 0.7);
 
@@ -269,14 +279,18 @@ function renderLanding() {
     const b = e.target.closest('[data-act]');
     if (!b) return;
     sfx('tap');
+    if (b.dataset.act === 'android') {
+      if (IOS) { e.preventDefault(); setNote('The Android app does not run on iPhone or iPad.'); }
+      return;
+    }
     if (b.dataset.act === 'install') {
-      if (deferredInstall) {
+      if (PHONE) {
+        setNote(IOS ? 'Windows only. iPhone is not supported yet.' : 'This is the Windows version. On this phone, use the Android download.');
+      } else if (deferredInstall) {
         deferredInstall.prompt();
         const { outcome } = await deferredInstall.userChoice;
         deferredInstall = null;
         setNote(outcome === 'accepted' ? 'Installing. FolioPlayer opens in its own window.' : '');
-      } else if (/iphone|ipad|ipod/i.test(navigator.userAgent)) {
-        setNote('On iPhone or iPad: tap Share, then Add to Home Screen.');
       } else if (/chrome|edg/i.test(navigator.userAgent)) {
         setNote('Use the install icon in the address bar, or the browser menu, then Install FolioPlayer.');
       } else {
@@ -294,8 +308,9 @@ function renderLanding() {
       $('.updates', L).scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
   });
-  if (knownInstalled()) markInstalled();
-  navigator.getInstalledRelatedApps?.().then(apps => { if (apps.length) markInstalled(); }).catch(() => {});
+  if (PHONE && isStandalone()) setNote('Folio on phones is now an Android app. Remove this shortcut and use the Android download.');
+  else if (knownInstalled()) markInstalled();
+  if (!PHONE) navigator.getInstalledRelatedApps?.().then(apps => { if (apps.length) markInstalled(); }).catch(() => {});
 }
 
 // =====================================================================
@@ -357,8 +372,8 @@ function renderOnboard() {
     <div class="s brand">FolioPlayer</div>
     <h1 class="s">Where is your music?</h1>
     <p class="sub">One choice. You can change it later.</p>
-    <button class="btn" data-act="pick">${supportsFolders ? 'Choose music folder' : 'Choose files'}</button>
-    <p class="hint">${supportsFolders ? 'Other ways to add music live in Settings.' : 'This browser cannot open folders. Chrome or Edge can.'}</p>
+    <button class="btn" data-act="pick">${NATIVE ? 'Find music on this phone' : supportsFolders ? 'Choose music folder' : 'Choose files'}</button>
+    <p class="hint">${NATIVE ? 'Folio reads the music already on your phone. Nothing is uploaded.' : supportsFolders ? 'Other ways to add music live in Settings.' : 'This browser cannot open folders. Chrome or Edge can.'}</p>
     <div class="scan" hidden><div class="bar"><i></i></div><div class="scan-label num">Looking for music</div></div>
   </div>`;
   const root = $('.onboard');
@@ -370,10 +385,20 @@ function renderOnboard() {
   $('[data-act="pick"]', root).onclick = async () => {
     sfx('tap');
     if (!supportsFolders) { pickFiles(true); return; }
-    let handle;
-    try { handle = await window.showDirectoryPicker({ id: 'music', mode: 'read', startIn: 'music' }); } catch { return; }
-    await linkFolder(handle, root);
+    const handle = await chooseFolder();
+    if (handle) await linkFolder(handle, root);
   };
+}
+
+// Folder on desktop; on Android, the music MediaStore knows about (asks for permission once)
+async function chooseFolder() {
+  if (NATIVE) {
+    const state = await musicAccess(true).catch(() => 'denied');
+    if (state === 'granted') return nativeRoot();
+    toast('Folio needs permission to read your music. You can allow it in Android Settings → Apps → Folio.');
+    return null;
+  }
+  try { return await window.showDirectoryPicker({ id: 'music', mode: 'read', startIn: 'music' }); } catch { return null; }
 }
 
 // The player opens straight away; the library fills in while the scan runs.
@@ -413,9 +438,11 @@ function renderShell() {
     <footer class="dock idle">
       <button class="now" aria-label="Open now playing">${cover(null)}<div class="txt"><div class="t">Nothing playing</div><div class="a">Pick a song</div></div></button>
       <div class="ctrls">
+        ${modeHTML('p', 'shuffle')}
         <button class="ib" data-p="prev" aria-label="Previous">${icon.prev()}</button>
         ${ppHTML('data-p="toggle"', 52)}
         <button class="ib" data-p="next" aria-label="Next">${icon.next()}</button>
+        ${modeHTML('p', 'repeat')}
       </div>
       <div class="time num"><span class="cur">0:00</span><div class="seek"><div class="bar"><i></i></div><div class="knob"></div></div><span class="dur">0:00</span></div>
       <span class="tag fmt num" hidden></span>
@@ -697,7 +724,7 @@ function viewSettings() {
   return `${head('Settings')}
   <div class="settings">
     <div class="label" data-in>MUSIC SOURCES</div>
-    <div class="set" data-in><div class="grow"><div class="t">Music folder</div><div class="m">${folderLine}</div></div><button class="btn ghost sm" data-set="folder" ${supportsFolders ? '' : 'disabled'}>${lib.root ? 'Change folder' : 'Choose folder'}</button></div>
+    <div class="set" data-in><div class="grow"><div class="t">${NATIVE ? 'Phone music' : 'Music folder'}</div><div class="m">${folderLine}</div></div><button class="btn ghost sm" data-set="folder" ${supportsFolders ? '' : 'disabled'}>${NATIVE ? (lib.root ? 'Scan again' : 'Find music') : lib.root ? 'Change folder' : 'Choose folder'}</button></div>
     <div class="set" data-in><div class="grow"><div class="t">Add single files</div><div class="m">For a few songs outside your folder</div></div><button class="btn ghost sm" data-set="files">Choose files</button></div>
     <div class="set" data-in><div class="grow"><div class="t">Drag and drop</div><div class="m">Drop FLAC files onto the window to add them</div></div>${toggleBtn('drop', settings.drop)}</div>
     <div class="set" data-in><div class="grow"><div class="t">Hide duplicates</div><div class="m dup">${dupLine}</div></div>${toggleBtn('dedupe', settings.dedupe)}</div>
@@ -791,8 +818,8 @@ document.addEventListener('click', async e => {
     if (st.dataset.set === 'whatsnew') showWhatsNew(RELEASES.slice(0, 1), `FolioPlayer v${VERSION}`);
     if (st.dataset.set === 'files') pickFiles();
     if (st.dataset.set === 'folder') {
-      let handle;
-      try { handle = await window.showDirectoryPicker({ id: 'music', mode: 'read', startIn: 'music' }); } catch { return; }
+      const handle = await chooseFolder();
+      if (!handle) return;
       await setRoot(handle);
       folderState = 'granted';
       toast(`Reading ${handle.name}`);
@@ -917,6 +944,7 @@ function bindDock() {
       if (a === 'toggle') { sfx(player.playing() ? 'pause' : 'play'); press(b); toggle(); }
       if (a === 'next') { sfx('skip'); next(); }
       if (a === 'prev') { sfx('skip'); prev(); }
+      if (a === 'shuffle' || a === 'repeat') toggleMode(a);
       if (a === 'lyrics') openStage('lyrics');
       if (a === 'queue') openQueue();
       return;
@@ -1104,7 +1132,33 @@ function bindWave(w) {
 }
 
 const waveHTML = () => `<div class="wave" role="slider" aria-label="Seek" tabindex="0"></div>`;
-const ctrlsHTML = s => `<button class="ib" data-s="prev" aria-label="Previous">${icon.prev()}</button>${ppHTML('data-s="toggle"', s)}<button class="ib" data-s="next" aria-label="Next">${icon.next()}</button>`;
+const ctrlsHTML = (s, modes = false) => `${modes ? modeHTML('s', 'shuffle') : ''}<button class="ib" data-s="prev" aria-label="Previous">${icon.prev()}</button>${ppHTML('data-s="toggle"', s)}<button class="ib" data-s="next" aria-label="Next">${icon.next()}</button>${modes ? modeHTML('s', 'repeat') : ''}`;
+
+// ---------- shuffle and repeat ----------
+const REPEAT_LABEL = { off: 'Repeat off', all: 'Repeat all', one: 'Repeat this song' };
+function modeHTML(attr, kind) {
+  if (kind === 'shuffle') return `<button class="ib mode${player.shuffle ? ' on' : ''}" data-${attr}="shuffle" aria-pressed="${player.shuffle}" aria-label="Shuffle" title="Shuffle">${icon.shuffle()}</button>`;
+  const r = player.repeat;
+  return `<button class="ib mode${r !== 'off' ? ' on' : ''}" data-${attr}="repeat" aria-pressed="${r !== 'off'}" aria-label="${REPEAT_LABEL[r]}" title="${REPEAT_LABEL[r]}">${r === 'one' ? icon.repeat1() : icon.repeat()}</button>`;
+}
+function paintModes() {
+  for (const b of $$('[data-p="shuffle"], [data-s="shuffle"]')) { b.classList.toggle('on', player.shuffle); b.setAttribute('aria-pressed', player.shuffle); }
+  const r = player.repeat;
+  for (const b of $$('[data-p="repeat"], [data-s="repeat"]')) {
+    b.classList.toggle('on', r !== 'off');
+    b.setAttribute('aria-pressed', r !== 'off');
+    b.setAttribute('aria-label', REPEAT_LABEL[r]);
+    b.title = REPEAT_LABEL[r];
+    b.innerHTML = r === 'one' ? icon.repeat1() : icon.repeat();
+  }
+}
+function toggleMode(kind) {
+  sfx('toggle');
+  if (kind === 'shuffle') { setShuffle(!player.shuffle); toast(player.shuffle ? 'Shuffle on' : 'Shuffle off'); }
+  else { const r = { off: 'all', all: 'one', one: 'off' }[player.repeat]; setRepeat(r); toast(REPEAT_LABEL[r]); }
+  paintModes();
+}
+player.addEventListener('modes', paintModes);
 
 function npHTML(t, a) {
   const tags = [t.format];
@@ -1118,7 +1172,7 @@ function npHTML(t, a) {
       <div class="tags">${tags.map(x => `<span class="tag">${esc(x)}</span>`).join('')}${t.sampleRate ? `<span class="tag on num">${khz(t.sampleRate)} kHz</span>` : ''}</div>
       ${waveHTML()}
       <div class="np-times mo"><span class="tcur">0:00</span><span>${fmt(t.duration)}</span></div>
-      <div class="ctrls">${ctrlsHTML(72)}<span class="clock num"></span></div>
+      <div class="ctrls">${ctrlsHTML(72, true)}<span class="clock num"></span></div>
       <div class="np-actions"><button class="ib" data-s="mode">${icon.lyrics()}Lyrics</button><button class="ib" data-s="info">${icon.info()}Info</button><button class="ib" data-s="queue">${icon.queue()}Up next</button></div>
     </div>
   </div>`;
@@ -1238,6 +1292,7 @@ function wireStage() {
       if (a === 'toggle') { sfx(player.playing() ? 'pause' : 'play'); press(b); toggle(); }
       if (a === 'next') { sfx('skip'); next(); }
       if (a === 'prev') { sfx('skip'); prev(); }
+      if (a === 'shuffle' || a === 'repeat') toggleMode(a);
       return;
     }
     const off = e.target.closest('[data-off]');
@@ -1419,6 +1474,8 @@ function paintLyrics(time) {
     const d = Math.abs(i - idx);
     gsap.to(lines[i], {
       opacity: i === idx ? 1 : idx < 0 && i === 0 ? 0.5 : d === 1 ? 0.5 : d === 2 ? 0.3 : 0.16,
+      // past and coming lines soften a little more the further they are from the one being sung
+      filter: `blur(${i === idx ? 0 : idx < 0 && i === 0 ? 0.6 : d === 1 ? 0.6 : d === 2 ? 1.1 : 1.6}px)`,
       scale: i === idx ? 44 / 34 : 1,
       color: i === idx ? '#A9BDAE' : '#E6E6E3',
       duration: dur, overwrite: true,
@@ -1841,7 +1898,6 @@ async function boot() {
   if (installed()) return startApp();
   renderLanding();
   readyResolve();
-  if (location.hash === '#/terms') openTerms();
 }
 
 boot().catch(err => {

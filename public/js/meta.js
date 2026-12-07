@@ -1,3 +1,4 @@
+import { fileUrl, dropUrl } from './native.js';
 // Reads tags from audio files without loading the whole file.
 // FLAC: STREAMINFO, VORBIS_COMMENT, PICTURE. MP3: ID3v2. Ogg: Vorbis/Opus comments.
 // Anything else falls back to the file name and folder names.
@@ -288,8 +289,8 @@ export function probeDuration(file) {
   return new Promise(resolve => {
     const a = document.createElement('audio');
     a.preload = 'metadata';
-    const url = URL.createObjectURL(file);
-    const done = d => { URL.revokeObjectURL(url); a.removeAttribute('src'); resolve(Number.isFinite(d) ? d : 0); };
+    const url = fileUrl(file);
+    const done = d => { dropUrl(url); a.removeAttribute('src'); resolve(Number.isFinite(d) ? d : 0); };
     a.onloadedmetadata = () => done(a.duration);
     a.onerror = () => done(0);
     setTimeout(() => done(a.duration || 0), 8000);

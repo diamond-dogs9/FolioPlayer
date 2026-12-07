@@ -1,4 +1,5 @@
 // Library: music sources, scanning, album grouping and file access.
+import { NATIVE, nativeRoot, NATIVE_ROOT_MARK } from './native.js';
 import { db } from './db.js';
 import { readMeta, isAudio } from './meta.js';
 
@@ -25,7 +26,7 @@ const SCHEMA = 2; // bump when the cached track shape changes, forces a re-read
 
 const dirCache = new Map();
 
-export const supportsFolders = 'showDirectoryPicker' in window;
+export const supportsFolders = NATIVE || 'showDirectoryPicker' in window;
 
 // ---------- permissions ----------
 export async function permission(handle, request = false) {
@@ -39,7 +40,7 @@ export async function permission(handle, request = false) {
 // ---------- load cached library ----------
 export async function loadCached() {
   const [tracks, root] = await Promise.all([db.all('tracks'), db.get('kv', 'root')]);
-  lib.root = root || null;
+  lib.root = root?.native ? (NATIVE ? nativeRoot() : null) : root || null;
   lib.rootName = root?.name || '';
   lib.tracks = new Map(tracks.map(t => [t.id, t]));
   rebuild();
@@ -50,7 +51,7 @@ export async function setRoot(handle) {
   lib.root = handle;
   lib.rootName = handle.name;
   dirCache.clear();
-  await db.set('kv', 'root', handle);
+  await db.set('kv', 'root', handle.native ? NATIVE_ROOT_MARK : handle);
   if (prev && !(await prev.isSameEntry?.(handle))) {
     const old = [...lib.tracks.values()].filter(t => t.src === 'root').map(t => t.id);
     old.forEach(id => lib.tracks.delete(id));

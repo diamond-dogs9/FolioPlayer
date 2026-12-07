@@ -4,8 +4,11 @@ self.FOLIO_RELEASES = [
   {
     version: '1.0.2',
     date: '2026-12-07',
-    note: 'FolioPlayer now has a real phone layout: tabs at the bottom, a mini player, and Now Playing you can swipe.',
+    note: 'FolioPlayer is now an Android app, with a real phone layout. On Windows it stays an app you install from Chrome or Edge.',
     new: [
+      'Android app: finds the music on your phone by itself, no folder picking needed',
+      'Shuffle, and repeat for the whole queue or one song',
+      'Lyrics: lines before and after the one being sung soften slightly',
       'Up next: add any song with the queue button, reorder by dragging, remove or clear',
       'Lyrics timing: shift a song\'s lyrics earlier or later in half seconds, remembered per song',
       'Volume levelling with ReplayGain: album gain for whole albums, track gain otherwise',
@@ -16,7 +19,9 @@ self.FOLIO_RELEASES = [
     fixed: [
       'Closing Lyrics returns to Now Playing',
       'The phone\'s Back button closes Now Playing and panels instead of changing pages',
-      'The player only runs as an installed app; the web page always shows the install page',
+      'The player only runs as an installed app; the web page is now only the download page, for Windows or Android',
+      'On phones, the web version is replaced by the Android app',
+      'Now Playing and Lyrics: controls, edges and the lyric in focus line up exactly',
       'No more text selection, right-click menu or long-press actions in the app',
       'Reading MP3 and Ogg files is much faster on phones',
     ],

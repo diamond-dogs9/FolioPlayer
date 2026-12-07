@@ -1,0 +1,157 @@
+package app.folioplayer.android;
+
+import android.content.ContentUris;
+import android.content.res.AssetFileDescriptor;
+import android.net.Uri;
+import android.provider.MediaStore;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
+import com.getcapacitor.Bridge;
+import com.getcapacitor.BridgeWebViewClient;
+import java.io.ByteArrayInputStream;
+import java.io.FileInputStream;
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Serves music files to the web view at /_folio_media_/<MediaStore id>, with real byte ranges,
+ * so the player can seek and the tag reader can read only the parts it needs.
+ * Only numeric MediaStore audio ids are accepted, only for the app's own origin,
+ * and never as a page.
+ */
+public class FolioWebViewClient extends BridgeWebViewClient {
+
+    static final String PREFIX = "/_folio_media_/";
+    private static final Pattern ID = Pattern.compile("^/_folio_media_/(\\d{1,19})$");
+    private static final Pattern RANGE = Pattern.compile("^bytes=(\\d*)-(\\d*)$");
+
+    private final Bridge bridge;
+
+    public FolioWebViewClient(Bridge bridge) {
+        super(bridge);
+        this.bridge = bridge;
+    }
+
+    @Override
+    public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+        Uri url = request.getUrl();
+        String path = url.getPath();
+        if (path == null || !path.startsWith(PREFIX)) return super.shouldInterceptRequest(view, request);
+        if (request.isForMainFrame() || !isAppOrigin(url)) return deny(403, "Forbidden");
+        Matcher m = ID.matcher(path);
+        if (!m.matches()) return deny(404, "Not Found");
+        try {
+            return serve(Long.parseLong(m.group(1)), header(request, "Range"));
+        } catch (Exception e) {
+            return deny(404, "Not Found");
+        }
+    }
+
+    private boolean isAppOrigin(Uri url) {
+        Uri app = Uri.parse(bridge.getAppUrl());
+        return app.getScheme() != null && app.getScheme().equals(url.getScheme())
+            && app.getHost() != null && app.getHost().equals(url.getHost());
+    }
+
+    private static String header(WebResourceRequest r, String name) {
+        for (Map.Entry<String, String> e : r.getRequestHeaders().entrySet()) {
+            if (e.getKey().equalsIgnoreCase(name)) return e.getValue();
+        }
+        return null;
+    }
+
+    private WebResourceResponse serve(long id, String range) throws IOException {
+        Uri media = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id);
+        AssetFileDescriptor afd = bridge.getContext().getContentResolver().openAssetFileDescriptor(media, "r");
+        if (afd == null) return deny(404, "Not Found");
+        long total = afd.getLength();
+        FileInputStream in = afd.createInputStream();
+        if (total < 0) total = in.getChannel().size();
+        String mime = bridge.getContext().getContentResolver().getType(media);
+        if (mime == null) mime = "application/octet-stream";
+
+        Map<String, String> h = baseHeaders();
+        h.put("Accept-Ranges", "bytes");
+        Matcher m = range == null ? null : RANGE.matcher(range.trim());
+        if (m == null || !m.matches() || (m.group(1).isEmpty() && m.group(2).isEmpty())) {
+            h.put("Content-Length", String.valueOf(total));
+            return new WebResourceResponse(mime, null, 200, "OK", h, in);
+        }
+        long start, end;
+        if (m.group(1).isEmpty()) { // suffix range: last N bytes
+            long n = Long.parseLong(m.group(2));
+            start = Math.max(0, total - n);
+            end = total - 1;
+        } else {
+            start = Long.parseLong(m.group(1));
+            end = m.group(2).isEmpty() ? total - 1 : Math.min(Long.parseLong(m.group(2)), total - 1);
+        }
+        if (start >= total || start > end) {
+            in.close();
+            afd.close();
+            h.put("Content-Range", "bytes */" + total);
+            return new WebResourceResponse(mime, null, 416, "Range Not Satisfiable", h, new ByteArrayInputStream(new byte[0]));
+        }
+        in.getChannel().position(start);
+        long length = end - start + 1;
+        h.put("Content-Range", "bytes " + start + "-" + end + "/" + total);
+        h.put("Content-Length", String.valueOf(length));
+        return new WebResourceResponse(mime, null, 206, "Partial Content", h, new Bounded(in, length, afd));
+    }
+
+    private static Map<String, String> baseHeaders() {
+        Map<String, String> h = new HashMap<>();
+        h.put("Cache-Control", "no-store");
+        h.put("X-Content-Type-Options", "nosniff");
+        h.put("Content-Security-Policy", "sandbox; frame-ancestors 'none'");
+        return h;
+    }
+
+    private static WebResourceResponse deny(int code, String reason) {
+        return new WebResourceResponse("text/plain", "UTF-8", code, reason, baseHeaders(), new ByteArrayInputStream(new byte[0]));
+    }
+
+    /** Stops after the requested length and closes the file descriptor with the stream. */
+    private static final class Bounded extends FilterInputStream {
+        private long left;
+        private final AssetFileDescriptor afd;
+
+        Bounded(InputStream in, long length, AssetFileDescriptor afd) {
+            super(in);
+            this.left = length;
+            this.afd = afd;
+        }
+
+        @Override
+        public int read() throws IOException {
+            if (left <= 0) return -1;
+            int b = super.read();
+            if (b >= 0) left--;
+            return b;
+        }
+
+        @Override
+        public int read(byte[] buf, int off, int len) throws IOException {
+            if (left <= 0) return -1;
+            int n = super.read(buf, off, (int) Math.min(len, left));
+            if (n > 0) left -= n;
+            return n;
+        }
+
+        @Override
+        public int available() throws IOException {
+            return (int) Math.min(super.available(), left);
+        }
+
+        @Override
+        public void close() throws IOException {
+            try { super.close(); } finally { afd.close(); }
+        }
+    }
+}
