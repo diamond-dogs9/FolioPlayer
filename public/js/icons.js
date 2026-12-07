@@ -2,6 +2,11 @@
 const svg = (w, body) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
 
 export const icon = {
+  desktop: (w = 20) => svg(w, '<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/></g>'),
+  phone: (w = 20) => svg(w, '<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/></g>'),
+  shuffle: (w = 18) => svg(w, '<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3c4 0 6 10 10 10h3M4 17h3c1.6 0 2.8-1.6 4-3.6M13 9.6C14.2 8 15.4 7 17 7h3M18 4l3 3-3 3M18 14l3 3-3 3"/></g>'),
+  repeat: (w = 18) => svg(w, '<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11V9a2 2 0 0 1 2-2h12M16 4l3 3-3 3M19 13v2a2 2 0 0 1-2 2H5M8 20l-3-3 3-3"/></g>'),
+  repeat1: (w = 18) => svg(w, '<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 11V9a2 2 0 0 1 2-2h12M16 4l3 3-3 3M19 13v2a2 2 0 0 1-2 2H5M8 20l-3-3 3-3M12 10.5v4"/></g>'),
   prev: (w = 22) => svg(w, '<path d="M6 5h2v14H6zM20 5v14L9 12z" fill="currentColor"/>'),
   next: (w = 22) => svg(w, '<path d="M16 5h2v14h-2zM4 5v14l11-7z" fill="currentColor"/>'),
   pause: (w = 24) => svg(w, '<path d="M7 5h4v14H7zM13 5h4v14h-4z" fill="currentColor"/>'),

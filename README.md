@@ -4,7 +4,9 @@ A calm, local-first music player. Plain HTML/CSS/JS + GSAP, no build step. Runs 
 
 ## Struktur
 - `public/` — app web (PWA). Ini juga isi APK Android.
-- `android/` — proyek Android (Capacitor). Kode native nanti ditaruh di sini.
+- `android/` — proyek Android (Capacitor). `FolioMusicPlugin` membaca daftar musik dari MediaStore,
+  `FolioWebViewClient` menyajikan file ke app di `/_folio_media_/<id>` dengan byte range. Di web, `js/native.js`
+  membungkusnya supaya terlihat seperti folder biasa, jadi pemindai dan pemutar sama dengan versi PC.
 - `.github/workflows/` — CI, deploy web ke Firebase, rilis APK, CodeQL.
 - Setup GitHub, Firebase dan kunci APK: lihat [`docs/SETUP-GITHUB.md`](docs/SETUP-GITHUB.md).
 
@@ -12,7 +14,9 @@ A calm, local-first music player. Plain HTML/CSS/JS + GSAP, no build step. Runs 
 Versi ditulis di dua tempat yang harus sama: `public/js/version.js` dan `version` di `package.json`. CI menolak kalau berbeda.
 1. Tambahkan entri baru di paling atas `FOLIO_RELEASES` (version, date, new, fixed), lalu samakan `package.json`.
 2. Merge ke `main` → web otomatis ter-deploy ke `https://folioplayer.web.app`.
-3. Untuk APK: `git tag v1.0.3 && git push origin v1.0.3` → GitHub membangun APK bertanda tangan dan memasangnya di Releases.
+3. Untuk APK: buat tag `v1.0.3` → GitHub membangun APK bertanda tangan dan memasangnya di Releases.
+   Rilis bersifat immutable, jadi satu nama tag hanya bisa dipakai sekali. Untuk build ulang versi yang sama,
+   pakai akhiran build: `v1.0.3-2`, `v1.0.3-3`. Di app tetap tertulis 1.0.3, dan APK baru bisa dipasang di atas yang lama.
 
 **PC (PWA):** app yang sudah ter-install memperbarui dirinya sendiri. Service worker mendeteksi `version.js` berubah,
 user melihat toast "Reload", lalu popup "What's new". Perubahan nama, ikon atau warna di manifest diterapkan Chrome
@@ -20,6 +24,9 @@ sendiri, biasanya dalam satu sampai dua hari.
 
 **Android (APK):** update dipasang dari APK baru di GitHub Releases. APK tidak memakai service worker, supaya
 versi lama tidak tertinggal di cache.
+
+**Web:** hanya halaman unduhan (Windows lewat Chrome/Edge, Android lewat GitHub). Alamat lain apa pun kembali ke `/`.
+Di ponsel tidak ada versi web.
 
 Deploy manual dari PC masih bisa (`firebase deploy --only hosting`), tapi jalur utama sekarang lewat GitHub.
 

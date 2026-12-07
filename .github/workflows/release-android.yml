@@ -1,10 +1,11 @@
 name: Release Android APK
 
-# Runs when you push a version tag, e.g.  git tag v1.0.3 && git push origin v1.0.3
+# Runs when you push a version tag: v1.0.3 for a new version, v1.0.3-2 for another build of the same version
+# (a published release is immutable, so a tag name can only be used once)
 # Or run it again from Actions → Release Android APK → Run workflow, choosing the tag (not a branch)
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-[0-9]+']
   workflow_dispatch:
 
 permissions:
@@ -38,9 +39,13 @@ jobs:
         id: ver
         run: |
           node scripts/check.mjs
-          v="${GITHUB_REF_NAME#v}"; IFS=. read -r a b c <<< "$v"
+          v="${GITHUB_REF_NAME#v}"; build=1
+          case "$v" in *-*) build="${v##*-}"; v="${v%-*}";; esac
+          IFS=. read -r a b c <<< "$v"
           echo "name=$v" >> "$GITHUB_OUTPUT"
-          echo "code=$((a * 10000 + b * 100 + c))" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          # version 1.0.2 build 2 -> 1000202; always above the old 1.0.2 (10002), so it installs over it
+          echo "code=$(( (a * 10000 + b * 100 + c) * 100 + build ))" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -72,6 +77,7 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/folio.jks"
       - name: Verify signature and signing key
+        id: apk
         env:
           EXPECTED_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
         run: |
@@ -90,7 +96,7 @@ jobs:
           echo "Signing key matches ($got)"
           out="FolioPlayer-v${{ steps.ver.outputs.name }}.apk"
           mv "$apk" "$out"
-          sha256sum "$out" > "$out.sha256"
+          echo "sha=$(sha256sum "$out" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: FolioPlayer-v*.apk
@@ -98,10 +104,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          NAME: ${{ steps.ver.outputs.name }}
+          BUILD: ${{ steps.ver.outputs.build }}
+          SHA: ${{ steps.apk.outputs.sha }}
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "::error::Release $TAG already exists. Make a new version tag instead of replacing a published APK."; exit 1
           fi
-          gh release create "$TAG" FolioPlayer-v*.apk FolioPlayer-v*.apk.sha256 \
-            --repo "$GITHUB_REPOSITORY" --title "FolioPlayer $TAG" --verify-tag \
-            --notes "Signed APK. Check it with: gh attestation verify FolioPlayer-$TAG.apk -R $GITHUB_REPOSITORY"
+          title="FolioPlayer v$NAME"
+          [ "$BUILD" != "1" ] && title="$title (build $BUILD)"
+          printf 'Signed APK for Android.\n\nSHA-256: `%s`\n\nCheck where it was built: `gh attestation verify FolioPlayer-v%s.apk -R %s`\n' "$SHA" "$NAME" "$GITHUB_REPOSITORY" > notes.md
+          # Draft first, then publish: an immutable release locks once it is published
+          gh release create "$TAG" "FolioPlayer-v$NAME.apk" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file notes.md --verify-tag --draft
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

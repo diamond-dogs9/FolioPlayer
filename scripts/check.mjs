@@ -22,9 +22,12 @@ const tracked = execFileSync('git', ['ls-files'], { encoding: 'utf8' }).split('\
 const secret = /(\.jks|\.keystore|\.p12|\.pem|\.key|\.env(\..*)?|service-account.*\.json|credentials\.json|google-services\.json|keystore\.properties)$/i;
 for (const f of tracked) if (secret.test(f)) fail.push(`secret-looking file is tracked: ${f}`);
 
-if (process.env.GITHUB_REF_TYPE === 'tag' && process.env.GITHUB_REF_NAME !== `v${version}`)
-  fail.push(`tag ${process.env.GITHUB_REF_NAME} ≠ v${version} in version.js`);
+// Release tags: v1.0.2, or v1.0.2-2 for a second build of the same version
+const tag = process.env.GITHUB_REF_TYPE === 'tag' ? process.env.GITHUB_REF_NAME : '';
+const tm = tag.match(/^v(\d+\.\d+\.\d+)(?:-(\d{1,2}))?$/);
+if (tag && (!tm || tm[1] !== version)) fail.push(`tag ${tag} does not match v${version} (or v${version}-N) in version.js`);
 
 if (fail.length) { console.error(fail.map(x => '✗ ' + x).join('\n')); process.exit(1); }
 const [a, b, c] = version.split('.').map(Number);
-console.log(`✓ FolioPlayer v${version} (versionCode ${a * 10000 + b * 100 + c})`);
+const build = tm?.[2] ? +tm[2] : 1;
+console.log(`✓ FolioPlayer v${version} build ${build} (versionCode ${(a * 10000 + b * 100 + c) * 100 + build})`);

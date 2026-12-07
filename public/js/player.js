@@ -2,6 +2,7 @@
 // Two decks (audio elements). The next song waits, loaded, on the idle deck and starts the moment
 // the current one ends: a gapless workaround for the web. Each deck runs through its own
 // ReplayGain and fade gain, so levelling and gentle fades never fight each other.
+import { fileUrl, dropUrl } from './native.js';
 import { db } from './db.js';
 import { lib, getFile, coverUrl } from './library.js';
 import { readGain } from './meta.js';
@@ -30,6 +31,8 @@ Object.assign(player, {
   pendingSeek: 0,
   progress: {},      // albumKey -> { i, pos, at }
   plays: {},
+  shuffle: false,
+  repeat: 'off',     // 'off' | 'all' | 'one'
   get audio() { return deck().el; },
 });
 
@@ -92,8 +95,8 @@ function applyGain(d, t) {
 async function load(d, t, request) {
   const file = await getFile(t, request).catch(() => null);
   if (!file) return false;
-  if (d.url) URL.revokeObjectURL(d.url);
-  d.url = URL.createObjectURL(file);
+  dropUrl(d.url);
+  d.url = fileUrl(file);
   d.id = t.id;
   d.el.src = d.url;
   await loadGain(t, file);
@@ -112,7 +115,7 @@ function release(d) {
   d.el.pause();
   d.el.removeAttribute('src');
   d.el.load();
-  if (d.url) URL.revokeObjectURL(d.url);
+  dropUrl(d.url);
   d.url = '';
   d.id = null;
 }
@@ -179,6 +182,7 @@ export const toggle = () => (player.playing() ? pause() : play());
 export function playQueue(ids, index = 0, context = null, at = 0) {
   player.queue = ids.slice();
   player.context = context;
+  if (player.shuffle) { unshuffled = ids.slice(); shuffleAround(index); index = 0; }
   emit('queue');
   return startTrack(index, { at });
 }
@@ -187,10 +191,53 @@ export function playAlbum(album, index = 0, at = 0) {
   return playQueue(album.tracks.map(t => t.id), index, { type: 'album', key: album.key }, at);
 }
 
-export function next() {
-  if (player.index < player.queue.length - 1) return startTrack(player.index + 1);
-  return null;
+// Where the queue goes after the current song: repeat one stays, repeat all wraps around
+function nextIndex({ manual = false } = {}) {
+  const n = player.queue.length;
+  if (!n) return -1;
+  if (player.repeat === 'one' && !manual) return player.index;
+  if (player.index < n - 1) return player.index + 1;
+  return player.repeat === 'all' || (manual && player.repeat === 'one') ? 0 : -1;
 }
+
+export function next() {
+  const i = nextIndex({ manual: true });
+  return i >= 0 ? startTrack(i) : null;
+}
+
+// ---------- shuffle and repeat ----------
+let unshuffled = null; // the queue as it was before shuffle, to go back to
+const mix = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+// The song playing now stays first; everything else plays in a random order after it
+function shuffleAround(index) {
+  const cur = player.queue[index];
+  player.queue = cur == null ? mix(player.queue.slice()) : [cur, ...mix(player.queue.filter((_, k) => k !== index))];
+  player.index = cur == null ? -1 : 0;
+}
+export function setShuffle(on) {
+  if (player.shuffle === on) return;
+  player.shuffle = on;
+  const id = player.queue[player.index];
+  if (on) {
+    unshuffled = player.queue.slice();
+    shuffleAround(player.index);
+  } else if (unshuffled) {
+    const back = unshuffled.filter(x => player.queue.includes(x));
+    player.queue.forEach(x => { if (!back.includes(x)) back.push(x); }); // songs added while shuffled stay
+    player.queue = back;
+    player.index = Math.max(0, back.indexOf(id));
+    unshuffled = null;
+  }
+  saveModes();
+  queueChanged();
+}
+export function setRepeat(mode) {
+  player.repeat = ['off', 'all', 'one'].includes(mode) ? mode : 'off';
+  if (other().id && other().id !== player.queue[nextIndex()]) release(other());
+  saveModes();
+  emit('modes');
+}
+const saveModes = () => db.set('kv', 'modes', { shuffle: player.shuffle, repeat: player.repeat });
 
 export function prev() {
   if (player.time() > 3 || player.index === 0) { seek(0); return null; }
@@ -208,7 +255,7 @@ export function seek(sec) {
 
 // ---------- Up next ----------
 function queueChanged() {
-  if (other().id && other().id !== player.queue[player.index + 1]) release(other());
+  if (other().id && other().id !== player.queue[nextIndex()]) release(other());
   emit('queue');
   persist();
 }
@@ -245,7 +292,8 @@ export function clearUpNext() {
 // ---------- gapless: prepare the next song, then hand over on time ----------
 let handoff = 0;
 async function prepareNext() {
-  const nextId = player.queue[player.index + 1];
+  if (player.repeat === 'one') return; // the same song starts over in place
+  const nextId = player.queue[nextIndex()];
   const o = other();
   if (!opts.gapless || !nextId || o.id === nextId) return;
   const t = lib.tracks.get(nextId);
@@ -259,7 +307,8 @@ async function prepareNext() {
 
 function handOver() {
   const o = other();
-  const nextId = player.queue[player.index + 1];
+  const ni = nextIndex();
+  const nextId = player.queue[ni];
   if (!opts.gapless || !nextId || o.id !== nextId || o.el.readyState < 3) return false;
   const t = lib.tracks.get(nextId);
   const c = audioCtx();
@@ -269,7 +318,7 @@ function handOver() {
   o.el.play().catch(() => {});
   const finished = player.current();
   cur = 1 - cur;
-  player.index++;
+  player.index = ni;
   player.loaded = true;
   countPlay(finished);
   emit('track', player.current());
@@ -298,7 +347,8 @@ for (const d of decks) {
     if (d !== deck()) return; // the old deck finishing after a gapless hand-over
     countPlay(player.current());
     endOfAlbum(player.current());
-    if (player.index < player.queue.length - 1) startTrack(player.index + 1, { fade: false });
+    const ni = nextIndex();
+    if (ni >= 0) startTrack(ni, { fade: false });
     else emit('state');
   });
   d.el.addEventListener('play', () => { if (d === deck()) emit('state'); });
@@ -324,7 +374,8 @@ function endOfAlbum(t) {
   if (!album || album.tracks[album.tracks.length - 1]?.id !== t.id) return;
   delete player.progress[ctx.key];
   db.set('kv', 'progress', player.progress);
-  emit('albumend', album);
+  // with repeat or shuffle on, the music keeps going, so there is no end-of-album moment
+  if (player.repeat === 'off' && !player.shuffle) emit('albumend', album);
 }
 
 function countPlay(t) {
@@ -349,7 +400,10 @@ function persist() {
 }
 
 export async function restore() {
-  const [state, progress, plays] = await Promise.all([db.get('kv', 'state'), db.get('kv', 'progress'), db.get('kv', 'plays')]);
+  const [state, progress, plays, modes] = await Promise.all([db.get('kv', 'state'), db.get('kv', 'progress'), db.get('kv', 'plays'), db.get('kv', 'modes')]);
+  player.shuffle = !!modes?.shuffle;
+  player.repeat = modes?.repeat || 'off';
+  emit('modes');
   player.progress = progress || {};
   player.plays = plays || {};
   for (const k of Object.keys(player.progress)) if (!lib.albumMap.has(k)) delete player.progress[k];
