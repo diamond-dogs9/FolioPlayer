@@ -54,6 +54,8 @@ jobs:
         with:
           cache-disabled: true # a release never reads a cache another run could have written
       - run: npm ci --ignore-scripts
+      - name: Stamp the build
+        run: printf "self.FOLIO_BUILD = '%s';\n" "${GITHUB_SHA::12}" > public/js/build.js
       - run: npx cap sync android
       - name: Accept SDK licences
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null

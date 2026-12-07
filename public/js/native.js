@@ -21,6 +21,7 @@ class MediaFile {
     this.lastModified = item.mtime;
     this.type = item.mime || '';
     this.url = `/_folio_media_/${item.id}`;
+    this.artUrl = `/_folio_art_/${item.id}`;
   }
   slice(start = 0, end = this.size) {
     return new MediaSlice(this, Math.max(0, start), Math.min(end, this.size));
@@ -74,11 +75,42 @@ function buildTree(items) {
 
 // The root handle stored in place of a real folder. Its contents are read from MediaStore:
 // fresh on every scan (values() at the root), and on first use otherwise.
+// Folders the user chose to leave out (Settings → Folders on this phone), stored as path prefixes
+const EXCLUDE_KEY = 'folio.exclude';
+export const excludedFolders = () => { try { return JSON.parse(localStorage.getItem(EXCLUDE_KEY)) || []; } catch { return []; } };
+export function setExcluded(list) { localStorage.setItem(EXCLUDE_KEY, JSON.stringify([...new Set(list)])); }
+const isExcluded = (folder, ex) => ex.some(p => folder === p || folder.startsWith(p));
+
+let lastItems = [];
+// The folders that hold music, for the exclude list: top level, or one level deeper when everything sits in one folder
+export function phoneFolders() {
+  const norm = f => String(f || '').split('/').filter(Boolean);
+  const tops = new Set(lastItems.map(it => norm(it.folder)[0] || ''));
+  const depth = tops.size === 1 ? 2 : 1;
+  const count = new Map();
+  for (const it of lastItems) {
+    const segs = norm(it.folder);
+    const key = segs.length ? segs.slice(0, depth).join('/') + '/' : '';
+    count.set(key, (count.get(key) || 0) + 1);
+  }
+  return [...count].map(([path, n]) => ({ path, n })).sort((a, b) => a.path.localeCompare(b.path));
+}
+
+// Reads the folder list without scanning, for Settings
+export async function refreshPhoneFolders() {
+  if (!plugin()) return [];
+  const { items } = await plugin().list();
+  lastItems = items || [];
+  return phoneFolders();
+}
+
 export function nativeRoot() {
   let tree = null;
   const load = async () => {
     const { items } = await plugin().list();
-    tree = buildTree(items || []);
+    lastItems = items || [];
+    const ex = excludedFolders();
+    tree = buildTree(lastItems.filter(it => !isExcluded(String(it.folder || ''), ex)));
     return tree;
   };
   return {
