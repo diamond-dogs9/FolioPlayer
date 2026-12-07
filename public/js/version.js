@@ -2,6 +2,20 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '1.5.0',
+    date: '2026-12-07',
+    note: 'The Windows version is now stable. Android stays a beta for now: see its known issues below.',
+    new: [
+      'Find other lyrics: even when a song already has lyrics in its tags, look for a better match and keep the one you choose',
+      'The Japanese romaji dictionary installs together with the app, so romaji works offline from the start',
+      'Lyrics are easier to read: more space between lines, and lines away from the one being sung soften more',
+    ],
+    fixed: [
+      'Play and pause no longer jump or shift when pressed: the icon simply fades from one to the other',
+      'The play button keeps its size with every interface size',
+    ],
+  },
+  {
     version: '1.0.2',
     date: '2026-12-07',
     note: 'FolioPlayer is now an Android app, with a real phone layout. On Windows it stays an app you install from Chrome or Edge.',
@@ -71,3 +85,14 @@ self.FOLIO_RELEASES = [
   },
 ];
 self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
+
+// Android is a beta. Shown on the download page and once inside the Android app.
+self.FOLIO_ANDROID_KNOWN = [
+  'Romaji is not available yet: the Japanese dictionary cannot be downloaded on Android',
+  'Animations are heavy on some phones, and very fast gestures can make the app stutter',
+  'Some screens still clip or overlap: the header, scrolling sections and their edges do not always line up',
+  'Some songs stop after a few seconds and show an error',
+  'The waveform appears late, so jumping around a song is not smooth yet',
+  'Album pictures are sometimes missing',
+  'Android does not see Folio as a music app yet: no media controls in the notification or the phone\'s dynamic bar, and playback in the background is not reliable',
+];
