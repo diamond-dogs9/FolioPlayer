@@ -25,7 +25,7 @@ jobs:
           node-version: 24
       - run: node scripts/check.mjs
       - run: npm ci --ignore-scripts
-      - run: npm audit --omit=dev --audit-level=high
+      - run: npm audit --audit-level=high
 
   android-debug:
     needs: check
