@@ -501,7 +501,7 @@ function movePill(key, instant) {
   if (!nav) return;
   if (isMobile.matches) { $$('.n', nav).forEach(n => n.classList.toggle('on', n.dataset.nav === key)); $('.gear')?.classList.toggle('on', key === 'settings'); return; }
   const pill = $('.pill', nav);
-  const btn = $(`.n[data-nav="${key}"]`, nav);
+  const btn = $$('.n', nav).find(n => n.dataset.nav === key);
   $$('.n', nav).forEach(n => n.classList.toggle('on', n === btn));
   $('.gear')?.classList.toggle('on', key === 'settings');
   if (!btn) { gsap.to(pill, { autoAlpha: 0, duration: 0.3 }); return; }
@@ -1620,7 +1620,8 @@ function openFind(t, mode = 'search') {
     if (pick) {
       const r = found[+pick.dataset.pick];
       if (pick.textContent === 'Preview') {
-        const pv = $(`[data-pv="${pick.dataset.pick}"]`, el);
+        const pv = pick.closest('.hit')?.querySelector('[data-pv]');
+        if (!pv) return;
         pv.innerHTML = r.raw.replace(/\[[^\]]*\]/g, '').split('\n').map(l => l.trim()).filter(Boolean).slice(0, 10).map(esc).join('<br>');
         pick.textContent = 'Save to Folio';
         sfx('tap');
