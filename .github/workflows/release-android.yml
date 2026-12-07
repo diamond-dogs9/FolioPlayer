@@ -1,9 +1,11 @@
 name: Release Android APK
 
 # Runs when you push a version tag, e.g.  git tag v1.0.3 && git push origin v1.0.3
+# Or run it again from Actions → Release Android APK → Run workflow, choosing the tag (not a branch)
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,6 +16,8 @@ concurrency:
 
 jobs:
   release:
+    # A manual run must start from a version tag, never from a branch
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     # Signing secrets live only in the "release" environment, limited to v* tags.
@@ -95,6 +99,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::Release $TAG already exists. Make a new version tag instead of replacing a published APK."; exit 1
+          fi
           gh release create "$TAG" FolioPlayer-v*.apk FolioPlayer-v*.apk.sha256 \
             --repo "$GITHUB_REPOSITORY" --title "FolioPlayer $TAG" --verify-tag \
             --notes "Signed APK. Check it with: gh attestation verify FolioPlayer-$TAG.apk -R $GITHUB_REPOSITORY"
