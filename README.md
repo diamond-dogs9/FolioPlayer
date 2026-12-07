@@ -3,10 +3,13 @@
 A calm, local-first music player. Plain HTML/CSS/JS + GSAP, no build step. Runs as a PWA on desktop and as an Android app (Capacitor).
 
 ## Struktur
-- `public/` — app web (PWA). Ini juga isi APK Android.
-- `android/` — proyek Android (Capacitor). `FolioMusicPlugin` membaca daftar musik dari MediaStore,
-  `FolioWebViewClient` menyajikan file ke app di `/_folio_media_/<id>` dengan byte range. Di web, `js/native.js`
-  membungkusnya supaya terlihat seperti folder biasa, jadi pemindai dan pemutar sama dengan versi PC.
+Dua bagian, seperti di app:
+- **Folio Engine** — `public/js/FolioEngine/`: library, pemutar, metadata, lirik (`lyrics.js`), romaji, waveform. Dipakai PC dan Android.
+- **Folio Engine M** — bagian Android saja:
+  - `public/js/FolioEngineM/music.js`: musik di ponsel dibungkus seperti folder biasa, exclude folder, waveform native.
+  - `android/.../FolioEngineM.java`: daftar musik dari MediaStore (read-only) dan decode waveform dengan MediaCodec.
+  - `android/.../FolioEngineMServer.java`: menyajikan file di `/_folio_media_/<id>` (dengan byte range) dan cover di `/_folio_art_/<id>`.
+- `public/js/app.js`, `icons.js`, `sounds.js`, `css/app.css` — tampilan, sama untuk keduanya.
 - `.github/workflows/` — CI, deploy web ke Firebase, rilis APK, CodeQL.
 - Setup GitHub, Firebase dan kunci APK: lihat [`docs/SETUP-GITHUB.md`](docs/SETUP-GITHUB.md).
 

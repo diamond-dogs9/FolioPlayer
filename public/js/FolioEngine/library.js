@@ -1,5 +1,5 @@
 // Library: music sources, scanning, album grouping and file access.
-import { NATIVE, nativeRoot, NATIVE_ROOT_MARK } from './native.js';
+import { NATIVE, nativeRoot, NATIVE_ROOT_MARK } from '../FolioEngineM/music.js';
 import { db } from './db.js';
 import { readMeta, isAudio } from './meta.js';
 

@@ -4,6 +4,7 @@
 // between its own quiet and loud moments, so its intro, verses and drops stay visible.
 import { db } from './db.js';
 import { getFile } from './library.js';
+import { nativePeaks } from '../FolioEngineM/music.js';
 
 export const PEAK_COUNT = 160;
 const KEY = id => 'rms1:' + id;
@@ -19,7 +20,14 @@ export function loudness(track) {
     const cached = await db.get('peaks', KEY(track.id));
     if (cached) return cached;
     const file = await getFile(track, false);
-    if (!file || file.size > 300 * 1024 * 1024) return null;
+    if (!file) return null;
+    // On Android, Folio Engine M decodes with the phone's own decoder instead of loading the whole file here
+    if (file.mediaId != null) {
+      const rms = await nativePeaks(file.mediaId, PEAK_COUNT);
+      if (rms) db.set('peaks', KEY(track.id), rms);
+      return rms;
+    }
+    if (file.size > 300 * 1024 * 1024) return null;
     const audio = await new OfflineAudioContext(1, 1, 8000).decodeAudioData(await file.arrayBuffer());
     const data = audio.getChannelData(0);
     const step = Math.max(1, Math.floor(data.length / PEAK_COUNT));

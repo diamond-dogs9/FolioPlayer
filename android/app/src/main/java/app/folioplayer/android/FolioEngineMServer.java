@@ -29,7 +29,7 @@ import java.util.regex.Pattern;
  * Only numeric MediaStore audio ids are accepted, only for the app's own origin,
  * and never as a page.
  */
-public class FolioWebViewClient extends BridgeWebViewClient {
+public class FolioEngineMServer extends BridgeWebViewClient {
 
     static final String PREFIX = "/_folio_media_/";
     static final String ART_PREFIX = "/_folio_art_/";
@@ -39,7 +39,7 @@ public class FolioWebViewClient extends BridgeWebViewClient {
 
     private final Bridge bridge;
 
-    public FolioWebViewClient(Bridge bridge) {
+    public FolioEngineMServer(Bridge bridge) {
         super(bridge);
         this.bridge = bridge;
     }

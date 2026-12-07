@@ -6,7 +6,10 @@ const VERSION = 'folio-' + self.FOLIO_VERSION + '-' + self.FOLIO_BUILD;
 const DICT = 'folio-dict-v1';
 const SHELL = [
   '/', '/index.html', '/manifest.webmanifest', '/css/app.css',
-  '/js/version.js', '/js/build.js', '/js/native.js', '/js/romaji.js', '/js/peaks.js', '/js/engine.js', '/js/app.js', '/js/db.js', '/js/meta.js', '/js/library.js', '/js/player.js', '/js/sounds.js', '/js/icons.js',
+  '/js/version.js', '/js/build.js', '/js/app.js', '/js/sounds.js', '/js/icons.js',
+  // Folio Engine (shared) and Folio Engine M (Android only)
+  '/js/FolioEngine/db.js', '/js/FolioEngine/meta.js', '/js/FolioEngine/library.js', '/js/FolioEngine/player.js',
+  '/js/FolioEngine/peaks.js', '/js/FolioEngine/lyrics.js', '/js/FolioEngine/romaji.js', '/js/FolioEngineM/music.js',
   '/vendor/gsap.min.js',
   '/fonts/dm-sans-var.woff2', '/fonts/dm-mono-400.woff2',
   '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png', '/icons/favicon-48.png', '/icons/monochrome-512.png',

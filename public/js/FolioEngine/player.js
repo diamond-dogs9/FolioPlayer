@@ -2,11 +2,11 @@
 // Two decks (audio elements). The next song waits, loaded, on the idle deck and starts the moment
 // the current one ends: a gapless workaround for the web. Each deck runs through its own
 // ReplayGain and fade gain, so levelling and gentle fades never fight each other.
-import { fileUrl, dropUrl } from './native.js';
+import { fileUrl, dropUrl } from '../FolioEngineM/music.js';
 import { db } from './db.js';
 import { lib, getFile, coverUrl } from './library.js';
 import { readGain } from './meta.js';
-import { audioCtx } from './sounds.js';
+import { audioCtx } from '../sounds.js';
 import { cachedLoudness, loudness } from './peaks.js';
 
 const opts = { fades: true, gapless: true, replaygain: true };
@@ -384,7 +384,7 @@ for (const d of decks) {
   });
   d.el.addEventListener('play', () => { if (d === deck()) emit('state'); });
   d.el.addEventListener('pause', () => { if (d === deck()) emit('state'); });
-  d.el.addEventListener('error', () => { if (d === deck() && player.loaded) emit('error', { reason: 'decode' }); });
+  d.el.addEventListener('error', () => { if (d === deck() && player.loaded) recover(d); });
   d.el.addEventListener('timeupdate', () => {
     if (d !== deck()) return;
     const t = player.current();
@@ -395,6 +395,27 @@ for (const d of decks) {
   });
   d.el.addEventListener('loadedmetadata', () => { if (d === deck()) updatePosition(); });
   d.el.addEventListener('seeked', () => { if (d === deck()) { updatePosition(); clearTimeout(handoff); handoff = 0; } });
+}
+
+// A media error is not always the end: a dropped read can recover. Keep playing if it still plays,
+// retry once from the same spot, and only then skip the song and say why.
+let retried = '';
+function recover(d) {
+  const t = player.current();
+  if (!t) return;
+  const at = d.el.currentTime || 0;
+  setTimeout(async () => {
+    if (d !== deck() || player.current()?.id !== t.id) return;
+    if (!d.el.paused && !d.el.error) return; // it carried on by itself
+    if (retried !== t.id) {
+      retried = t.id;
+      const ok = await attach(t, false);
+      if (ok && d === deck()) { d.el.currentTime = at; try { await d.el.play(); emit('state'); return; } catch { /* fall through */ } }
+    }
+    emit('error', { reason: 'decode', track: t, code: d.el.error?.code });
+    const ni = nextIndex({ manual: true });
+    if (ni >= 0 && ni !== player.index) setTimeout(() => startTrack(ni, { fade: false }), 1200);
+  }, 400);
 }
 
 // The end-of-album moment follows the album's last track, wherever it sits in the queue
