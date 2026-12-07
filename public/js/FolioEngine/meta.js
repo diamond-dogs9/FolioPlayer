@@ -1,4 +1,4 @@
-import { fileUrl, dropUrl } from './native.js';
+import { fileUrl, dropUrl } from '../FolioEngineM/music.js';
 // Reads tags from audio files without loading the whole file.
 // FLAC: STREAMINFO, VORBIS_COMMENT, PICTURE. MP3: ID3v2. Ogg: Vorbis/Opus comments.
 // Anything else falls back to the file name and folder names.

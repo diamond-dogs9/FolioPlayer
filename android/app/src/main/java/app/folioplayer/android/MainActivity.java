@@ -8,10 +8,10 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        registerPlugin(FolioMusicPlugin.class);
+        registerPlugin(FolioEngineM.class);
         super.onCreate(savedInstanceState);
         // Adds /_folio_media_/ on top of Capacitor's own request handling
-        bridge.setWebViewClient(new FolioWebViewClient(bridge));
+        bridge.setWebViewClient(new FolioEngineMServer(bridge));
         EdgeToEdge.enable(this);
     }
 }

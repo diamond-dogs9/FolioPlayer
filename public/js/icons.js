@@ -1,5 +1,6 @@
 // Icons from the visual sheets (24px grid, filled), plus a few quiet line icons for chrome.
-const svg = (w, body) => `<svg width="${w}" height="${w}" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
+// Sized in rem so icons grow and shrink with the interface size, like the text
+const svg = (w, body) => `<svg style="width:${w / 16}rem;height:${w / 16}rem" viewBox="0 0 24 24" aria-hidden="true">${body}</svg>`;
 
 export const icon = {
   desktop: (w = 20) => svg(w, '<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6M12 16v4"/></g>'),

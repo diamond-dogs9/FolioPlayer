@@ -1,13 +1,13 @@
-import { db } from './db.js';
-import { lib, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, rebuild, search, setSearchRomanizer } from './library.js';
-import { player, play, toggle, next, prev, seek, playAlbum, playQueue, restore, setFades, setOption, addToQueue, playNext, removeAt, moveItem, jumpTo, clearUpNext, setShuffle, setRepeat } from './player.js';
-import { parseLyrics, isAudio } from './meta.js';
+import { db } from './FolioEngine/db.js';
+import { lib, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, rebuild, search, setSearchRomanizer } from './FolioEngine/library.js';
+import { player, play, toggle, next, prev, seek, playAlbum, playQueue, restore, setFades, setOption, addToQueue, playNext, removeAt, moveItem, jumpTo, clearUpNext, setShuffle, setRepeat } from './FolioEngine/player.js';
+import { parseLyrics, isAudio } from './FolioEngine/meta.js';
 import { sfx, setSoundsEnabled } from './sounds.js';
 import { icon } from './icons.js';
-import { loudness, cachedLoudness, shape } from './peaks.js';
-import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dictionaryLoaded } from './romaji.js';
-import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './engine.js';
-import { NATIVE, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, refreshPhoneFolders } from './native.js';
+import { loudness, cachedLoudness, shape } from './FolioEngine/peaks.js';
+import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dictionaryLoaded } from './FolioEngine/romaji.js';
+import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './FolioEngine/lyrics.js';
+import { NATIVE, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
 
 // ---------- motion: two named curves, no plugins ----------
 const gsap = window.gsap;
@@ -40,7 +40,8 @@ const isStandalone = () => DISPLAY_MODES.some(m => matchMedia(`(display-mode: ${
 // Interface size: one zoom for the whole UI, so every proportion scales together
 const UI_SIZES = { small: 0.9, medium: 1, large: 1.12 };
 const uiSize = () => (UI_SIZES[localStorage.getItem('folio.size')] ? localStorage.getItem('folio.size') : 'medium');
-function applyUiSize(key = uiSize()) { document.documentElement.style.zoom = UI_SIZES[key] === 1 ? '' : String(UI_SIZES[key]); }
+// The whole stylesheet is in rem, so the root font size scales every size while the layout still fits the screen
+function applyUiSize(key = uiSize()) { document.documentElement.style.fontSize = UI_SIZES[key] === 1 ? '' : `${16 * UI_SIZES[key]}px`; }
 applyUiSize();
 
 const settings = { sounds: true, fades: true, gapless: true, replaygain: true, drop: true, dedupe: true, romaji: false, autoLyrics: false, termsAccepted: false };
@@ -680,7 +681,7 @@ function viewHome() {
         <div class="m num">Track ${p.i + 1} of ${a.tracks.length} · ${mins(a.duration - before)} min left</div>
       </button>`;
     }).join('')}</div>
-    <div class="section-note" data-in>STARTED, NOT FINISHED · ${started.length} ALBUM${started.length > 1 ? 'S' : ''}</div>`;
+    <div class="section-note" data-in>Started, not finished · ${plural(started.length, 'album')}</div>`;
 }
 
 function viewLibrary() {
@@ -720,17 +721,32 @@ function viewFolders() {
   }).join('')}`;
 }
 
+// Folders on the phone as an expandable tree. Leaving a folder out leaves out everything inside it.
+const openFolders = new Set();
 function folderRows() {
-  const ex = excludedFolders();
-  const list = phoneFolders();
-  if (!list.length) {
+  const tree = phoneFolderTree();
+  if (!tree.kids.size) {
     refreshPhoneFolders().then(() => { const fl = $('[data-flist]'); if (fl && phoneFolders().length) fl.innerHTML = folderRows(); }).catch(() => {});
     return '<div class="m">Reading folders…</div>';
   }
-  return list.map(f => {
-    const off = ex.some(p => f.path.startsWith(p));
-    return `<div class="frow${off ? ' off' : ''}"><span class="fp mo">${esc(f.path || 'Phone storage')}</span><span class="fn num">${plural(f.n, 'song')}</span><button class="btn ghost sm" data-exclude="${esc(f.path)}">${off ? 'Left out' : 'Included'}</button></div>`;
-  }).join('');
+  const ex = excludedFolders();
+  const rows = [];
+  const walk = (node, depth, parentOff) => {
+    const kids = [...node.kids.values()].sort((a, b) => a.name.localeCompare(b.name));
+    for (const f of kids) {
+      const self = ex.includes(f.path);
+      const off = parentOff || self;
+      const open = openFolders.has(f.path);
+      rows.push(`<div class="frow${off ? ' off' : ''}" style="--depth:${depth}">
+        ${f.kids.size ? `<button class="ib fx${open ? ' on' : ''}" data-fopen="${esc(f.path)}" aria-expanded="${open}" aria-label="${open ? 'Hide' : 'Show'} folders in ${esc(f.name)}">${icon.down(16)}</button>` : '<span class="fx"></span>'}
+        <span class="fp">${esc(f.name)}</span><span class="fn num">${plural(f.n, 'song')}</span>
+        ${parentOff ? '<span class="fstate">With its folder</span>' : `<button class="btn ghost sm" data-exclude="${esc(f.path)}" aria-pressed="${self}">${self ? 'Left out' : 'Included'}</button>`}
+      </div>`);
+      if (open) walk(f, depth + 1, off);
+    }
+  };
+  walk(tree, 0, false);
+  return rows.join('');
 }
 
 function viewSettings() {
@@ -750,8 +766,8 @@ function viewSettings() {
     <div class="set" data-in><div class="grow"><div class="t">Add single files</div><div class="m">For a few songs outside your folder</div></div><button class="btn ghost sm" data-set="files">Choose files</button></div>
     <div class="set" data-in><div class="grow"><div class="t">Drag and drop</div><div class="m">Drop FLAC files onto the window to add them</div></div>${toggleBtn('drop', settings.drop)}</div>
     <div class="set" data-in><div class="grow"><div class="t">Hide duplicates</div><div class="m dup">${dupLine}</div></div>${toggleBtn('dedupe', settings.dedupe)}</div>
-    <div class="label gap" data-in>Folio Engine</div>
-    <p class="note-line" data-in>The same engine runs on phone and PC. Move saved lyrics with Export and Import.</p>
+    <div class="label gap" data-in>${NATIVE ? 'Folio Engine M' : 'Folio Engine'}</div>
+    <p class="note-line" data-in>${NATIVE ? 'Folio Engine M is the phone side of Folio Engine. Move saved lyrics to and from your PC with Export and Import.' : 'Folio Engine M, its phone side, uses the same lyrics. Move them with Export and Import.'}</p>
     <div class="set" data-in><div class="grow"><div class="t">Romaji dictionary</div><div class="m">Japanese · 18 MB · works offline once opened</div></div><span data-dict>${dictState()}</span></div>
     <div class="set" data-in><div class="grow"><div class="t">Korean romaja</div><div class="m">Built in · no download</div></div><span class="ready">${icon.check()}Ready</span></div>
     <div class="set" data-in><div class="grow"><div class="t">Saved lyrics</div><div class="m" data-savedcount>Counting…</div></div><button class="btn ghost sm" data-set="import">Import</button><button class="btn ghost sm" data-set="export">Export</button></div>
@@ -819,7 +835,15 @@ document.addEventListener('click', async e => {
     localStorage.setItem('folio.size', sz.dataset.size);
     applyUiSize(sz.dataset.size);
     $$('[data-size]').forEach(b => { b.classList.toggle('on', b === sz); b.setAttribute('aria-pressed', b === sz); });
-    if (shellReady) movePill(route(), true);
+    window.dispatchEvent(new Event('resize')); // waveforms, pill and lyrics re-measure
+    return;
+  }
+  const fo = t.closest('[data-fopen]');
+  if (fo) {
+    sfx('tap');
+    const p = fo.dataset.fopen;
+    openFolders.has(p) ? openFolders.delete(p) : openFolders.add(p);
+    const fl = $('[data-flist]'); if (fl) fl.innerHTML = folderRows();
     return;
   }
   const exb = t.closest('[data-exclude]');
@@ -1460,6 +1484,7 @@ function refreshStageTrack() {
   stage.lyrics = parseLyrics(t.lyrics);
   stage.lang = stage.lyrics ? lyricLang(stage.lyrics.lines.map(l => l.text).join('\n')) : null;
   const content = $('.content', stage.el);
+  gsap.killTweensOf($$('.art', content)); // a song that changes during the opening never leaves the artwork half-moved
   gsap.to(content, {
     autoAlpha: 0, x: -14, duration: 0.35, ease: 'drift', onComplete: () => {
       if (!stage) return;
@@ -1510,6 +1535,8 @@ function lyricIndex(lines, time) {
 
 // Blurred text is costly to redraw on phone GPUs, so the soft focus is for desktops
 const SOFT_LYRICS = !NATIVE && matchMedia('(pointer: fine)').matches;
+// the line in focus grows a little; lines are narrower by the same factor in CSS, so it never runs off the edge
+const FOCUS_SCALE = () => (isMobile.matches ? 1.12 : 1.25);
 function paintLyrics(time) {
   const ly = stage?.lyrics;
   if (!ly?.synced) return;
@@ -1524,7 +1551,9 @@ function paintLyrics(time) {
   const focus = Math.max(0, idx);
   const target = lines[focus];
   if (!target) return;
-  const y = -(target.offsetTop + target.offsetHeight / 2 - vp.clientHeight / 2);
+  // phones read from the top (focus a little above a third), desktops keep it on the artwork's centre line
+  const anchor = isMobile.matches ? vp.clientHeight * 0.3 : vp.clientHeight / 2;
+  const y = -(target.offsetTop + target.offsetHeight / 2 - anchor);
   const dur = jump ? 0.7 : 1.15;
   gsap.to(list, { y, duration: dur, overwrite: true });
   // only the lines near the focus change; the rest stay dim
@@ -1535,7 +1564,7 @@ function paintLyrics(time) {
       opacity: i === idx ? 1 : idx < 0 && i === 0 ? 0.5 : d === 1 ? 0.5 : d === 2 ? 0.3 : 0.16,
       // past and coming lines soften a little more the further they are from the one being sung
       ...(SOFT_LYRICS ? { filter: `blur(${i === idx ? 0 : idx < 0 && i === 0 ? 0.6 : d === 1 ? 0.6 : d === 2 ? 1.1 : 1.6}px)` } : {}),
-      scale: i === idx ? 44 / 34 : 1,
+      scale: i === idx ? FOCUS_SCALE() : 1,
       color: i === idx ? '#A9BDAE' : '#E6E6E3',
       duration: dur, overwrite: true,
     });
@@ -1838,7 +1867,10 @@ player.addEventListener('error', e => {
   sfx('error');
   if (r === 'permission') toast('FolioPlayer needs to see your music folder again.', 'Allow', async () => { if (await permission(lib.root, true) === 'granted') { folderState = 'granted'; renderMeta(); play(); } });
   else if (r === 'file') toast('This file could not be opened. It may have moved.');
-  else if (r === 'decode') toast('This file could not be played in this browser.');
+  else if (r === 'decode') {
+    const name = e.detail?.track?.title ? `“${e.detail.track.title}”` : 'This song';
+    toast(`${name} could not be played ${NATIVE ? 'on this phone' : 'here'}${e.detail?.code ? ` (code ${e.detail.code})` : ''}. Skipping to the next one.`);
+  }
 });
 
 // keyboard

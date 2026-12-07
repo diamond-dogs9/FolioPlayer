@@ -1,9 +1,9 @@
-// Android app (Capacitor): the phone's music, shaped like a folder from the
+// Folio Engine M (Android): the phone's music, shaped like a folder from the
 // File System Access API so the scanner, dedupe and player work unchanged.
 // File bytes come from /_folio_media_/<id>, served by the app with real byte ranges.
 
 export const NATIVE = !!window.Capacitor?.isNativePlatform?.();
-const plugin = () => window.Capacitor?.Plugins?.FolioMusic;
+const plugin = () => window.Capacitor?.Plugins?.FolioEngineM;
 const ROOT_NAME = 'Music on this phone';
 
 export async function musicAccess(request = false) {
@@ -20,6 +20,7 @@ class MediaFile {
     this.size = item.size;
     this.lastModified = item.mtime;
     this.type = item.mime || '';
+    this.mediaId = item.id;
     this.url = `/_folio_media_/${item.id}`;
     this.artUrl = `/_folio_art_/${item.id}`;
   }
@@ -82,26 +83,30 @@ export function setExcluded(list) { localStorage.setItem(EXCLUDE_KEY, JSON.strin
 const isExcluded = (folder, ex) => ex.some(p => folder === p || folder.startsWith(p));
 
 let lastItems = [];
-// The folders that hold music, for the exclude list: top level, or one level deeper when everything sits in one folder
-export function phoneFolders() {
-  const norm = f => String(f || '').split('/').filter(Boolean);
-  const tops = new Set(lastItems.map(it => norm(it.folder)[0] || ''));
-  const depth = tops.size === 1 ? 2 : 1;
-  const count = new Map();
+// Every folder that holds music, as a tree: each node knows its full path, its song count and its subfolders
+export function phoneFolderTree() {
+  const root = { name: '', path: '', n: 0, kids: new Map() };
   for (const it of lastItems) {
-    const segs = norm(it.folder);
-    const key = segs.length ? segs.slice(0, depth).join('/') + '/' : '';
-    count.set(key, (count.get(key) || 0) + 1);
+    let node = root;
+    root.n++;
+    let path = '';
+    for (const seg of String(it.folder || '').split('/').filter(Boolean)) {
+      path += seg + '/';
+      if (!node.kids.has(seg)) node.kids.set(seg, { name: seg, path, n: 0, kids: new Map() });
+      node = node.kids.get(seg);
+      node.n++;
+    }
   }
-  return [...count].map(([path, n]) => ({ path, n })).sort((a, b) => a.path.localeCompare(b.path));
+  return root;
 }
+export const phoneFolders = () => [...phoneFolderTree().kids.values()];
 
 // Reads the folder list without scanning, for Settings
 export async function refreshPhoneFolders() {
   if (!plugin()) return [];
   const { items } = await plugin().list();
   lastItems = items || [];
-  return phoneFolders();
+  return phoneFolderTree();
 }
 
 export function nativeRoot() {
@@ -122,6 +127,12 @@ export function nativeRoot() {
     async requestPermission() { return musicAccess(true); },
     async isSameEntry(other) { return !!other?.native; },
   };
+}
+
+// Waveform / loudness outline decoded by the phone's own decoder, piece by piece (low memory)
+export async function nativePeaks(id, count) {
+  const { rms } = await plugin().peaks({ id, count });
+  return Array.isArray(rms) && rms.length ? rms : null;
 }
 
 // What gets saved in IndexedDB instead of the handle (functions cannot be stored)
