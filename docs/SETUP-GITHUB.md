@@ -49,10 +49,10 @@ Dikerjakan sekali saja, urut dari atas. Semua perintah dijalankan di PC Anda, bu
    - *Deployment branches and tags:* *Selected* → branch `main`.
    - Required reviewers: opsional.
 
-### Advanced Security (dulu bernama "Code security")
+### Code security
 - Private vulnerability reporting: **On**
 - Dependabot alerts, Dependabot security updates: **On**
-- **Secret Protection** dan **Push protection**: untuk repo publik sudah menyala otomatis. Kalau ada, nyalakan juga *Non-provider patterns* dan *Validity checks*.
+- Secret scanning dan **Push protection**: **On**
 - CodeQL: biarkan *Default setup* **off**. Repo ini sudah punya workflow CodeQL sendiri.
 
 ## 3. Kunci tanda tangan APK (keystore)
@@ -86,12 +86,7 @@ Windows (PowerShell), ganti baris pertama dengan:
 [Convert]::ToBase64String([IO.File]::ReadAllBytes("folio-release.jks")) | gh secret set ANDROID_KEYSTORE_BASE64 --env release -R diamond-dogs9/FolioPlayer
 ```
 
-Tidak bisa memakai `gh`? Isi lewat web: **Settings → Environments → release**, tambahkan empat *secrets* dan satu *variable* dengan nama yang sama seperti di atas. Isi keystore bisa disalin dengan
-`[Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\folio-release.jks")) | Set-Clipboard`, lalu kosongkan clipboard setelahnya.
-
 ## 4. Deploy Firebase tanpa kunci tersimpan (Workload Identity)
-
-Paling mudah dijalankan di **Google Cloud Shell** (ikon `>_` di console.cloud.google.com). Perintah di bawah memakai format bash, jadi tidak jalan di PowerShell.
 
 GitHub mendapat izin deploy yang berlaku beberapa menit saja, dan hanya untuk repo ini di branch `main`. Tidak ada file kunci service account yang bisa bocor.
 
