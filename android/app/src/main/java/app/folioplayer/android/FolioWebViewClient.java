@@ -2,6 +2,10 @@ package app.folioplayer.android;
 
 import android.content.ContentUris;
 import android.content.res.AssetFileDescriptor;
+import android.graphics.Bitmap;
+import android.os.Build;
+import android.util.Size;
+import java.io.ByteArrayOutputStream;
 import android.net.Uri;
 import android.provider.MediaStore;
 import android.webkit.WebResourceRequest;
@@ -28,7 +32,9 @@ import java.util.regex.Pattern;
 public class FolioWebViewClient extends BridgeWebViewClient {
 
     static final String PREFIX = "/_folio_media_/";
+    static final String ART_PREFIX = "/_folio_art_/";
     private static final Pattern ID = Pattern.compile("^/_folio_media_/(\\d{1,19})$");
+    private static final Pattern ART_ID = Pattern.compile("^/_folio_art_/(\\d{1,19})$");
     private static final Pattern RANGE = Pattern.compile("^bytes=(\\d*)-(\\d*)$");
 
     private final Bridge bridge;
@@ -42,8 +48,17 @@ public class FolioWebViewClient extends BridgeWebViewClient {
     public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
         Uri url = request.getUrl();
         String path = url.getPath();
-        if (path == null || !path.startsWith(PREFIX)) return super.shouldInterceptRequest(view, request);
+        if (path == null || !(path.startsWith(PREFIX) || path.startsWith(ART_PREFIX))) return super.shouldInterceptRequest(view, request);
         if (request.isForMainFrame() || !isAppOrigin(url)) return deny(403, "Forbidden");
+        if (path.startsWith(ART_PREFIX)) {
+            Matcher a = ART_ID.matcher(path);
+            if (!a.matches()) return deny(404, "Not Found");
+            try {
+                return art(Long.parseLong(a.group(1)));
+            } catch (Exception e) {
+                return deny(404, "Not Found");
+            }
+        }
         Matcher m = ID.matcher(path);
         if (!m.matches()) return deny(404, "Not Found");
         try {
@@ -103,6 +118,22 @@ public class FolioWebViewClient extends BridgeWebViewClient {
         h.put("Content-Range", "bytes " + start + "-" + end + "/" + total);
         h.put("Content-Length", String.valueOf(length));
         return new WebResourceResponse(mime, null, 206, "Partial Content", h, new Bounded(in, length, afd));
+    }
+
+    /**
+     * The album picture Android shows for this song: the art inside the file, or a cover.jpg / folder.jpg
+     * next to it (Android reads that image itself, so the app needs no photo permission).
+     */
+    private WebResourceResponse art(long id) throws IOException {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return deny(404, "Not Found");
+        Uri media = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id);
+        Bitmap bmp = bridge.getContext().getContentResolver().loadThumbnail(media, new Size(640, 640), null);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        bmp.compress(Bitmap.CompressFormat.JPEG, 88, out);
+        bmp.recycle();
+        Map<String, String> h = baseHeaders();
+        h.put("Content-Length", String.valueOf(out.size()));
+        return new WebResourceResponse("image/jpeg", null, 200, "OK", h, new ByteArrayInputStream(out.toByteArray()));
     }
 
     private static Map<String, String> baseHeaders() {

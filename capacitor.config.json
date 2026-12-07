@@ -11,5 +11,11 @@
   "server": {
     "androidScheme": "https",
     "cleartext": false
+  },
+  "plugins": {
+    "SystemBars": {
+      "style": "DARK",
+      "insetsHandling": "native"
+    }
   }
 }

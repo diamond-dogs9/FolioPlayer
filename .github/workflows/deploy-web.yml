@@ -12,9 +12,10 @@ on:
 permissions:
   contents: read
 
+# A newer push replaces a deploy that is still queued or waiting, so the site never lags behind main
 concurrency:
   group: deploy-web
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   deploy:
@@ -51,6 +52,8 @@ jobs:
         with:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SA }}
+      - name: Stamp the build
+        run: printf "self.FOLIO_BUILD = '%s';\n" "${GITHUB_SHA::12}" > public/js/build.js
       - name: Deploy hosting
         if: steps.setup.outputs.ready == 'true'
         run: npx --yes firebase-tools@15.38.1 deploy --only hosting --project "${{ vars.FIREBASE_PROJECT_ID }}" --non-interactive

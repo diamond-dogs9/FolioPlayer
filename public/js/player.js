@@ -7,6 +7,7 @@ import { db } from './db.js';
 import { lib, getFile, coverUrl } from './library.js';
 import { readGain } from './meta.js';
 import { audioCtx } from './sounds.js';
+import { cachedLoudness, loudness } from './peaks.js';
 
 const opts = { fades: true, gapless: true, replaygain: true };
 let saveTimer = 0;
@@ -77,18 +78,47 @@ async function loadGain(t, file) {
   t.rg = await readGain(file).catch(() => null);
   return t.rg;
 }
-function applyGain(d, t) {
+function applyGain(d, t, glide = false) {
   if (!d.rg) return;
   let db_ = 0, peak = 0;
   const rg = t?.rg;
-  if (opts.replaygain && rg) {
+  if (opts.replaygain && rg && (rg.track != null || rg.album != null)) {
     const album = player.context?.type === 'album' && rg.album != null;
     db_ = album ? rg.album : rg.track ?? rg.album ?? 0;
     peak = album ? rg.albumPeak || rg.trackPeak : rg.trackPeak || rg.albumPeak;
+  } else if (opts.replaygain && t?.autoGain != null) {
+    db_ = t.autoGain; // measured by Folio for songs without ReplayGain tags
   }
   let lin = Math.pow(10, db_ / 20);
   if (peak > 0) lin = Math.min(lin, 1 / peak);
-  d.rg.gain.setValueAtTime(lin, audioCtx().currentTime);
+  const now = audioCtx().currentTime;
+  d.rg.gain.cancelScheduledValues(now);
+  if (glide) d.rg.gain.setTargetAtTime(lin, now, 0.6); // a late measurement eases in, never jumps
+  else d.rg.gain.setValueAtTime(lin, now);
+}
+
+// Songs without ReplayGain tags: measure how loud the song is (from the same decode as the waveform)
+// and bring it to a common level. Quieter songs get at most +6 dB so nothing clips; loud ones come down.
+const TARGET_RMS = 0.12; // about -18 dBFS
+function gainFromRms(rms) {
+  if (!rms?.length) return null;
+  const sorted = rms.filter(x => x > 0.002).sort((a, b) => a - b);
+  if (!sorted.length) return null;
+  // ignore the quietest quarter (intros, fades, silence) so a quiet start does not count as a quiet song
+  const body = sorted.slice(Math.floor(sorted.length * 0.25));
+  const level = Math.sqrt(body.reduce((s, x) => s + x * x, 0) / body.length);
+  return Math.max(-12, Math.min(6, 20 * Math.log10(TARGET_RMS / level)));
+}
+async function autoLevel(d, t) {
+  if (!t || t.autoGain !== undefined) return;
+  const cached = await cachedLoudness(t).catch(() => null);
+  if (cached) { t.autoGain = gainFromRms(cached); return; }
+  t.autoGain = null;
+  // measure in the background; the gain eases in when it is ready
+  loudness(t).then(rms => {
+    t.autoGain = gainFromRms(rms);
+    if (d.id === t.id) applyGain(d, t, true);
+  });
 }
 
 // ---------- loading ----------
@@ -100,6 +130,7 @@ async function load(d, t, request) {
   d.id = t.id;
   d.el.src = d.url;
   await loadGain(t, file);
+  if (!t.rg || (t.rg.track == null && t.rg.album == null)) await autoLevel(d, t);
   await new Promise(res => {
     const ok = () => { d.el.removeEventListener('loadedmetadata', ok); res(); };
     d.el.addEventListener('loadedmetadata', ok);

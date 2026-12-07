@@ -7,7 +7,7 @@ import { icon } from './icons.js';
 import { loudness, cachedLoudness, shape } from './peaks.js';
 import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dictionaryLoaded } from './romaji.js';
 import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './engine.js';
-import { NATIVE, nativeRoot, musicAccess } from './native.js';
+import { NATIVE, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, refreshPhoneFolders } from './native.js';
 
 // ---------- motion: two named curves, no plugins ----------
 const gsap = window.gsap;
@@ -36,6 +36,12 @@ const hiRes = x => (x.bitDepth || 0) > 16 || (x.sampleRate || 0) > 48000;
 const size = b => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.max(1, Math.round(b / 1e6)) + ' MB');
 const DISPLAY_MODES = ['standalone', 'minimal-ui', 'fullscreen', 'window-controls-overlay'];
 const isStandalone = () => DISPLAY_MODES.some(m => matchMedia(`(display-mode: ${m})`).matches) || navigator.standalone === true;
+
+// Interface size: one zoom for the whole UI, so every proportion scales together
+const UI_SIZES = { small: 0.9, medium: 1, large: 1.12 };
+const uiSize = () => (UI_SIZES[localStorage.getItem('folio.size')] ? localStorage.getItem('folio.size') : 'medium');
+function applyUiSize(key = uiSize()) { document.documentElement.style.zoom = UI_SIZES[key] === 1 ? '' : String(UI_SIZES[key]); }
+applyUiSize();
 
 const settings = { sounds: true, fades: true, gapless: true, replaygain: true, drop: true, dedupe: true, romaji: false, autoLyrics: false, termsAccepted: false };
 const isMobile = matchMedia('(max-width: 760px)');
@@ -259,7 +265,7 @@ function renderLanding() {
         <div class="step"><span>03</span>Press play</div>
       </div>
     </div>
-    ${RELEASES.length ? `<section class="updates"><div class="eyebrow">UPDATES</div>${RELEASES.map(releaseHTML).join('')}</section>` : ''}
+    ${RELEASES.length ? `<section class="updates"><div class="eyebrow">Updates</div>${RELEASES.map(releaseHTML).join('')}</section>` : ''}
     <footer>
       <p><b>Windows:</b> installs from Chrome or Edge, which are the only browsers that can open a music folder. <b>Android:</b> an app you install from GitHub. iPhone is not supported yet.</p>
       <p><b>Non-commercial.</b> FolioPlayer is a personal project, free, with no ads or tracking, and it will not become a paid product unless something outside our control changes.</p>
@@ -291,10 +297,12 @@ function renderLanding() {
         const { outcome } = await deferredInstall.userChoice;
         deferredInstall = null;
         setNote(outcome === 'accepted' ? 'Installing. FolioPlayer opens in its own window.' : '');
+      } else if (knownInstalled()) {
+        setNote('FolioPlayer is already installed on this computer. Open it from the Start menu or the desktop.');
       } else if (/chrome|edg/i.test(navigator.userAgent)) {
-        setNote('Use the install icon in the address bar, or the browser menu, then Install FolioPlayer.');
+        setNote('Use the install icon at the right of the address bar, or the browser menu → Install FolioPlayer. Already installed? Open it from the Start menu.');
       } else {
-        setNote('This browser cannot install FolioPlayer. Chrome or Edge can.');
+        setNote('Firefox and Safari cannot install apps like this one. Open folioplayer.web.app in Chrome or Edge.');
       }
     } else if (b.dataset.act === 'how') {
       const steps = $$('.step', L);
@@ -712,6 +720,19 @@ function viewFolders() {
   }).join('')}`;
 }
 
+function folderRows() {
+  const ex = excludedFolders();
+  const list = phoneFolders();
+  if (!list.length) {
+    refreshPhoneFolders().then(() => { const fl = $('[data-flist]'); if (fl && phoneFolders().length) fl.innerHTML = folderRows(); }).catch(() => {});
+    return '<div class="m">Reading folders…</div>';
+  }
+  return list.map(f => {
+    const off = ex.some(p => f.path.startsWith(p));
+    return `<div class="frow${off ? ' off' : ''}"><span class="fp mo">${esc(f.path || 'Phone storage')}</span><span class="fn num">${plural(f.n, 'song')}</span><button class="btn ghost sm" data-exclude="${esc(f.path)}">${off ? 'Left out' : 'Included'}</button></div>`;
+  }).join('');
+}
+
 function viewSettings() {
   const rootCount = lib.songs.filter(t => t.src === 'root').length;
   const folderLine = lib.root
@@ -723,12 +744,13 @@ function viewSettings() {
     : 'Every file is shown, copies included';
   return `${head('Settings')}
   <div class="settings">
-    <div class="label" data-in>MUSIC SOURCES</div>
+    <div class="label" data-in>Music sources</div>
     <div class="set" data-in><div class="grow"><div class="t">${NATIVE ? 'Phone music' : 'Music folder'}</div><div class="m">${folderLine}</div></div><button class="btn ghost sm" data-set="folder" ${supportsFolders ? '' : 'disabled'}>${NATIVE ? (lib.root ? 'Scan again' : 'Find music') : lib.root ? 'Change folder' : 'Choose folder'}</button></div>
+    ${NATIVE && lib.root ? `<div class="set folders" data-in><div class="grow"><div class="t">Folders on this phone</div><div class="m">Leave out folders you do not want, like voice notes or downloads</div><div class="flist" data-flist>${folderRows()}</div></div></div>` : ''}
     <div class="set" data-in><div class="grow"><div class="t">Add single files</div><div class="m">For a few songs outside your folder</div></div><button class="btn ghost sm" data-set="files">Choose files</button></div>
     <div class="set" data-in><div class="grow"><div class="t">Drag and drop</div><div class="m">Drop FLAC files onto the window to add them</div></div>${toggleBtn('drop', settings.drop)}</div>
     <div class="set" data-in><div class="grow"><div class="t">Hide duplicates</div><div class="m dup">${dupLine}</div></div>${toggleBtn('dedupe', settings.dedupe)}</div>
-    <div class="label gap" data-in>FOLIO ENGINE</div>
+    <div class="label gap" data-in>Folio Engine</div>
     <p class="note-line" data-in>The same engine runs on phone and PC. Move saved lyrics with Export and Import.</p>
     <div class="set" data-in><div class="grow"><div class="t">Romaji dictionary</div><div class="m">Japanese · 18 MB · works offline once opened</div></div><span data-dict>${dictState()}</span></div>
     <div class="set" data-in><div class="grow"><div class="t">Korean romaja</div><div class="m">Built in · no download</div></div><span class="ready">${icon.check()}Ready</span></div>
@@ -737,13 +759,16 @@ function viewSettings() {
     <div class="set order" data-in><div class="grow"><div class="t">Where lyrics come from</div>
       <ol><li>Tags inside the file</li><li>A .lrc file next to the song</li><li>Saved in Folio Engine</li><li>Find online, only when you ask</li></ol>
       <div class="m">When two exist, synced lyrics win over plain ones.</div></div></div>
-    <div class="label gap" data-in>SOUND</div>
+    <div class="label gap" data-in>Sound</div>
     <div class="set" data-in><div class="grow"><div class="t">Interface sounds</div><div class="m">Soft taps and chimes, kept quiet</div></div>${toggleBtn('sounds', settings.sounds)}</div>
-    <div class="set" data-in><div class="grow"><div class="t">Volume levelling</div><div class="m">Uses ReplayGain tags: album gain for whole albums, track gain otherwise</div></div>${toggleBtn('replaygain', settings.replaygain)}</div>
+    <div class="set" data-in><div class="grow"><div class="t">Volume levelling</div><div class="m">ReplayGain tags when a song has them, otherwise Folio measures the song and evens it out</div></div>${toggleBtn('replaygain', settings.replaygain)}</div>
     <div class="set" data-in><div class="grow"><div class="t">Gapless playback</div><div class="m">The next song waits, loaded, and starts as this one ends</div></div>${toggleBtn('gapless', settings.gapless)}</div>
     <div class="set" data-in><div class="grow"><div class="t">Gentle fades</div><div class="m">Music eases in and out when you play or pause</div></div>${toggleBtn('fades', settings.fades)}</div>
-    <div class="label gap" data-in>ABOUT</div>
-    <div class="set" data-in><div class="grow"><div class="t">Version ${esc(VERSION)}</div><div class="m">Updates arrive on their own</div></div><button class="btn ghost sm" data-set="whatsnew">What's new</button></div>
+    <div class="label gap" data-in>Display</div>
+    <div class="set" data-in><div class="grow"><div class="t">Interface size</div><div class="m">Everything scales together, text and controls</div></div>
+      <div class="seg" role="group" aria-label="Interface size">${Object.keys(UI_SIZES).map(k => `<button class="${uiSize() === k ? 'on' : ''}" data-size="${k}" aria-pressed="${uiSize() === k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div></div>
+    <div class="label gap" data-in>About</div>
+    <div class="set" data-in><div class="grow"><div class="t">Version ${esc(VERSION)}</div><div class="m">${NATIVE ? 'New versions come as an APK on GitHub' : 'Updates arrive on their own'} · <span class="mo">${esc(String(self.FOLIO_BUILD || 'dev'))}</span></div></div><button class="btn ghost sm" data-set="whatsnew">What's new</button></div>
     <div class="set" data-in><div class="grow"><div class="t">Terms of Service</div><div class="m">The short, honest one</div></div><button class="btn ghost sm" data-set="terms">Read</button></div>
   </div>`;
 }
@@ -788,6 +813,30 @@ document.addEventListener('click', async e => {
   }
   const sa = t.closest('[data-startalbum]');
   if (sa) { const a = lib.albumMap.get(sa.dataset.startalbum); if (a) { sfx('play'); playAlbum(a, 0); } return; }
+  const sz = t.closest('[data-size]');
+  if (sz) {
+    sfx('toggle');
+    localStorage.setItem('folio.size', sz.dataset.size);
+    applyUiSize(sz.dataset.size);
+    $$('[data-size]').forEach(b => { b.classList.toggle('on', b === sz); b.setAttribute('aria-pressed', b === sz); });
+    if (shellReady) movePill(route(), true);
+    return;
+  }
+  const exb = t.closest('[data-exclude]');
+  if (exb) {
+    sfx('toggle');
+    const path = exb.dataset.exclude;
+    const ex = excludedFolders();
+    const off = ex.includes(path);
+    setExcluded(off ? ex.filter(p => p !== path) : [...ex, path]);
+    const fl = $('[data-flist]'); if (fl) fl.innerHTML = folderRows();
+    toast(off ? `Including ${path || 'phone storage'} again` : `Leaving out ${path || 'phone storage'}`);
+    folderState = 'scanning';
+    await backgroundScan();
+    folderState = 'granted';
+    refreshView();
+    return;
+  }
   const tg = t.closest('[data-toggle]');
   if (tg) {
     const k = tg.dataset.toggle;
@@ -1026,20 +1075,28 @@ function updateTrackHighlights() {
 // ---------- frame loop: runs only while music plays or the user scrubs ----------
 let lastSec = -1, looping = false;
 function kick() { if (!looping) { looping = true; requestAnimationFrame(frame); } }
-function frame() {
-  paint();
+// Progress moves a few pixels a second, so ~15 frames a second is plenty while playing;
+// scrubbing and lyrics follow every frame. This keeps phones cool and smooth.
+let lastPaint = 0;
+function frame(now) {
+  const smooth = scrubTo != null || stage?.mode === 'lyrics';
+  if (smooth || now - lastPaint > 66) { lastPaint = now; paint(); }
   if (player.playing() || scrubTo != null) requestAnimationFrame(frame);
   else looping = false;
 }
+const dockEls = {};
+const dockEl = (k, sel) => (dockEls[k]?.isConnected ? dockEls[k] : (dockEls[k] = $(sel)));
 function paint() {
   const t = player.current();
   if (!t) return;
   const d = player.duration() || 1;
   const time = scrubTo != null ? scrubTo * d : player.time();
   const p = Math.min(1, time / d);
-  const fill = $('.dock .seek .bar i');
-  if (fill) { fill.style.transform = `scaleX(${p})`; $('.dock .seek .knob').style.left = (p * 100) + '%'; }
-  const mp = $('.dock .mprog i');
+  const fill = dockEl('fill', '.dock .seek .bar i');
+  if (fill) fill.style.transform = `scaleX(${p})`;
+  const knob = dockEl('knob', '.dock .seek .knob');
+  if (knob) knob.style.transform = `translateX(${(p * (knob.parentElement.clientWidth || 0)).toFixed(1)}px)`;
+  const mp = dockEl('mp', '.dock .mprog i');
   if (mp) mp.style.transform = `scaleX(${p})`;
   const sec = Math.floor(time);
   if (sec !== lastSec) {
@@ -1166,7 +1223,7 @@ function npHTML(t, a) {
   return `<div class="np">
     <div class="art">${cover(a)}</div>
     <div class="info">
-      <div class="eyebrow">NOW PLAYING</div>
+      <div class="eyebrow">Now playing</div>
       <h1 class="s">${esc(t.title)}</h1>
       <div class="sub">${esc(t.artist)} · ${esc(t.album)}</div>
       <div class="tags">${tags.map(x => `<span class="tag">${esc(x)}</span>`).join('')}${t.sampleRate ? `<span class="tag on num">${khz(t.sampleRate)} kHz</span>` : ''}</div>
@@ -1189,7 +1246,7 @@ function lyricsCol(t, ly) {
   const timing = ly?.synced ? `<span class="loff"><button class="ib" data-off="-0.5" aria-label="Lyrics earlier">−0.5</button><span class="mo" data-offv>${offLabel(off)}</span><button class="ib" data-off="0.5" aria-label="Lyrics later">+0.5</button></span>` : '';
   const src = ly && stage?.lsrc ? `<div class="lsrc"><span>${esc(sourceText(stage.lsrc))}</span>${timing}</div>` : '';
   const a = lib.albumMap.get(t.albumKey);
-  return `<div class="lhead">${cover(a)}<div><div class="t">${esc(t.title)}</div><div class="m">${esc(t.artist)} · ${esc(t.album)}</div></div></div><div class="eyebrow">LYRICS · ${esc(t.title.toUpperCase())}</div>${body}${src}`;
+  return `<div class="lhead">${cover(a)}<div><div class="t">${esc(t.title)}</div><div class="m">${esc(t.artist)} · ${esc(t.album)}</div></div></div><div class="eyebrow">Lyrics · ${esc(t.title)}</div>${body}${src}`;
 }
 
 const offLabel = v => (v ? `Timing ${v > 0 ? '+' : ''}${v.toFixed(1)} s` : 'Timing 0.0 s');
@@ -1242,7 +1299,7 @@ function openStage(mode = 'now') {
   el.className = 'stage';
   el.innerHTML = `<div class="top">
       <button class="ib" data-s="close" aria-label="Close">${icon.down()}<span class="lbl">Close</span></button>
-      <span class="mid">NOW PLAYING</span>
+      <span class="mid">Now playing</span>
       <div class="right">
         <button class="ib" data-s="roman" hidden></button>
         <button class="ib" data-s="queue" aria-label="Up next">${icon.queue()}<span class="lbl">Up next</span></button>
@@ -1271,8 +1328,8 @@ function openStage(mode = 'now') {
     const fr = from.getBoundingClientRect(), ar = art.getBoundingClientRect();
     const s = fr.width / ar.width;
     gsap.set(from, { autoAlpha: 0 });
-    tl.fromTo(art, { x: fr.left - ar.left, y: fr.top - ar.top, scale: s, transformOrigin: '0 0', borderRadius: 8 / s },
-      { x: 0, y: 0, scale: 1, borderRadius: 8, duration: 1.1, clearProps: 'transform,borderRadius' }, 0);
+    tl.fromTo(art, { x: fr.left - ar.left, y: fr.top - ar.top, scale: s, transformOrigin: '0 0', borderRadius: 12 / s },
+      { x: 0, y: 0, scale: 1, borderRadius: 12, duration: 1.1, clearProps: 'transform,borderRadius' }, 0);
   }
   tl.from($$('.info > *, .col, .lyrics-foot > *, .top > *', el), { autoAlpha: 0, y: 16, stagger: 0.05, duration: 1 }, 0.2);
 }
@@ -1451,6 +1508,8 @@ function lyricIndex(lines, time) {
   return ans;
 }
 
+// Blurred text is costly to redraw on phone GPUs, so the soft focus is for desktops
+const SOFT_LYRICS = !NATIVE && matchMedia('(pointer: fine)').matches;
 function paintLyrics(time) {
   const ly = stage?.lyrics;
   if (!ly?.synced) return;
@@ -1475,7 +1534,7 @@ function paintLyrics(time) {
     gsap.to(lines[i], {
       opacity: i === idx ? 1 : idx < 0 && i === 0 ? 0.5 : d === 1 ? 0.5 : d === 2 ? 0.3 : 0.16,
       // past and coming lines soften a little more the further they are from the one being sung
-      filter: `blur(${i === idx ? 0 : idx < 0 && i === 0 ? 0.6 : d === 1 ? 0.6 : d === 2 ? 1.1 : 1.6}px)`,
+      ...(SOFT_LYRICS ? { filter: `blur(${i === idx ? 0 : idx < 0 && i === 0 ? 0.6 : d === 1 ? 0.6 : d === 2 ? 1.1 : 1.6}px)` } : {}),
       scale: i === idx ? 44 / 34 : 1,
       color: i === idx ? '#A9BDAE' : '#E6E6E3',
       duration: dur, overwrite: true,
@@ -1528,7 +1587,7 @@ function stageGestures(el) {
 let queuePanel = null;
 function openQueue() {
   const { el } = panel(`<div class="grab"></div>
-    <div class="eyebrow">UP NEXT</div>
+    <div class="eyebrow">Up next</div>
     <h2 class="s">Queue</h2>
     <div class="q"></div>
     <div class="foot"><button class="textlink" data-clear>Clear up next</button><button class="textlink" data-close>Close</button></div>`, 'queue');
@@ -1636,7 +1695,7 @@ function panel(html, cls = '') {
 
 function openFind(t, mode = 'search') {
   const { el, close } = panel(`
-    <div class="eyebrow">FOLIO ENGINE</div>
+    <div class="eyebrow">Folio Engine</div>
     <h2 class="s">Find lyrics</h2>
     <label class="search big">${icon.search()}<input value="${esc(t.title + '  ' + t.artist)}" aria-label="Title and artist" spellcheck="false"></label>
     <div class="hint">${icon.globe()}Only title, artist and length leave this device</div>
@@ -1700,13 +1759,13 @@ async function openInfo(t) {
   const a = lib.albumMap.get(t.albumKey);
   const { el, close } = panel(`
     <div class="ihead">${cover(a)}<div><h2 class="s">${esc(t.title)}</h2><div class="muted">${esc(t.artist)} · ${esc(t.album)}</div></div></div>
-    <div class="eyebrow">FILE</div>
+    <div class="eyebrow">File</div>
     ${row('Format', esc(t.format))}
     ${row('Resolution', [t.bitDepth && t.bitDepth + '-bit', t.sampleRate && khz(t.sampleRate) + ' kHz'].filter(Boolean).join(' · ') || '—', hiRes(t) ? 'accent' : '')}
     ${row('Length', fmt(t.duration))}
     ${row('Size', t.size ? (t.size / 1e6).toFixed(1) + ' MB' : '—')}
     ${row('Location', esc((t.src === 'root' ? lib.rootName + '/' : '') + (t.path || []).join('/')), 'mo')}
-    <div class="eyebrow">FOLIO ENGINE</div>
+    <div class="eyebrow">Folio Engine</div>
     ${row('Lyrics', r.source ? esc(sourceText(r)) : 'None yet')}
     ${row('Romaji', lang === 'ja' ? 'Japanese, offline dictionary' : lang === 'ko' ? 'Korean, built in' : 'Not needed')}
     ${row('Duplicates', copies.length ? `${plural(copies.length, 'copy')} hidden · ${copies.map(c => esc(c.format + (res(c) ? ' ' + res(c) : ''))).join(', ')}`.replace('copys', 'copies') : 'None')}
@@ -1740,7 +1799,7 @@ function showEnd(album) {
   el.innerHTML = `
     <button class="ib close textlink">${icon.down()}Close</button>
     <div class="center">
-      <div class="eyebrow">END OF ALBUM</div>
+      <div class="eyebrow">End of album</div>
       <h1 class="s">${words.map(w => `<span class="w">${esc(w)}</span>`).join(' ')}</h1>
       <div class="stats num"><span>${plural(album.tracks.length, 'track')}</span><span>${plural(m, 'minute')}</span>${best ? `<span>Best moment: <b>Track ${pad2(best.t.track || best.i + 1)}${res(best.t) ? ', ' + res(best.t) : ''}</b></span>` : ''}</div>
       <button class="btn" data-again>Play it again</button>
@@ -1887,7 +1946,10 @@ async function boot() {
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
     }).catch(() => {});
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (hadController) toast('A new version of FolioPlayer is ready.', 'Reload', () => location.reload());
+      if (!hadController) return;
+      // the download page has nothing to lose, so it simply reloads; the player asks first
+      if (!appStarted) location.reload();
+      else toast('A new version of FolioPlayer is ready.', 'Reload', () => location.reload());
     }, { once: true });
   }
   Object.assign(settings, (await db.get('kv', 'settings').catch(() => null)) || {});

@@ -166,7 +166,8 @@ export async function scanRoot(onProgress) {
     flushing = null;
   };
   const queue = found.slice();
-  const workers = Array.from({ length: 6 }, async () => {
+  // phones read fewer files at once so playback and scrolling stay smooth during a scan
+  const workers = Array.from({ length: NATIVE ? 3 : 6 }, async () => {
     while (queue.length) {
       const item = queue.shift();
       const id = 'root:' + item.path.join('/');
@@ -174,8 +175,11 @@ export async function scanRoot(onProgress) {
       try {
         const file = await item.handle.getFile();
         const cached = lib.tracks.get(id);
+        // On Android, folder images are hidden from apps; the system thumbnail covers both embedded art and cover.jpg
+        const phoneArt = file.artUrl ? { getFile: () => fetch(file.artUrl).then(r => (r.ok ? r.blob() : Promise.reject(new Error('no art')))) } : null;
         if (cached && cached.v === SCHEMA && cached.size === file.size && cached.mtime === file.lastModified) {
-          if (!haveCovers.has(cached.albumKey) && item.cover && !covers.has(cached.albumKey)) covers.set(cached.albumKey, item.cover);
+          const art = item.cover || phoneArt;
+          if (!haveCovers.has(cached.albumKey) && art && !covers.has(cached.albumKey)) covers.set(cached.albumKey, art);
         } else {
           const { track, picture } = await buildTrack(file, id, 'root', item.path, { lrc: item.lrc });
           if (cached) track.addedAt = cached.addedAt;
@@ -184,6 +188,7 @@ export async function scanRoot(onProgress) {
           if (!haveCovers.has(track.albumKey) && !covers.has(track.albumKey)) {
             if (picture) covers.set(track.albumKey, picture);
             else if (item.cover) covers.set(track.albumKey, item.cover);
+            else if (phoneArt) covers.set(track.albumKey, phoneArt);
           }
         }
       } catch (err) {
@@ -207,8 +212,9 @@ export async function scanRoot(onProgress) {
 async function saveCovers(covers) {
   const entries = [];
   for (const [key, src] of covers) {
-    const pic = src.getFile ? await src.getFile() : src;
-    entries.push([key, await toCoverBlob(pic)]);
+    let pic;
+    try { pic = src.getFile ? await src.getFile() : src; entries.push([key, await toCoverBlob(pic)]); }
+    catch { continue; } // no artwork for this album
     const old = lib.coverUrls.get(key);
     if (old) { URL.revokeObjectURL(old); lib.coverUrls.delete(key); }
   }

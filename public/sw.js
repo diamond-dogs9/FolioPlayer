@@ -1,11 +1,12 @@
 // App-shell cache. Music never passes through here: it is read straight from your disk.
-importScripts('/js/version.js');
-const VERSION = 'folio-' + self.FOLIO_VERSION;
+importScripts('/js/version.js', '/js/build.js');
+// One cache per deploy, not per version number: a fix shipped under the same version still replaces old files
+const VERSION = 'folio-' + self.FOLIO_VERSION + '-' + self.FOLIO_BUILD;
 // The romaji dictionary (18 MB) lives in its own cache so updates never download it again
 const DICT = 'folio-dict-v1';
 const SHELL = [
   '/', '/index.html', '/manifest.webmanifest', '/css/app.css',
-  '/js/version.js', '/js/romaji.js', '/js/peaks.js', '/js/engine.js', '/js/app.js', '/js/db.js', '/js/meta.js', '/js/library.js', '/js/player.js', '/js/sounds.js', '/js/icons.js',
+  '/js/version.js', '/js/build.js', '/js/native.js', '/js/romaji.js', '/js/peaks.js', '/js/engine.js', '/js/app.js', '/js/db.js', '/js/meta.js', '/js/library.js', '/js/player.js', '/js/sounds.js', '/js/icons.js',
   '/vendor/gsap.min.js',
   '/fonts/dm-sans-var.woff2', '/fonts/dm-mono-400.woff2',
   '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png', '/icons/favicon-48.png', '/icons/monochrome-512.png',
