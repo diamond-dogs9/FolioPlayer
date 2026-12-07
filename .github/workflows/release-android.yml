@@ -75,10 +75,15 @@ jobs:
           signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           "$signer" verify --verbose "$apk"
           got=$("$signer" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
-          want=$(echo "$EXPECTED_CERT_SHA256" | tr -d ': ' | tr 'A-F' 'a-f')
-          if [ -z "$want" ] || [ "$got" != "$want" ]; then
-            echo "::error::APK was signed with an unexpected key ($got). Set ANDROID_CERT_SHA256 to the fingerprint of your keystore."; exit 1
+          # Accept the value as keytool prints it, with or without the "SHA256:" label
+          want=$(printf '%s' "$EXPECTED_CERT_SHA256" | sed -E 's/^.*SHA-?256:[[:space:]]*//I' | tr -cd '0-9A-Fa-f' | tr 'A-F' 'a-f')
+          if [ "${#want}" -ne 64 ]; then
+            echo "::error::ANDROID_CERT_SHA256 is not a SHA-256 fingerprint (expected 64 hex characters, got ${#want}). Copy the SHA256 line from keytool."; exit 1
           fi
+          if [ "$got" != "$want" ]; then
+            echo "::error::APK signing key does not match ANDROID_CERT_SHA256. APK key: $got. Expected: $want. Check that ANDROID_KEYSTORE_BASE64 holds your folio-release.jks."; exit 1
+          fi
+          echo "Signing key matches ($got)"
           out="FolioPlayer-v${{ steps.ver.outputs.name }}.apk"
           mv "$apk" "$out"
           sha256sum "$out" > "$out.sha256"
