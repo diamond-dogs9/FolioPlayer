@@ -2,6 +2,23 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '1.6.1',
+    date: '2026-12-09',
+    note: 'Windows only. Android stays a beta and is not updated in this version.',
+    new: [
+      'Make a whole album into a playlist in one step: it takes the album name and cover, both changeable later',
+      'Reorder a playlist: drag a song by the handle on its left, or focus the handle and use the arrow keys',
+      'Every song now shows its quality (16/44.1, 24/96 and so on), and the album column lines up on every row',
+      'Shuffle and repeat are in Lyrics too, next to play',
+    ],
+    fixed: [
+      'Playlists open and play again (they could be added to but not opened when the app was installed from the download page)',
+      'Between Now Playing and Lyrics only the artwork moves; the buttons no longer slide around',
+      'Artist and title text with doubled, invisible or odd separator spaces is cleaned up; several artists are joined by commas',
+      '"Make it", "Find other lyrics" and a few icons now sit exactly in the middle',
+    ],
+  },
+  {
     version: '1.6.0',
     date: '2026-12-09',
     note: 'Windows only. Android stays a beta and is not updated in this version.',
