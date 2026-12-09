@@ -9,7 +9,7 @@ const SHELL = [
   '/js/version.js', '/js/build.js', '/js/app.js', '/js/sounds.js', '/js/icons.js',
   // Folio Engine (shared) and Folio Engine M (Android only)
   '/js/FolioEngine/db.js', '/js/FolioEngine/meta.js', '/js/FolioEngine/library.js', '/js/FolioEngine/player.js',
-  '/js/FolioEngine/peaks.js', '/js/FolioEngine/lyrics.js', '/js/FolioEngine/romaji.js', '/js/FolioEngine/playlists.js', '/js/FolioEngineM/music.js',
+  '/js/FolioEngine/peaks.js', '/js/FolioEngine/lyrics.js', '/js/FolioEngine/romaji.js', '/js/FolioEngine/translit.js', '/js/FolioEngine/playlists.js', '/js/FolioEngineM/music.js',
   '/vendor/gsap.min.js',
   '/fonts/dm-sans-var.woff2', '/fonts/dm-mono-400.woff2',
   '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png', '/icons/favicon-48.png', '/icons/monochrome-512.png',
@@ -50,6 +50,11 @@ self.addEventListener('fetch', e => {
     // network first for the page so updates arrive, cache when offline
     e.respondWith(fetch(req).then(r => { caches.open(VERSION).then(c => c.put('/index.html', r.clone())); return r; })
       .catch(() => caches.match('/index.html')));
+    return;
+  }
+  // the Chinese dictionary is kept only once it was downloaded on purpose (Settings > Language)
+  if (new URL(req.url).pathname.startsWith('/vendor/pinyin-pro/')) {
+    e.respondWith(caches.open(DICT).then(c => c.match(req).then(hit => hit || fetch(req))));
     return;
   }
   if (new URL(req.url).pathname.startsWith('/vendor/kuromoji/')) {

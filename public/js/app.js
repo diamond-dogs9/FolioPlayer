@@ -5,7 +5,7 @@ import { parseLyrics, isAudio } from './FolioEngine/meta.js';
 import { sfx, setSoundsEnabled } from './sounds.js';
 import { icon } from './icons.js';
 import { loudness, cachedLoudness, shape } from './FolioEngine/peaks.js';
-import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dictionaryLoaded } from './FolioEngine/romaji.js';
+import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dictionaryLoaded, LANGS, PACKS, langLabel, packOnDevice, downloadPack, removePack, openPinyinIfPresent, NeedsPack } from './FolioEngine/romaji.js';
 import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './FolioEngine/lyrics.js';
 import { LIMITS, PlaylistError, playlists, createPlaylist, renamePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistItem, deletePlaylist, setPlaylistImage, clearPlaylistImage, playlistImageUrl, playlistImageNow } from './FolioEngine/playlists.js';
 import { NATIVE, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
@@ -607,24 +607,9 @@ function mountView(main, r) {
 }
 
 // ---------- Folio Engine in Settings ----------
-let dictCached = false;
-function dictState() {
-  if (dictionaryLoaded() || dictCached) return `<span class="ready">${icon.check()}Installed</span>`;
-  // the installed app downloads it by itself; this button is only a fallback when that did not finish
-  return `<button class="btn ghost sm" data-set="dict">Download now</button>`;
-}
 async function refreshEngineRows() {
-  dictCached = await dictionaryCached().catch(() => false);
-  const d = $('[data-dict]'); if (d) d.innerHTML = dictState();
   const c = $('[data-savedcount]');
   if (c) { const n = await savedCount(); c.textContent = n ? `${plural(n, 'song')} saved on this device` : 'None yet. Find lyrics saves them here'; }
-}
-async function downloadDictionary(btn) {
-  btn.disabled = true;
-  btn.textContent = 'Opening…';
-  try { await loadTokenizer(); setSearchRomanizer(romanizeText); sfx('done'); toast('Japanese dictionary ready. Romaji now works offline.'); }
-  catch { sfx('error'); toast('The dictionary could not be opened. Try again online.'); }
-  refreshEngineRows();
 }
 function pickOne(accept) {
   return new Promise(r => {
@@ -655,7 +640,7 @@ function renderView(r) {
     case 'artists': return viewArtists();
     case 'folders': return viewFolders();
     case 'playlists': return viewId ? viewPlaylist(viewId) : viewPlaylists();
-    case 'settings': return viewSettings();
+    case 'settings': return viewSettings(viewId);
     default: return viewHome();
   }
 }
@@ -991,44 +976,91 @@ function folderRows() {
   return rows.join('');
 }
 
-function viewSettings() {
+// Settings: one card per subject. Language opens a page of its own.
+const sgroup = (title, rows, note = '') => `<section class="sgroup" data-in><h2 class="sh">${title}</h2>${note ? `<p class="snote">${note}</p>` : ''}<div class="sbody">${rows}</div></section>`;
+const toggleBtn = (k, on) => `<button class="btn ghost sm" data-toggle="${k}">${on ? 'On' : 'Off'}</button>`;
+
+function viewSettings(sub) {
+  if (sub === 'language') return viewLanguage();
   const rootCount = lib.songs.filter(t => t.src === 'root').length;
   const folderLine = lib.root
     ? (folderState === 'prompt' ? `${esc(lib.rootName)} · needs permission` : `${esc(lib.rootName)} · ${plural(rootCount, 'track')}`)
     : 'Not linked';
-  const toggleBtn = (k, on) => `<button class="btn ghost sm" data-toggle="${k}">${on ? 'On' : 'Off'}</button>`;
   const dupLine = settings.dedupe
     ? (lib.hidden ? `${lib.hidden} ${lib.hidden === 1 ? 'copy' : 'copies'} hidden, the best version stays` : 'No duplicates found')
     : 'Every file is shown, copies included';
+  const langCount = Object.values(LANGS).flatMap(l => l.name.split(', ')).length; // Hindi, Marathi, Nepali share one entry
+  const waiting = PACKS.filter(p => !p.auto && !packState[p.id]).map(p => p.title);
   return `${head('Settings')}
   <div class="settings">
-    <div class="label" data-in>Music sources</div>
-    <div class="set" data-in><div class="grow"><div class="t">${NATIVE ? 'Phone music' : 'Music folder'}</div><div class="m">${folderLine}</div></div><button class="btn ghost sm" data-set="folder" ${supportsFolders ? '' : 'disabled'}>${NATIVE ? (lib.root ? 'Scan again' : 'Find music') : lib.root ? 'Change folder' : 'Choose folder'}</button></div>
-    ${NATIVE && lib.root ? `<div class="set folders" data-in><div class="grow"><div class="t">Folders on this phone</div><div class="m">Leave out folders you do not want, like voice notes or downloads</div><div class="flist" data-flist>${folderRows()}</div></div></div>` : ''}
-    <div class="set" data-in><div class="grow"><div class="t">Add single files</div><div class="m">For a few songs outside your folder</div></div><button class="btn ghost sm" data-set="files">Choose files</button></div>
-    <div class="set" data-in><div class="grow"><div class="t">Drag and drop</div><div class="m">Drop FLAC files onto the window to add them</div></div>${toggleBtn('drop', settings.drop)}</div>
-    <div class="set" data-in><div class="grow"><div class="t">Hide duplicates</div><div class="m dup">${dupLine}</div></div>${toggleBtn('dedupe', settings.dedupe)}</div>
-    <div class="label gap" data-in>${NATIVE ? 'Folio Engine M' : 'Folio Engine'}</div>
-    <p class="note-line" data-in>${NATIVE ? 'Folio Engine M is the phone side of Folio Engine. Move saved lyrics to and from your PC with Export and Import.' : 'Folio Engine M, its phone side, uses the same lyrics. Move them with Export and Import.'}</p>
-    <div class="set" data-in><div class="grow"><div class="t">Romaji dictionary</div><div class="m">Japanese · 18 MB · ${NATIVE ? 'not available on Android yet' : 'comes with the installed app, works offline'}</div></div><span data-dict>${dictState()}</span></div>
-    <div class="set" data-in><div class="grow"><div class="t">Korean romaja</div><div class="m">Built in · no download</div></div><span class="ready">${icon.check()}Ready</span></div>
-    <div class="set" data-in><div class="grow"><div class="t">Saved lyrics</div><div class="m" data-savedcount>Counting…</div></div><button class="btn ghost sm" data-set="import">Import</button><button class="btn ghost sm" data-set="export">Export</button></div>
-    <div class="set" data-in><div class="grow"><div class="t">Find lyrics automatically</div><div class="m">${settings.autoLyrics ? 'On: songs without lyrics are looked up when you open Lyrics' : 'Off: search only when you tap Find lyrics'}</div></div>${toggleBtn('autoLyrics', settings.autoLyrics)}</div>
-    <div class="set order" data-in><div class="grow"><div class="t">Where lyrics come from</div>
-      <ol><li>Tags inside the file</li><li>A .lrc file next to the song</li><li>Saved in Folio Engine</li><li>Find online, only when you ask</li></ol>
-      <div class="m">When two exist, synced lyrics win over plain ones.</div></div></div>
-    <div class="label gap" data-in>Sound</div>
-    <div class="set" data-in><div class="grow"><div class="t">Interface sounds</div><div class="m">Soft taps and chimes, kept quiet</div></div>${toggleBtn('sounds', settings.sounds)}</div>
-    <div class="set" data-in><div class="grow"><div class="t">Volume levelling</div><div class="m">ReplayGain tags when a song has them, otherwise Folio measures the song and evens it out</div></div>${toggleBtn('replaygain', settings.replaygain)}</div>
-    <div class="set" data-in><div class="grow"><div class="t">Gapless playback</div><div class="m">The next song waits, loaded, and starts as this one ends</div></div>${toggleBtn('gapless', settings.gapless)}</div>
-    <div class="set" data-in><div class="grow"><div class="t">Gentle fades</div><div class="m">Music eases in and out when you play or pause</div></div>${toggleBtn('fades', settings.fades)}</div>
-    <div class="label gap" data-in>Display</div>
-    <div class="set" data-in><div class="grow"><div class="t">Interface size</div><div class="m">Everything scales together, text and controls</div></div>
-      <div class="seg" role="group" aria-label="Interface size">${Object.keys(UI_SIZES).map(k => `<button class="${uiSize() === k ? 'on' : ''}" data-size="${k}" aria-pressed="${uiSize() === k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div></div>
-    <div class="label gap" data-in>About</div>
-    <div class="set" data-in><div class="grow"><div class="t">Version ${esc(VERSION)}</div><div class="m">${NATIVE ? 'New versions come as an APK on GitHub' : 'Updates arrive on their own'} · <span class="mo">${esc(String(self.FOLIO_BUILD || 'dev'))}</span></div></div><button class="btn ghost sm" data-set="whatsnew">What's new</button></div>
-    <div class="set" data-in><div class="grow"><div class="t">Terms of Service</div><div class="m">The short, honest one</div></div><button class="btn ghost sm" data-set="terms">Read</button></div>
+    ${sgroup('Library', `
+      <div class="set"><div class="grow"><div class="t">${NATIVE ? 'Phone music' : 'Music folder'}</div><div class="m">${folderLine}</div></div><button class="btn ghost sm" data-set="folder" ${supportsFolders ? '' : 'disabled'}>${NATIVE ? (lib.root ? 'Scan again' : 'Find music') : lib.root ? 'Change folder' : 'Choose folder'}</button></div>
+      ${NATIVE && lib.root ? `<div class="set folders"><div class="grow"><div class="t">Folders on this phone</div><div class="m">Leave out folders you do not want, like voice notes or downloads</div><div class="flist" data-flist>${folderRows()}</div></div></div>` : ''}
+      <div class="set"><div class="grow"><div class="t">Add single files</div><div class="m">For a few songs outside your folder</div></div><button class="btn ghost sm" data-set="files">Choose files</button></div>
+      <div class="set"><div class="grow"><div class="t">Drag and drop</div><div class="m">Drop FLAC files onto the window to add them</div></div>${toggleBtn('drop', settings.drop)}</div>
+      <div class="set"><div class="grow"><div class="t">Hide duplicates</div><div class="m dup">${dupLine}</div></div>${toggleBtn('dedupe', settings.dedupe)}</div>`)}
+    ${sgroup('Lyrics', `
+      <div class="set"><div class="grow"><div class="t">Saved lyrics</div><div class="m" data-savedcount>Counting…</div></div><button class="btn ghost sm" data-set="import">Import</button><button class="btn ghost sm" data-set="export">Export</button></div>
+      <div class="set"><div class="grow"><div class="t">Find lyrics automatically</div><div class="m">${settings.autoLyrics ? 'On: songs without lyrics are looked up when you open Lyrics' : 'Off: search only when you tap Find lyrics'}</div></div>${toggleBtn('autoLyrics', settings.autoLyrics)}</div>
+      <div class="set order"><div class="grow"><div class="t">Where lyrics come from</div>
+        <ol><li>Tags inside the file</li><li>A .lrc file next to the song</li><li>Saved in Folio Engine</li><li>Find online, only when you ask</li></ol>
+        <div class="m">When two exist, synced lyrics win over plain ones.</div></div></div>`,
+      NATIVE ? 'Kept by Folio Engine M, the phone side of Folio Engine. Move saved lyrics to and from your PC with Export and Import.' : 'Kept by Folio Engine on this device. Folio Engine M on Android uses the same lyrics: move them with Export and Import.')}
+    ${sgroup('Language', `
+      <div class="set"><div class="grow"><div class="t">Lyrics in Latin letters</div><div class="m">Lyrics in another script also shown in Latin letters, under each line. The button in Lyrics turns it on and off too</div></div>${toggleBtn('romaji', settings.romaji)}</div>
+      <a class="set link" href="#/settings/language"><div class="grow"><div class="t">Dictionaries</div><div class="m">${langCount} languages · ${waiting.length ? `${waiting.join(', ')} not downloaded` : 'all on this device'}</div></div><span class="go">Manage${icon.left(16)}</span></a>`,
+      'Folio Engine works out the language of the lyrics and uses that language’s official system. Everything runs on this device.')}
+    ${sgroup('Playback', `
+      <div class="set"><div class="grow"><div class="t">Volume levelling</div><div class="m">ReplayGain tags when a song has them, otherwise Folio measures the song and evens it out</div></div>${toggleBtn('replaygain', settings.replaygain)}</div>
+      <div class="set"><div class="grow"><div class="t">Gapless playback</div><div class="m">The next song waits, loaded, and starts as this one ends</div></div>${toggleBtn('gapless', settings.gapless)}</div>
+      <div class="set"><div class="grow"><div class="t">Gentle fades</div><div class="m">Music eases in and out when you play or pause</div></div>${toggleBtn('fades', settings.fades)}</div>`)}
+    ${sgroup('Display and sound', `
+      <div class="set"><div class="grow"><div class="t">Interface size</div><div class="m">Everything scales together, text and controls</div></div>
+        <div class="seg" role="group" aria-label="Interface size">${Object.keys(UI_SIZES).map(k => `<button class="${uiSize() === k ? 'on' : ''}" data-size="${k}" aria-pressed="${uiSize() === k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div></div>
+      <div class="set"><div class="grow"><div class="t">Interface sounds</div><div class="m">Soft taps and chimes, kept quiet</div></div>${toggleBtn('sounds', settings.sounds)}</div>`)}
+    ${sgroup('About', `
+      <div class="set"><div class="grow"><div class="t">Version ${esc(VERSION)}</div><div class="m">${NATIVE ? 'New versions come as an APK on GitHub' : 'Updates arrive on their own'} · <span class="mo">${esc(String(self.FOLIO_BUILD || 'dev'))}</span></div></div><button class="btn ghost sm" data-set="whatsnew">What's new</button></div>
+      <div class="set"><div class="grow"><div class="t">Terms of Service</div><div class="m">The short, honest one</div></div><button class="btn ghost sm" data-set="terms">Read</button></div>`)}
   </div>`;
+}
+
+// Settings › Language: what comes with the app sits at the top, already downloaded; the rest can be fetched
+let packState = { ja: false, zh: false };
+async function refreshPacks() {
+  packState = { ja: await packOnDevice('ja').catch(() => false) || dictionaryLoaded(), zh: await packOnDevice('zh').catch(() => false) };
+  return packState;
+}
+const packRow = p => {
+  let act;
+  if (p.auto) {
+    const missing = p.id === 'ja' && !packState.ja;
+    act = NATIVE && p.id === 'ja' ? '<button class="btn ghost sm" disabled>Not on Android yet</button>'
+      : missing ? `<button class="btn ghost sm" data-pack="${p.id}">Download now</button>`
+      : `<button class="btn ghost sm done" disabled aria-disabled="true">${icon.check()}Downloaded</button>`;
+  } else act = packState[p.id] ? `<span class="have">${icon.check()}Downloaded</span><button class="btn ghost sm" data-unpack="${p.id}">Remove</button>` : `<button class="btn sm" data-pack="${p.id}">Download</button>`;
+  return `<div class="set"><div class="grow"><div class="t">${esc(p.title)}<span class="size mo">${esc(p.size)}</span></div><div class="m">${esc(p.detail)}</div></div>${act}</div>`;
+};
+function viewLanguage() {
+  const auto = PACKS.filter(p => p.auto), extra = PACKS.filter(p => !p.auto);
+  return `<div class="subhead" data-in><a class="textlink" href="#/settings">${icon.left(14)}Settings</a></div>${head('Language')}
+  <div class="settings" data-packs>
+    ${sgroup('Downloaded', auto.map(packRow).join(''), 'These come with the app and need nothing from you.')}
+    ${sgroup('Available to download', extra.map(packRow).join(''), 'Downloaded once, then kept on this device and used offline.')}
+  </div>`;
+}
+async function getPack(id) {
+  const p = PACKS.find(x => x.id === id);
+  if (!navigator.onLine) { toast(`Downloading the ${p.title} dictionary needs the internet.`); return false; }
+  toast(`Downloading the ${p.title} dictionary…`);
+  try {
+    await downloadPack(id);
+    if (id === 'ja' || id === 'zh') setSearchRomanizer(romanizeText);
+    await refreshPacks();
+    sfx('done');
+    toast(`${p.title} dictionary ready. It works offline now.`);
+    if (viewRoute === 'settings') refreshView();
+    return true;
+  } catch { sfx('error'); toast(`The ${p.title} dictionary could not be downloaded. Try again in a moment.`); return false; }
 }
 
 // ---------- main area interactions ----------
@@ -1140,12 +1172,22 @@ document.addEventListener('click', async e => {
     if (k === 'replaygain' || k === 'gapless') setOption(k, settings[k]);
     if (k === 'dedupe') { lib.dedupe = settings.dedupe; rebuild(); renderMeta(); }
     if (k === 'autoLyrics') { saveSettings(); refreshView(); sfx('toggle'); return; }
+    if (k === 'romaji') { saveSettings(); romanButton(); if (stage) { if (settings.romaji) ensureRoman(); else redrawLyrics(); } }
     saveSettings();
     sfx('toggle');
     gsap.timeline()
       .to(tg, { autoAlpha: 0, y: -4, duration: 0.18, ease: 'drift' })
       .add(() => { if (k === 'dedupe') refreshView(); else tg.textContent = settings[k] ? 'On' : 'Off'; })
       .fromTo(tg, { autoAlpha: 0, y: 4 }, { autoAlpha: 1, y: 0, duration: 0.45 });
+    return;
+  }
+  const pk = t.closest('[data-pack]');
+  if (pk) { pk.disabled = true; pk.textContent = 'Downloading…'; sfx('tap'); if (!(await getPack(pk.dataset.pack))) refreshView(); return; }
+  const upk = t.closest('[data-unpack]');
+  if (upk) {
+    const p = PACKS.find(x => x.id === upk.dataset.unpack);
+    await removePack(p.id); await refreshPacks(); romanCache.clear(); setSearchRomanizer(romanizeText);
+    sfx('soft'); toast(`Removed the ${p.title} dictionary. Download it again here any time.`); refreshView();
     return;
   }
   const st = t.closest('[data-set]');
@@ -1157,7 +1199,6 @@ document.addEventListener('click', async e => {
       const f = await pickOne('.json,application/json');
       if (f) { try { const n = await importLyrics(f); toast(`Imported lyrics for ${plural(n, 'song')}`); refreshEngineRows(); } catch { toast('That file is not a Folio lyrics export.'); } }
     }
-    if (st.dataset.set === 'dict') { downloadDictionary(st); }
     if (st.dataset.set === 'whatsnew') showWhatsNew(RELEASES.slice(0, 1), `FolioPlayer v${VERSION}`);
     if (st.dataset.set === 'files') pickFiles();
     if (st.dataset.set === 'folder') {
@@ -1729,7 +1770,8 @@ function romanButton() {
   if (!b) return;
   const show = stage.mode === 'lyrics' && !!stage.lang;
   b.hidden = !show;
-  b.textContent = (stage.lang === 'ko' ? 'Romaja' : 'Romaji') + (romanLoading ? ' ·' : '');
+  b.textContent = langLabel(stage.lang) + (romanLoading ? ' ·' : '');
+  b.title = `${LANGS[stage.lang]?.name || ''} in Latin letters`;
   b.classList.toggle('on', settings.romaji);
 }
 
@@ -1744,8 +1786,9 @@ async function ensureRoman() {
   try {
     romanCache.set(key, await romanize(stage.lyrics.lines.map(l => l.text), stage.lang));
     if (kanji) setSearchRomanizer(romanizeText);
-  } catch {
-    toast('The Japanese dictionary could not be opened.');
+  } catch (err) {
+    if (err instanceof NeedsPack) toast(`Pinyin needs the Chinese dictionary (${PACKS.find(p => p.id === err.pack).size}).`, 'Download', () => getPack(err.pack).then(ok => ok && ensureRoman()));
+    else toast('The Japanese dictionary could not be opened.');
   }
   clearTimeout(slow);
   romanLoading = false;
@@ -1795,9 +1838,30 @@ function swapPane({ travel = true } = {}) {
   content.appendChild(pane);
   stage.pane = pane;
   wireStage(!travel);
-  if (travel) for (const sel of SHARED) flight($(sel, old), $(sel, pane), { duration: 0.85 });
-  gsap.to(old, { autoAlpha: 0, duration: 0.3, ease: 'power2.out', onComplete: () => old.remove() });
-  gsap.fromTo(pane, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.55, delay: 0.08, ease: 'power2.out' });
+  if (!travel) {
+    gsap.to(old, { autoAlpha: 0, duration: 0.3, ease: 'power2.out', onComplete: () => old.remove() });
+    gsap.fromTo(pane, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.55, delay: 0.08, ease: 'power2.out' });
+    return;
+  }
+  // "Lift": the artwork travels and resizes; what was there lifts up and away;
+  // the new words rise in one after another; the controls settle at the bottom last.
+  for (const sel of SHARED) flight($(sel, old), $(sel, pane), { duration: 0.9 });
+  gsap.to(old, { autoAlpha: 0, y: -28, duration: 0.42, ease: 'power2.out', onComplete: () => old.remove() });
+  liftIn(pane);
+}
+
+// The pieces of the new layout that rise in, in reading order; lyric lines only where they can be seen
+function liftIn(pane) {
+  const vp = $('.lyrics .viewport', pane);
+  let words;
+  if (vp) {
+    const box = vp.getBoundingClientRect();
+    const seen = $$('.ln', vp).filter(l => { const r = l.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; });
+    words = [...$$('.lyrics .col > .eyebrow', pane), ...seen, ...$$('.lyrics .col > .lsrc', pane)];
+  } else words = $$('.lyrics .col > *, .np .info > *', pane);
+  gsap.from(words, { autoAlpha: 0, y: 28, duration: 0.7, delay: 0.09, stagger: 0.055, ease: 'cozy', overwrite: 'auto' });
+  const foot = $$('.lyrics-foot > *', pane);
+  if (foot.length) gsap.from(foot, { autoAlpha: 0, y: 12, duration: 0.6, delay: 0.26, stagger: 0.03, ease: 'cozy' });
 }
 
 function switchStage(mode) {
@@ -1893,7 +1957,7 @@ function paintLyrics(time) {
       ...(SOFT_LYRICS ? { filter: `blur(${i === idx ? 0 : idx < 0 && i === 0 ? 1 : d === 1 ? 1.2 : d === 2 ? 2.2 : 3}px)` } : {}),
       scale: i === idx ? 1 : rest,
       color: i === idx ? '#A9BDAE' : '#E6E6E3',
-      duration: dur, overwrite: true,
+      duration: dur, overwrite: 'auto',
     });
   }
 }
@@ -2123,7 +2187,7 @@ async function openInfo(t) {
     ${row('Location', esc((t.src === 'root' ? lib.rootName + '/' : '') + (t.path || []).join('/')), 'mo')}
     <div class="eyebrow">Folio Engine</div>
     ${row('Lyrics', r.source ? esc(sourceText(r)) : 'None yet')}
-    ${row('Romaji', lang === 'ja' ? 'Japanese, offline dictionary' : lang === 'ko' ? 'Korean, built in' : 'Not needed')}
+    ${row('Latin letters', lang && LANGS[lang] ? `${LANGS[lang].name} · ${LANGS[lang].system}` : 'Not needed')}
     ${row('Duplicates', copies.length ? `${plural(copies.length, 'copy')} hidden · ${copies.map(c => esc(c.format + (res(c) ? ' ' + res(c) : ''))).join(', ')}`.replace('copys', 'copies') : 'None')}
     ${row('Played', plural(player.plays[t.id] || 0, 'time'))}
     <div class="iact"><button class="btn ghost sm" data-find>Find lyrics${r.source ? ' again' : ''}</button><button class="btn ghost sm" data-edit>Edit lyrics</button>${r.saved ? '<button class="btn ghost sm" data-remove>Remove saved lyrics</button>' : ''}<button class="textlink" data-close>Close</button></div>`, 'info');
@@ -2281,6 +2345,7 @@ async function startApp() {
   lib.dedupe = settings.dedupe;
   await loadCached();
   await syncPlaylists().catch(() => {});
+  refreshPacks().then(st => { if (st.zh) openPinyinIfPresent().then(() => setSearchRomanizer(romanizeText)); }).catch(() => {});
   if (lib.root) folderState = await permission(lib.root, false);
   if (!lib.tracks.size && !lib.root) {
     renderOnboard();
