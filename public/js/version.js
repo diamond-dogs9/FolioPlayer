@@ -2,6 +2,21 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '1.6.0',
+    date: '2026-12-09',
+    note: 'Windows only. Android stays a beta and is not updated in this version.',
+    new: [
+      'Playlists: make as many as 200, each with its own name and picture, up to 2,000 songs each',
+      'Add any song, a whole album or the song playing now to a playlist, or start a new playlist on the spot',
+      'Now Playing and Lyrics feel like one page: the artwork and the play controls move to their new place and only the words change',
+    ],
+    fixed: [
+      'Closing Now Playing no longer leaves the controls and waveform floating over the page for a moment',
+      'Album pictures no longer blink out and back in when Now Playing opens, closes or changes song',
+      'Animations no longer snap into place when they finish, and the line being sung no longer shifts as it settles',
+    ],
+  },
+  {
     version: '1.5.0',
     date: '2026-12-07',
     note: 'The Windows version is now stable. Android stays a beta for now: see its known issues below.',
