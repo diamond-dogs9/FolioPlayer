@@ -1,5 +1,6 @@
+import { loadTheme, switchTheme, applyTheme, colorsOf, contrast, fromAccent, MAX_CUSTOM, BASE } from './theme.js'; // first: the theme is set before anything is drawn
 import { db } from './FolioEngine/db.js';
-import { lib, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, rebuild, search, setSearchRomanizer } from './FolioEngine/library.js';
+import { lib, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, rebuild, search, searchAll, setSearchRomanizer } from './FolioEngine/library.js';
 import { player, play, toggle, next, prev, seek, playAlbum, playQueue, restore, setFades, setOption, addToQueue, playNext, removeAt, moveItem, jumpTo, clearUpNext, setShuffle, setRepeat } from './FolioEngine/player.js';
 import { parseLyrics, isAudio } from './FolioEngine/meta.js';
 import { sfx, setSoundsEnabled } from './sounds.js';
@@ -128,6 +129,13 @@ function sheetDrag(el) {
 }
 
 // ---------- covers ----------
+// The current theme's colours, for the few things script colours (the sung lyric line)
+let tc = colorsOf(loadTheme());
+window.addEventListener('folio-theme', e => {
+  tc = e.detail;
+  if (stage) { stage.lyricIdx = -2; stage.snap = true; paint(); }
+});
+
 // Artwork already seen once is drawn at once, with no fade: a cover that is rebuilt never blinks.
 const artReady = new Set();
 function cover(album, n) {
@@ -331,8 +339,8 @@ function renderLanding() {
       const steps = $$('.step', L);
       steps[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
       gsap.timeline()
-        .to(steps, { x: 10, color: '#A9BDAE', stagger: 0.22, duration: 0.7 })
-        .to(steps, { x: 0, color: '#E6E6E3', stagger: 0.22, duration: 1.2 }, 0.9);
+        .to(steps, { x: 10, color: tc.accent, stagger: 0.22, duration: 0.7 })
+        .to(steps, { x: 0, color: tc.text, stagger: 0.22, duration: 1.2, clearProps: 'color' }, 0.9);
     } else if (b.dataset.act === 'terms') {
       openTerms();
     } else if (b.dataset.act === 'updates') {
@@ -591,6 +599,7 @@ async function showView(r, first = false) {
   viewRoute = r;
   mountView(main, r);
   main.scrollTop = 0;
+  if (pendingGroup != null) requestAnimationFrame(focusPendingGroup);
   const v = main.firstElementChild;
   gsap.timeline()
     .from($('.title', v), { autoAlpha: 0, y: 14, duration: 0.9 })
@@ -669,8 +678,8 @@ function rowHTML(t, g, i, { no, sub = '', album = '', plIndex = -1 } = {}) {
   </button><button class="ib qadd" data-pladd="${esc(t.id)}" aria-label="Add ${esc(t.title)} to a playlist" title="Add to playlist">${icon.pladd()}</button><button class="ib qadd" data-qadd="${esc(t.id)}" aria-label="Add ${esc(t.title)} to Up next" title="Add to Up next">${icon.qadd()}</button>${plIndex >= 0 ? `<button class="ib qadd" data-plrm="${plIndex}" aria-label="Remove ${esc(t.title)} from this playlist" title="Remove from playlist">${icon.x()}</button>` : ''}</div>`;
 }
 
-function groupHTML(g, head, rows) {
-  return `<section class="group">
+function groupHTML(g, head, rows, key = '') {
+  return `<section class="group"${key ? ` data-gkey="${esc(key)}"` : ''}>
     <div class="gh" data-in>${head}<button class="ib gadd" data-pladdgroup="${g}" aria-label="Add all to a playlist" title="Add all to a playlist">${icon.pladd()}</button><button class="ib gplay" data-playgroup="${g}" aria-label="Play all">${icon.play(18)}</button></div>
     ${rows}
   </section>`;
@@ -716,7 +725,7 @@ function viewAlbums() {
   return `${head('Albums')}${albums.map(a => {
     const g = addList(a.tracks, { type: 'album', key: a.key });
     const head = `${cover(a)}<div class="gt"><div class="s t">${esc(a.title)}</div><div class="m num">${esc(a.artist)}${a.year ? ' · ' + esc(a.year) : ''} · ${plural(a.tracks.length, 'track')} · ${mins(a.duration)} min${res(a) ? ' · ' + res(a) : ''}</div></div>`;
-    return groupHTML(g, head, a.tracks.map((t, i) => rowHTML(t, g, i, { no: t.track || i + 1, sub: t.artist !== a.artist ? t.artist : '' })).join(''));
+    return groupHTML(g, head, a.tracks.map((t, i) => rowHTML(t, g, i, { no: t.track || i + 1, sub: t.artist !== a.artist ? t.artist : '' })).join(''), a.key);
   }).join('')}`;
 }
 
@@ -726,7 +735,7 @@ function viewArtists() {
     const tracks = ar.albums.flatMap(a => a.tracks);
     const g = addList(tracks, ar.albums.length === 1 ? { type: 'album', key: ar.albums[0].key } : null);
     const head = `${cover(ar.albums[0])}<div class="gt"><div class="s t">${esc(ar.name)}</div><div class="m num">${plural(ar.albums.length, 'album')} · ${plural(tracks.length, 'track')}</div></div>`;
-    return groupHTML(g, head, tracks.map((t, i) => rowHTML(t, g, i, { sub: t.album })).join(''));
+    return groupHTML(g, head, tracks.map((t, i) => rowHTML(t, g, i, { sub: t.album })).join(''), ar.name);
   }).join('')}`;
 }
 
@@ -1015,6 +1024,7 @@ function viewSettings(sub) {
       <div class="set"><div class="grow"><div class="t">Gapless playback</div><div class="m">The next song waits, loaded, and starts as this one ends</div></div>${toggleBtn('gapless', settings.gapless)}</div>
       <div class="set"><div class="grow"><div class="t">Gentle fades</div><div class="m">Music eases in and out when you play or pause</div></div>${toggleBtn('fades', settings.fades)}</div>`)}
     ${sgroup('Display and sound', `
+      ${themeRow()}
       <div class="set"><div class="grow"><div class="t">Interface size</div><div class="m">Everything scales together, text and controls</div></div>
         <div class="seg" role="group" aria-label="Interface size">${Object.keys(UI_SIZES).map(k => `<button class="${uiSize() === k ? 'on' : ''}" data-size="${k}" aria-pressed="${uiSize() === k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div></div>
       <div class="set"><div class="grow"><div class="t">Interface sounds</div><div class="m">Soft taps and chimes, kept quiet</div></div>${toggleBtn('sounds', settings.sounds)}</div>`)}
@@ -1022,6 +1032,89 @@ function viewSettings(sub) {
       <div class="set"><div class="grow"><div class="t">Version ${esc(VERSION)}</div><div class="m">${NATIVE ? 'New versions come as an APK on GitHub' : 'Updates arrive on their own'} · <span class="mo">${esc(String(self.FOLIO_BUILD || 'dev'))}</span></div></div><button class="btn ghost sm" data-set="whatsnew">What's new</button></div>
       <div class="set"><div class="grow"><div class="t">Terms of Service</div><div class="m">The short, honest one</div></div><button class="btn ghost sm" data-set="terms">Read</button></div>`)}
   </div>`;
+}
+
+// ---------- themes in Settings ----------
+const swatch = c => `<span class="sw" style="background:${c.ground}"><i style="background:${c.text}"></i><b style="background:${c.accent}"></b></span>`;
+function themeRow() {
+  const st = loadTheme();
+  const have = st.customs.map((c, i) => c && { c, i }).filter(Boolean);
+  const card = (mode, label, c) => `<button class="tcard${st.mode === mode ? ' on' : ''}" data-tpick="${mode}" aria-pressed="${st.mode === mode}">${swatch(c)}<span>${label}</span></button>`;
+  const customC = have.length ? (st.customs[st.slot] || have[0].c) : { ground: '#2B2433', text: '#EFE9F4', accent: '#D7A6E3' };
+  return `<div class="set theme"><div class="grow"><div class="t">Theme</div><div class="m">White, Black, or your own colours. Up to ${MAX_CUSTOM} custom presets</div>
+    <div class="tcards">${card('white', 'White', BASE.white)}${card('black', 'Black', BASE.black)}${card('custom', have.length ? 'Custom' : 'Custom…', customC)}</div>
+    ${st.mode === 'custom' || have.length ? `<div class="presets">${st.customs.map((c, i) => c
+      ? `<span class="preset${st.mode === 'custom' && st.slot === i ? ' on' : ''}"><button class="pick" data-tslot="${i}" aria-pressed="${st.mode === 'custom' && st.slot === i}">${swatch(c)}<span>${esc(c.name)}</span></button><button class="ib" data-tedit="${i}" aria-label="Edit ${esc(c.name)}" title="Edit">${icon.edit(16)}</button></span>`
+      : '').join('')}${have.length < MAX_CUSTOM ? `<button class="preset new" data-tedit="new">${icon.plus(16)}New preset</button>` : ''}</div>` : ''}
+  </div></div>`;
+}
+const pointOf = e => (e?.clientX || e?.clientY ? { x: e.clientX, y: e.clientY } : null);
+function pickTheme(mode, slot, e) {
+  const st = loadTheme();
+  if (mode === 'custom' && slot == null) {
+    const first = st.customs.findIndex(Boolean);
+    if (first < 0) { openThemeEditor(null); return; }
+    slot = st.customs[st.slot] ? st.slot : first;
+  }
+  if (st.mode === mode && (mode !== 'custom' || st.slot === slot)) return;
+  sfx('toggle');
+  switchTheme({ ...st, mode, slot: slot ?? st.slot }, pointOf(e), () => { if (viewRoute === 'settings') refreshView(); });
+}
+// Edit or make a custom preset: three colours, previewed live on the whole app while the panel is open
+function openThemeEditor(slot) {
+  const saved = loadTheme();
+  const i = slot == null ? saved.customs.findIndex(c => !c) : slot;
+  if (i < 0) { toast(`You can keep up to ${MAX_CUSTOM} custom presets.`); return; }
+  const start = saved.customs[i] || { name: `Custom ${i + 1}`, ...fromAccent('#D7A6E3') };
+  let cur = { ...start }, kept = false;
+  const field = (k, label) => `<label class="cfield"><span class="lbl">${label}</span><span class="cpick"><input type="color" data-c="${k}" value="${cur[k]}" aria-label="${label}"><input class="field mo" data-hex="${k}" value="${cur[k]}" maxlength="7" spellcheck="false" aria-label="${label} as a hex code"></span></label>`;
+  const { el, close } = panel(`
+    <div class="eyebrow">Theme · custom preset ${i + 1} of ${MAX_CUSTOM}</div>
+    <h2 class="s">${saved.customs[i] ? 'Edit preset' : 'New preset'}</h2>
+    <label class="lbl" for="th-name">Name</label>
+    <input id="th-name" class="field" maxlength="24" value="${esc(cur.name)}" spellcheck="false" autocomplete="off">
+    <div class="cfields">${field('ground', 'Background')}${field('text', 'Text')}${field('accent', 'Accent')}</div>
+    <div class="cnote" data-cnote></div>
+    <div class="plpicacts"><button class="textlink" data-fromaccent>Build the whole theme from the accent</button></div>
+    <div class="foot">${saved.customs[i] ? '<button class="textlink danger" data-tdel>Delete preset</button>' : ''}<span class="sp"></span><button class="textlink" data-close>Cancel</button><button class="btn sm" data-tsave>Save and use</button></div>`, 'plpanel themeed');
+  const preview = () => {
+    for (const k of ['ground', 'text', 'accent']) { $(`[data-c="${k}"]`, el).value = cur[k]; const hx = $(`[data-hex="${k}"]`, el); if (document.activeElement !== hx) hx.value = cur[k]; }
+    const tg = contrast(cur.text, cur.ground), ag = contrast(cur.accent, cur.ground);
+    $('[data-cnote]', el).innerHTML = `Text on background ${tg.toFixed(1)} : 1${tg < 4.5 ? ' · <b>hard to read, aim for 4.5 or more</b>' : ''} · accent ${ag.toFixed(1)} : 1${ag < 3 ? ' · <b>the accent may not stand out</b>' : ''}`;
+    const st = loadTheme(); st.customs = st.customs.slice(); st.customs[i] = { ...cur, name: cur.name || `Custom ${i + 1}` };
+    applyTheme({ ...st, mode: 'custom', slot: i });
+  };
+  el.addEventListener('input', e => {
+    const c = e.target.closest('[data-c]'), h = e.target.closest('[data-hex]');
+    if (c) cur[c.dataset.c] = c.value.toLowerCase();
+    if (h) { let v = h.value.trim(); if (!v.startsWith('#')) v = '#' + v; if (/^#[0-9a-f]{6}$/i.test(v)) cur[h.dataset.hex] = v.toLowerCase(); else return; }
+    if (e.target.id === 'th-name') { cur.name = e.target.value; return; }
+    preview();
+  });
+  el.addEventListener('click', e => {
+    if (e.target.closest('[data-fromaccent]')) { cur = { ...cur, ...fromAccent(cur.accent) }; sfx('tap'); preview(); return; }
+    if (e.target.closest('[data-tsave]')) {
+      const st = loadTheme(); st.customs = st.customs.slice();
+      st.customs[i] = { ...cur, name: (cur.name || '').trim().slice(0, 24) || `Custom ${i + 1}` };
+      kept = true; sfx('done');
+      switchTheme({ ...st, mode: 'custom', slot: i }, null, () => { if (viewRoute === 'settings') refreshView(); });
+      close();
+      return;
+    }
+    const del = e.target.closest('[data-tdel]');
+    if (del) {
+      if (!del.dataset.sure) { del.dataset.sure = '1'; del.textContent = 'Delete it? Tap again'; sfx('tap'); return; }
+      const st = loadTheme(); st.customs = st.customs.slice(); st.customs[i] = null;
+      const next = st.mode === 'custom' && st.slot === i ? { ...st, mode: 'black' } : st;
+      kept = true; sfx('done');
+      switchTheme(next, null, () => { if (viewRoute === 'settings') refreshView(); });
+      close();
+    }
+  });
+  // closing without saving puts the saved theme back
+  const restore = () => { if (!kept) applyTheme(loadTheme()); };
+  addEventListener('popstate', restore, { once: true });
+  preview();
 }
 
 // Settings › Language: what comes with the app sits at the top, already downloaded; the rest can be fetched
@@ -1070,6 +1163,14 @@ function playFromList(g, i) {
   if (l.context?.type === 'album') { const a = lib.albumMap.get(l.context.key); if (a) return playAlbum(a, i); }
   return playQueue(l.ids, i, l.context);
 }
+
+document.addEventListener('contextmenu', e => {
+  const row = e.target.closest('.main .trk[data-id]');
+  if (!row) return;
+  e.preventDefault();
+  const t = lib.tracks.get(row.dataset.id);
+  if (t) openItemMenu({ kind: 'song', t }, e.clientX, e.clientY);
+});
 
 document.addEventListener('click', async e => {
   if (!e.target.closest('.main')) return;
@@ -1181,6 +1282,12 @@ document.addEventListener('click', async e => {
       .fromTo(tg, { autoAlpha: 0, y: 4 }, { autoAlpha: 1, y: 0, duration: 0.45 });
     return;
   }
+  const tp = t.closest('[data-tpick]');
+  if (tp) { pickTheme(tp.dataset.tpick, null, e); return; }
+  const ts = t.closest('[data-tslot]');
+  if (ts) { pickTheme('custom', +ts.dataset.tslot, e); return; }
+  const te = t.closest('[data-tedit]');
+  if (te) { sfx('tap'); openThemeEditor(te.dataset.tedit === 'new' ? null : +te.dataset.tedit); return; }
   const pk = t.closest('[data-pack]');
   if (pk) { pk.disabled = true; pk.textContent = 'Downloading…'; sfx('tap'); if (!(await getPack(pk.dataset.pack))) refreshView(); return; }
   const upk = t.closest('[data-unpack]');
@@ -1253,32 +1360,65 @@ async function addAndAnnounce(items) {
 // =====================================================================
 let srEl = null, srItems = [], srActive = 0;
 
+// Search on the desktop: artists, albums and songs in one list. The highlight follows the pointer
+// (and the arrow keys); a left click opens or plays with a visible press; a right click opens the menu.
 function bindSearch(input) {
+  let pill = null;
   const close = () => {
     if (!srEl) return;
     const el = srEl;
-    srEl = null;
+    srEl = null; pill = null;
     gsap.to(el, { autoAlpha: 0, y: -4, duration: 0.25, ease: 'drift', onComplete: () => el.remove() });
   };
-  const choose = t => {
-    if (!t) return;
-    const a = lib.albumMap.get(t.albumKey);
-    sfx('play');
-    if (a) playAlbum(a, a.tracks.indexOf(t)); else playQueue([t.id], 0);
-    input.value = '';
-    input.blur();
-    close();
+  const done = () => { input.value = ''; input.blur(); close(); };
+  const choose = (it, row) => {
+    if (!it) return;
+    if (row) gsap.fromTo(row, { scale: 0.97 }, { scale: 1, duration: 0.4, ease: 'cozy', transformOrigin: '50% 50%', clearProps: 'transform' });
+    if (pill) gsap.fromTo(pill, { backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'var(--panel-hi)', duration: 0.5 });
+    if (it.kind === 'song') { sfx('play'); playTrack(it.t); }
+    else { sfx('nav'); goToGroup(it.kind === 'album' ? 'albums' : 'artists', it.kind === 'album' ? it.a.key : it.a.name); }
+    setTimeout(done, 160); // long enough to see the press
+  };
+  // the highlight is one surface that glides to the active row
+  const mark = (instant = false) => {
+    const rows = $$('.sr-row', srEl);
+    rows.forEach((b, i) => b.classList.toggle('on', i === srActive));
+    const r = rows[srActive];
+    if (!pill || !r) return;
+    const vars = { y: r.offsetTop, height: r.offsetHeight, autoAlpha: 1 };
+    instant ? gsap.set(pill, vars) : gsap.to(pill, { ...vars, duration: 0.28, ease: 'power3.out', overwrite: true });
   };
   const draw = () => {
-    srItems = search(input.value);
+    const q = input.value;
+    if (!q.trim()) { close(); return; }
+    const res = searchAll(q);
+    srItems = [
+      ...res.artists.map(a => ({ kind: 'artist', a })),
+      ...res.albums.map(a => ({ kind: 'album', a })),
+      ...res.songs.map(t => ({ kind: 'song', t })),
+    ];
     srActive = 0;
-    if (!input.value.trim()) { close(); return; }
     if (!srEl) {
       srEl = document.createElement('div');
       srEl.className = 'sr';
+      srEl.setAttribute('role', 'listbox');
+      // keep the focus in the field; only the main button chooses
       srEl.addEventListener('pointerdown', e => {
+        e.preventDefault();
+        if (e.button !== 0) return;
         const b = e.target.closest('[data-sr]');
-        if (b) { e.preventDefault(); choose(srItems[+b.dataset.sr]); }
+        if (b) choose(srItems[+b.dataset.sr], b);
+      });
+      srEl.addEventListener('pointermove', e => {
+        const b = e.target.closest('[data-sr]');
+        if (b && +b.dataset.sr !== srActive) { srActive = +b.dataset.sr; mark(); }
+      });
+      srEl.addEventListener('contextmenu', e => {
+        e.preventDefault();
+        const b = e.target.closest('[data-sr]');
+        if (!b) return;
+        srActive = +b.dataset.sr; mark();
+        openItemMenu(srItems[srActive], e.clientX, e.clientY, done);
       });
       document.body.appendChild(srEl);
       gsap.fromTo(srEl, { autoAlpha: 0, y: -6 }, { autoAlpha: 1, y: 0, duration: 0.45 });
@@ -1286,20 +1426,127 @@ function bindSearch(input) {
     const r = input.closest('.search').getBoundingClientRect();
     srEl.style.left = r.left + 'px';
     srEl.style.top = r.bottom + 8 + 'px';
-    srEl.innerHTML = srItems.length
-      ? srItems.map((t, i) => `<button class="sr-row${i === 0 ? ' on' : ''}" data-sr="${i}"><span class="tt"><span>${esc(t.title)}</span><small>${esc(t.artist)} · ${esc(t.album)}</small></span><span class="d num">${fmt(t.duration)}</span></button>`).join('')
-      : `<div class="sr-empty">No songs match</div>`;
+    let last = '';
+    srEl.innerHTML = `<div class="sr-pill"></div>` + (srItems.length ? srItems.map((it, i) => {
+      const headRow = it.kind !== last ? `<div class="sr-h">${{ artist: 'Artists', album: 'Albums', song: 'Songs' }[it.kind]}</div>` : '';
+      last = it.kind;
+      if (it.kind === 'artist') {
+        const n = it.a.albums.reduce((x, al) => x + al.tracks.length, 0);
+        return `${headRow}<button class="sr-row" data-sr="${i}" role="option">${cover(it.a.albums[0])}<span class="tt"><span>${esc(it.a.name)}</span><small>Artist · ${plural(it.a.albums.length, 'album')} · ${plural(n, 'song')}</small></span></button>`;
+      }
+      if (it.kind === 'album') return `${headRow}<button class="sr-row" data-sr="${i}" role="option">${cover(it.a)}<span class="tt"><span>${esc(it.a.title)}</span><small>Album · ${esc(it.a.artist)}${it.a.year ? ' · ' + esc(it.a.year) : ''}</small></span></button>`;
+      return `${headRow}<button class="sr-row" data-sr="${i}" role="option">${cover(lib.albumMap.get(it.t.albumKey))}<span class="tt"><span>${esc(it.t.title)}</span><small>${esc(it.t.artist)} · ${esc(it.t.album)}</small></span><span class="d num">${fmt(it.t.duration)}</span></button>`;
+    }).join('') : `<div class="sr-empty">Nothing matches. Try a song, an artist or an album</div>`);
+    hydrateCovers(srEl);
+    pill = $('.sr-pill', srEl);
+    mark(true);
   };
-  const mark = () => $$('.sr-row', srEl).forEach((b, i) => b.classList.toggle('on', i === srActive));
   input.addEventListener('input', draw);
   input.addEventListener('focus', () => { if (input.value.trim()) draw(); });
-  input.addEventListener('blur', () => setTimeout(close, 120));
+  input.addEventListener('blur', () => setTimeout(() => { if (!menuEl) close(); }, 120));
   input.addEventListener('keydown', e => {
     if (e.key === 'ArrowDown' && srItems.length) { srActive = (srActive + 1) % srItems.length; mark(); e.preventDefault(); }
     else if (e.key === 'ArrowUp' && srItems.length) { srActive = (srActive - 1 + srItems.length) % srItems.length; mark(); e.preventDefault(); }
-    else if (e.key === 'Enter') { choose(srItems[srActive]); e.preventDefault(); }
-    else if (e.key === 'Escape') { input.value = ''; input.blur(); close(); }
+    else if (e.key === 'Enter') { const row = $$('.sr-row', srEl || document.createElement('div'))[srActive]; choose(srItems[srActive], row); e.preventDefault(); }
+    else if (e.key === 'ContextMenu' && srItems[srActive]) { const row = $$('.sr-row', srEl)[srActive]?.getBoundingClientRect(); if (row) openItemMenu(srItems[srActive], row.left + 24, row.bottom, done); e.preventDefault(); }
+    else if (e.key === 'Escape') { done(); }
   });
+}
+
+// ---------- the right-click menu ----------
+let menuEl = null;
+function closeMenu() {
+  if (!menuEl) return;
+  const el = menuEl;
+  menuEl = null;
+  gsap.to(el, { autoAlpha: 0, scale: 0.97, duration: 0.15, ease: 'drift', onComplete: () => el.remove() });
+}
+function openMenu(x, y, items, after) {
+  closeMenu();
+  const el = document.createElement('div');
+  el.className = 'cmenu';
+  el.setAttribute('role', 'menu');
+  el.innerHTML = items.map((it, i) => it === '-' ? '<div class="cm-sep" role="separator"></div>'
+    : `<button class="cm-row" role="menuitem" data-cm="${i}">${it.icon || '<span class="cm-i"></span>'}<span>${esc(it.label)}</span></button>`).join('');
+  document.body.appendChild(el);
+  const w = el.offsetWidth, h = el.offsetHeight;
+  el.style.left = Math.min(x, innerWidth - w - 8) + 'px';
+  el.style.top = (y + h > innerHeight - 8 ? Math.max(8, y - h) : y) + 'px';
+  menuEl = el;
+  gsap.fromTo(el, { autoAlpha: 0, scale: 0.97, transformOrigin: '0 0' }, { autoAlpha: 1, scale: 1, duration: 0.2, ease: 'power2.out' });
+  el.addEventListener('pointerdown', e => e.preventDefault());
+  el.addEventListener('contextmenu', e => e.preventDefault());
+  el.addEventListener('click', e => {
+    const b = e.target.closest('[data-cm]');
+    if (!b) return;
+    const it = items[+b.dataset.cm];
+    gsap.fromTo(b, { backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'transparent', duration: 0.3 });
+    setTimeout(() => { closeMenu(); after?.(); it.run(); }, 110);
+  });
+  const rows = $$('.cm-row', el);
+  let at = -1;
+  el.addEventListener('pointermove', e => { const b = e.target.closest('.cm-row'); if (b) { at = rows.indexOf(b); b.focus({ preventScroll: true }); } });
+  const key = e => {
+    if (!menuEl) { removeEventListener('keydown', key, true); return; }
+    if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); closeMenu(); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); at = (at + (e.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length; rows[at].focus(); }
+    else if (e.key === 'Enter' && at >= 0) { e.preventDefault(); e.stopPropagation(); rows[at].click(); }
+  };
+  addEventListener('keydown', key, true);
+  setTimeout(() => {
+    const away = e => { if (!menuEl || !menuEl.contains(e.target)) { closeMenu(); removeEventListener('pointerdown', away, true); removeEventListener('wheel', away, true); } };
+    addEventListener('pointerdown', away, true);
+    addEventListener('wheel', away, true);
+  });
+  sfx('tap');
+}
+const playNextAll = ids => { for (let i = ids.length - 1; i >= 0; i--) playNext(ids[i]); };
+function queueToast(n, next) {
+  if (!player.current()) return;
+  toast(next ? `${plural(n, 'song')} will play next` : `Added ${plural(n, 'song')} to Up next`);
+}
+// What a song, an album or an artist offers
+function openItemMenu(it, x, y, after) {
+  const items = [];
+  if (it.kind === 'song') {
+    const t = it.t, a = lib.albumMap.get(t.albumKey);
+    items.push({ label: 'Play', icon: icon.play(16), run: () => { sfx('play'); playTrack(t); } });
+    items.push({ label: 'Play next', icon: icon.queue(16), run: () => { if (!player.current()) { playTrack(t); return; } playNext(t.id); sfx('toggle'); queueToast(1, true); } });
+    items.push({ label: 'Add to Up next', icon: icon.qadd(16), run: () => { addToQueue(t.id); sfx('toggle'); queueToast(1); } });
+    items.push({ label: 'Add to playlist…', icon: icon.pladd(16), run: () => openPlaylistPicker([t.id]) });
+    items.push('-');
+    if (a) items.push({ label: 'Go to album', icon: icon.albums(16), run: () => goToGroup('albums', a.key) });
+    items.push({ label: 'Go to artist', icon: icon.artists(16), run: () => goToGroup('artists', a?.artist || t.artist) });
+    items.push({ label: 'Song info', icon: icon.info(16), run: () => openInfo(t) });
+  } else {
+    const isAlbum = it.kind === 'album';
+    const tracks = isAlbum ? it.a.tracks : it.a.albums.flatMap(al => al.tracks);
+    const ids = tracks.map(t => t.id);
+    items.push({ label: isAlbum ? 'Play album' : 'Play artist', icon: icon.play(16), run: () => { sfx('play'); isAlbum ? playAlbum(it.a, 0) : playQueue(ids, 0); } });
+    items.push({ label: 'Play next', icon: icon.queue(16), run: () => { if (!player.current()) { playQueue(ids, 0); return; } playNextAll(ids); sfx('toggle'); queueToast(ids.length, true); } });
+    items.push({ label: 'Add to Up next', icon: icon.qadd(16), run: () => { ids.forEach(addToQueue); sfx('toggle'); queueToast(ids.length); } });
+    items.push({ label: isAlbum ? 'Add album to playlist…' : 'Add to playlist…', icon: icon.pladd(16), run: () => openPlaylistPicker(ids, isAlbum ? { name: it.a.title, coverKey: it.a.key } : {}) });
+    items.push('-');
+    items.push({ label: isAlbum ? 'Go to album' : 'Go to artist', icon: icon[isAlbum ? 'albums' : 'artists'](16), run: () => goToGroup(isAlbum ? 'albums' : 'artists', isAlbum ? it.a.key : it.a.name) });
+  }
+  openMenu(x, y, items, after);
+}
+
+// Open Albums or Artists at one group, and point it out
+let pendingGroup = null;
+function goToGroup(view, key) {
+  pendingGroup = key;
+  if (route() === view && viewRoute === view) { focusPendingGroup(); return; }
+  location.hash = '#/' + view;
+}
+function focusPendingGroup() {
+  if (pendingGroup == null) return;
+  const el = $$('.group[data-gkey]').find(g => g.dataset.gkey === pendingGroup);
+  pendingGroup = null;
+  if (!el) return;
+  el.style.contentVisibility = 'visible';
+  el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  gsap.fromTo($('.gh', el), { backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'transparent', duration: 1.6, delay: 0.35, ease: 'power2.out' });
 }
 
 // =====================================================================
@@ -1956,7 +2203,7 @@ function paintLyrics(time) {
       // past and coming lines soften a little more the further they are from the one being sung
       ...(SOFT_LYRICS ? { filter: `blur(${i === idx ? 0 : idx < 0 && i === 0 ? 1 : d === 1 ? 1.2 : d === 2 ? 2.2 : 3}px)` } : {}),
       scale: i === idx ? 1 : rest,
-      color: i === idx ? '#A9BDAE' : '#E6E6E3',
+      color: i === idx ? tc.accent : tc.text,
       duration: dur, overwrite: 'auto',
     });
   }

@@ -367,6 +367,29 @@ export function setSearchRomanizer(fn) { romanize = fn; searchIndex = null; }
 const fold = s => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 // tokyo, toukyou and tookyoo all meet: long vowels and spaces fold away
 const squash = s => s.replace(/[\s'’-]+/g, '').replace(/ou/g, 'o').replace(/([aeiou])\1+/g, '$1');
+// Artists and albums whose name matches, best first (starts with the query, then contains it)
+function matchNames(list, q, sq, key) {
+  const out = [];
+  for (const x of list) {
+    const name = fold(key(x));
+    let score = name.startsWith(q) ? 0 : name.includes(q) ? 1 : -1;
+    if (score < 0 && sq.length > 1) { const r = squash(romanize(key(x))); score = r.startsWith(sq) ? 1 : r.includes(sq) ? 2 : -1; }
+    if (score >= 0) out.push([score, x]);
+  }
+  return out.sort((a, b) => a[0] - b[0] || fold(key(a[1])).localeCompare(fold(key(b[1])))).map(x => x[1]);
+}
+// Search across artists, albums and songs at once
+export function searchAll(query, { artists = 3, albums = 3, songs = 6 } = {}) {
+  const q = fold(query).trim();
+  if (!q) return { artists: [], albums: [], songs: [] };
+  const sq = squash(q);
+  return {
+    artists: matchNames(lib.artists, q, sq, a => a.name).slice(0, artists),
+    albums: matchNames(lib.albums, q, sq, a => a.title).slice(0, albums),
+    songs: search(query, songs),
+  };
+}
+
 export function search(query, limit = 8) {
   const q = fold(query).trim();
   if (!q) return [];
