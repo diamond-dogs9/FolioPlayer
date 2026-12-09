@@ -2,6 +2,20 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '1.8.0',
+    date: '2026-12-09',
+    note: 'Windows only. Android stays a beta and is not updated in this version.',
+    new: [
+      'Search finds artists and albums too, not only songs; an artist or album opens right where it is in Artists or Albums',
+      'In search the highlight follows your pointer, and a click gives a small press you can see',
+      'Right click a song, an album or an artist (in search or in any list) for Play next, Add to Up next, Add to playlist, Go to album and more. A right click never plays anything',
+      'Themes: White, Black, or Custom from three colours of your own (background, text, accent), or a whole theme built from one accent. Keep up to three custom presets',
+      'Each theme arrives in its own way: White spreads from where you clicked, Black closes in to it, a custom preset sweeps in from the corner',
+      'FolioPlayer has its own pointer, drawn in your theme\'s colours',
+    ],
+    fixed: [],
+  },
+  {
     version: '1.7.0',
     date: '2026-12-09',
     note: 'A Folio Engine update. Windows only; Android stays a beta and is not updated in this version.',
