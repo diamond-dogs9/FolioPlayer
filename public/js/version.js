@@ -2,6 +2,20 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '1.7.0',
+    date: '2026-12-09',
+    note: 'A Folio Engine update. Windows only; Android stays a beta and is not updated in this version.',
+    new: [
+      'Folio Engine writes lyrics from 28 languages in Latin letters, each with its official system: Chinese (Pinyin), Russian, Ukrainian, Belarusian, Bulgarian, Serbian, Macedonian, Greek, Arabic, Persian, Urdu, Hebrew, Hindi, Marathi, Nepali, Bengali, Punjabi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam, Thai, Armenian and Georgian, next to Japanese and Korean',
+      'Settings › Language › Dictionaries: what comes with the app is at the top, already downloaded; Chinese (0.3 MB) downloads when you want it and can be removed again',
+      'Settings are grouped into cards: Library, Lyrics, Language, Playback, Display and sound, About',
+      'Now Playing to Lyrics: the artwork moves, the song details lift away and the lyric lines rise in one by one',
+    ],
+    fixed: [
+      'Arabic, Persian, Urdu and Hebrew do not write short vowels, so those are guessed; vowel marks are used when the lyrics have them',
+    ],
+  },
+  {
     version: '1.6.1',
     date: '2026-12-09',
     note: 'Windows only. Android stays a beta and is not updated in this version.',

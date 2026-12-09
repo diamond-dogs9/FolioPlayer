@@ -1,17 +1,94 @@
-// Folio Engine, romanisation. Japanese -> romaji (Hepburn), Korean -> Revised Romanization.
-// Kana and Hangul are converted with small tables. Kanji need a reading dictionary:
-// kuromoji and its dictionary ship with the app (about 18 MB), are read once and kept
-// in their own cache, so romaji works offline from then on.
+// Folio Engine, romanisation: lyrics in other scripts, also written in Latin letters.
+// Japanese -> romaji (Hepburn), Korean -> Revised Romanization, Chinese -> Hanyu Pinyin,
+// and by rule (translit.js) Cyrillic, Greek, Arabic, Hebrew, Indic scripts, Thai, Armenian, Georgian.
+// Kana and Hangul use small tables. Kanji need a reading dictionary: kuromoji and its dictionary
+// install with the app (about 18 MB). Chinese uses pinyin-pro (0.3 MB), downloaded on request.
+// Both are kept in their own cache, so they work offline once on the device.
+import { detectLang, transliterate, RULE_LANGS } from './translit.js';
 const KUROMOJI = '/vendor/kuromoji';
 export const DICT_FILES = ['base', 'cc', 'check', 'tid', 'tid_map', 'tid_pos', 'unk', 'unk_char', 'unk_compat', 'unk_invoke', 'unk_map', 'unk_pos']
   .map(n => `${KUROMOJI}/dict/${n}.dat.gz`);
 export const DICT_CACHE = 'folio-dict-v1';
 
-export function lyricLang(text) {
-  if (/[぀-ヿ]/.test(text)) return 'ja';
-  if (/[가-힣]/.test(text)) return 'ko';
-  return null;
+export const lyricLang = detectLang;
+
+// Every language Folio can write in Latin letters: what it is called, which system, the button's word
+export const LANGS = {
+  ja: { name: 'Japanese', system: 'Hepburn romaji', label: 'Romaji', pack: 'ja' },
+  zh: { name: 'Chinese', system: 'Hanyu Pinyin, with tones', label: 'Pinyin', pack: 'zh' },
+  ko: { name: 'Korean', system: 'Revised Romanization', label: 'Romaja', pack: 'core' },
+  ru: { name: 'Russian', system: 'BGN/PCGN', group: 'cyrillic' }, uk: { name: 'Ukrainian', system: 'national 2010', group: 'cyrillic' },
+  be: { name: 'Belarusian', system: 'BGN/PCGN', group: 'cyrillic' }, bg: { name: 'Bulgarian', system: 'official 2009', group: 'cyrillic' },
+  sr: { name: 'Serbian', system: 'Serbian Latin alphabet', group: 'cyrillic' }, mk: { name: 'Macedonian', system: 'official', group: 'cyrillic' },
+  el: { name: 'Greek', system: 'ELOT 743 / ISO 843', group: 'greek' },
+  ar: { name: 'Arabic', system: 'UN, short vowels guessed', group: 'arabic' }, fa: { name: 'Persian', system: 'UN, short vowels guessed', group: 'arabic' }, ur: { name: 'Urdu', system: 'UN, short vowels guessed', group: 'arabic' },
+  he: { name: 'Hebrew', system: 'ISO 259-2, vowels guessed', group: 'hebrew' },
+  hi: { name: 'Hindi, Marathi, Nepali', system: 'Hunterian', group: 'indic' }, bn: { name: 'Bengali', system: 'Hunterian', group: 'indic' },
+  pa: { name: 'Punjabi', system: 'Hunterian', group: 'indic' }, gu: { name: 'Gujarati', system: 'Hunterian', group: 'indic' }, or: { name: 'Odia', system: 'Hunterian', group: 'indic' },
+  ta: { name: 'Tamil', system: 'Hunterian', group: 'indic' }, te: { name: 'Telugu', system: 'Hunterian', group: 'indic' }, kn: { name: 'Kannada', system: 'Hunterian', group: 'indic' }, ml: { name: 'Malayalam', system: 'Hunterian', group: 'indic' },
+  th: { name: 'Thai', system: 'Royal Thai General System', group: 'thai' },
+  hy: { name: 'Armenian', system: 'BGN/PCGN', group: 'caucasus' }, ka: { name: 'Georgian', system: 'national 2002', group: 'caucasus' },
+};
+export const langLabel = lang => LANGS[lang]?.label || 'Latin';
+
+// What can be on the device. "auto" comes with the app; the others are downloaded when asked for.
+export const PACKS = [
+  { id: 'ja', title: 'Japanese', detail: 'Reading dictionary for kanji · Hepburn romaji', size: '18 MB', auto: true, langs: ['ja'] },
+  { id: 'core', title: 'Korean', detail: 'Revised Romanization', size: 'built in', auto: true, langs: ['ko'] },
+  { id: 'cyrillic', title: 'Cyrillic', detail: 'Russian, Ukrainian, Belarusian, Bulgarian, Serbian, Macedonian', size: 'built in', auto: true },
+  { id: 'greek', title: 'Greek', detail: 'ELOT 743 / ISO 843', size: 'built in', auto: true },
+  { id: 'arabic', title: 'Arabic script', detail: 'Arabic, Persian, Urdu · short vowels are not written, so they are guessed', size: 'built in', auto: true },
+  { id: 'hebrew', title: 'Hebrew', detail: 'ISO 259-2 · vowels guessed when not marked', size: 'built in', auto: true },
+  { id: 'indic', title: 'Indian scripts', detail: 'Hindi, Marathi, Nepali, Bengali, Punjabi, Gujarati, Odia, Tamil, Telugu, Kannada, Malayalam · Hunterian', size: 'built in', auto: true },
+  { id: 'thai', title: 'Thai', detail: 'Royal Thai General System', size: 'built in', auto: true },
+  { id: 'caucasus', title: 'Armenian and Georgian', detail: 'BGN/PCGN · Georgian national 2002', size: 'built in', auto: true },
+  { id: 'zh', title: 'Chinese', detail: 'pinyin-pro dictionary · Hanyu Pinyin with tones', size: '0.3 MB', auto: false, langs: ['zh'] },
+];
+for (const p of PACKS) if (!p.langs) p.langs = Object.keys(LANGS).filter(k => LANGS[k].group === p.id);
+void RULE_LANGS;
+
+// ---------- Chinese (pinyin-pro), downloaded on request ----------
+const PINYIN = '/vendor/pinyin-pro/pinyin-pro.js';
+let pinyinLib = null, pinyinLoad = null;
+export async function packOnDevice(id) {
+  if (id === 'ja') return dictionaryCached();
+  if (id !== 'zh') return true;
+  if (!('caches' in window)) return false;
+  return !!(await (await caches.open(DICT_CACHE)).match(PINYIN));
 }
+export async function downloadPack(id) {
+  if (id === 'ja') { await loadTokenizer(); return; }
+  if (id !== 'zh') return;
+  const c = await caches.open(DICT_CACHE);
+  const r = await fetch(PINYIN, { cache: 'reload' });
+  if (!r.ok) throw new Error('download failed');
+  await c.put(PINYIN, r);
+  await loadPinyin();
+}
+export async function removePack(id) {
+  if (id !== 'zh') return;
+  await (await caches.open(DICT_CACHE)).delete(PINYIN);
+  pinyinLib = null; pinyinLoad = null;
+}
+export const pinyinLoaded = () => !!pinyinLib;
+function loadPinyin() {
+  if (pinyinLib) return Promise.resolve(pinyinLib);
+  if (pinyinLoad) return pinyinLoad;
+  pinyinLoad = new Promise((resolve, reject) => {
+    if (globalThis.pinyinPro) { pinyinLib = globalThis.pinyinPro; return resolve(pinyinLib); }
+    const s = document.createElement('script');
+    s.src = PINYIN;
+    s.onload = () => { pinyinLib = globalThis.pinyinPro; pinyinLib ? resolve(pinyinLib) : reject(new Error('pinyin unavailable')); };
+    s.onerror = () => reject(new Error('pinyin unavailable'));
+    document.head.appendChild(s);
+  }).catch(err => { pinyinLoad = null; throw err; });
+  return pinyinLoad;
+}
+// loads the Chinese dictionary only when it is already on this device
+export async function openPinyinIfPresent() { if (await packOnDevice('zh')) await loadPinyin().catch(() => {}); }
+const chineseLine = (p, line, tones = true) => p.pinyin(line, { nonZh: 'consecutive', toneType: tones ? 'symbol' : 'none' }).replace(/\s+([,.!?，。！？、])/g, '$1').replace(/\s{2,}/g, ' ').trim();
+
+export class NeedsPack extends Error { constructor(pack) { super('needs ' + pack); this.pack = pack; } }
 
 // ---------- Japanese kana ----------
 const KANA = {};
@@ -142,13 +219,15 @@ export function hangulToRoman(text) {
 export function romanizeText(text) {
   if (!text) return '';
   if (/[\uac00-\ud7a3]/.test(text)) return hangulToRoman(text);
-  if (/[\u4e00-\u9fff]/.test(text)) return ready ? japaneseLine(ready, text) : (/[\u3040-\u30ff]/.test(text) ? kanaToRomaji(text) : '');
-  if (/[\u3040-\u30ff]/.test(text)) return kanaToRomaji(text);
-  return '';
+  if (/[\u3040-\u30ff]/.test(text)) return ready ? japaneseLine(ready, text) : kanaToRomaji(text);
+  if (/[\u4e00-\u9fff]/.test(text)) return ready ? japaneseLine(ready, text) : pinyinLib ? chineseLine(pinyinLib, text, false) : '';
+  const lang = detectLang(text + text); // short titles: count every letter twice so one word is enough
+  return lang && lang !== 'ja' && lang !== 'zh' && lang !== 'ko' ? transliterate(text, lang) : '';
 }
 
 // ---------- entry ----------
 // Returns one romanised string per lyric line. Throws only if a needed dictionary cannot load.
+// Throws NeedsPack when a dictionary that is downloaded on request is not on this device.
 export async function romanize(lines, lang) {
   if (lang === 'ko') return lines.map(hangulToRoman);
   if (lang === 'ja') {
@@ -156,5 +235,11 @@ export async function romanize(lines, lang) {
     const t = await loadTokenizer();
     return lines.map(l => japaneseLine(t, l));
   }
+  if (lang === 'zh') {
+    if (!pinyinLib && !(await packOnDevice('zh'))) throw new NeedsPack('zh');
+    const p = await loadPinyin();
+    return lines.map(l => chineseLine(p, l));
+  }
+  if (LANGS[lang]) return lines.map(l => transliterate(l, lang));
   return lines.map(() => '');
 }
