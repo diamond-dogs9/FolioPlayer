@@ -7,12 +7,13 @@ import { icon } from './icons.js';
 import { loudness, cachedLoudness, shape } from './FolioEngine/peaks.js';
 import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dictionaryLoaded } from './FolioEngine/romaji.js';
 import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './FolioEngine/lyrics.js';
+import { LIMITS, PlaylistError, playlists, createPlaylist, renamePlaylist, addToPlaylist, removeFromPlaylist, deletePlaylist, setPlaylistImage, clearPlaylistImage, playlistImageUrl, playlistImageNow } from './FolioEngine/playlists.js';
 import { NATIVE, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
 
 // ---------- motion: two named curves, no plugins ----------
 const gsap = window.gsap;
 gsap.registerEase('cozy', gsap.parseEase('power3.out'));     // long, unhurried settle
-gsap.registerEase('drift', gsap.parseEase('power2.inOut'));  // soft, for things leaving
+gsap.registerEase('drift', gsap.parseEase('power2.out'));    // things leaving go at once, then settle
 gsap.defaults({ ease: 'cozy', duration: 0.8 });
 gsap.config({ nullTargetWarn: false });
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -127,9 +128,13 @@ function sheetDrag(el) {
 }
 
 // ---------- covers ----------
+// Artwork already seen once is drawn at once, with no fade: a cover that is rebuilt never blinks.
+const artReady = new Set();
 function cover(album, n) {
   if (!album) return `<div class="cover"><div class="ring"></div></div>`;
-  return `<div class="cover" data-key="${esc(album.key)}" style="background:${album.tone}"><div class="ring"></div><div class="s no">${pad2(n ?? album.index)}</div></div>`;
+  const url = lib.coverUrls.get(album.key);
+  const img = url && artReady.has(url) ? `<img src="${esc(url)}" alt="" class="ready now">` : '';
+  return `<div class="cover" data-key="${esc(album.key)}"${img ? ' data-h="1"' : ''} style="background:${album.tone}"><div class="ring"></div><div class="s no">${pad2(n ?? album.index)}</div>${img}</div>`;
 }
 
 // Only fetch artwork that is about to be seen.
@@ -147,7 +152,7 @@ function loadCover(el) {
     const img = new Image();
     img.alt = '';
     img.decoding = 'async';
-    img.onload = () => requestAnimationFrame(() => img.classList.add('ready'));
+    img.onload = () => { artReady.add(url); requestAnimationFrame(() => img.classList.add('ready')); };
     img.src = url;
     el.appendChild(img);
   });
@@ -438,9 +443,11 @@ async function linkFolder(handle, root) {
 // =====================================================================
 // App shell
 // =====================================================================
-const NAV = [['home', 'Home'], ['library', 'Library'], ['albums', 'Albums'], ['artists', 'Artists'], ['folders', 'Folders']];
-const VIEWS = ['home', 'library', 'albums', 'artists', 'folders', 'settings'];
-const route = () => { const v = location.hash.replace(/^#\/?/, '').split('/')[0]; return VIEWS.includes(v) ? v : 'home'; };
+const NAV = [['home', 'Home'], ['library', 'Library'], ['playlists', 'Playlists'], ['albums', 'Albums'], ['artists', 'Artists'], ['folders', 'Folders']];
+const VIEWS = ['home', 'library', 'playlists', 'albums', 'artists', 'folders', 'settings'];
+const hashParts = () => location.hash.replace(/^#\/?/, '').split('/');
+const route = () => { const v = hashParts()[0]; return VIEWS.includes(v) ? v : 'home'; };
+const routeId = () => { try { return decodeURIComponent(hashParts()[1] || ''); } catch { return ''; } };
 
 let shellReady = false;
 function renderShell() {
@@ -639,6 +646,7 @@ function renderView(r) {
     case 'albums': return viewAlbums();
     case 'artists': return viewArtists();
     case 'folders': return viewFolders();
+    case 'playlists': return routeId() ? viewPlaylist(routeId()) : viewPlaylists();
     case 'settings': return viewSettings();
     default: return viewHome();
   }
@@ -657,19 +665,19 @@ function addList(tracks, context) {
   return lists.length - 1;
 }
 
-function rowHTML(t, g, i, { no, sub = '', album = '' } = {}) {
+function rowHTML(t, g, i, { no, sub = '', album = '', plIndex = -1 } = {}) {
   return `<div class="trkw" data-in><button class="trk" data-g="${g}" data-i="${i}" data-id="${esc(t.id)}">
     <span class="no mo">${pad2(no ?? i + 1)}</span>
     <span class="tt"><span>${esc(t.title)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}</span>
     ${album ? `<span class="al">${esc(album)}</span>` : ''}
     ${hiRes(t) ? `<span class="tag num">${res(t)}</span>` : ''}
     <span class="d num">${t.duration ? fmt(t.duration) : '–'}</span>
-  </button><button class="ib qadd" data-qadd="${esc(t.id)}" aria-label="Add ${esc(t.title)} to Up next" title="Add to Up next">${icon.qadd()}</button></div>`;
+  </button><button class="ib qadd" data-pladd="${esc(t.id)}" aria-label="Add ${esc(t.title)} to a playlist" title="Add to playlist">${icon.pladd()}</button><button class="ib qadd" data-qadd="${esc(t.id)}" aria-label="Add ${esc(t.title)} to Up next" title="Add to Up next">${icon.qadd()}</button>${plIndex >= 0 ? `<button class="ib qadd" data-plrm="${plIndex}" aria-label="Remove ${esc(t.title)} from this playlist" title="Remove from playlist">${icon.x()}</button>` : ''}</div>`;
 }
 
 function groupHTML(g, head, rows) {
   return `<section class="group">
-    <div class="gh" data-in>${head}<button class="ib gplay" data-playgroup="${g}" aria-label="Play all">${icon.play(18)}</button></div>
+    <div class="gh" data-in>${head}<button class="ib gadd" data-pladdgroup="${g}" aria-label="Add all to a playlist" title="Add all to a playlist">${icon.pladd()}</button><button class="ib gplay" data-playgroup="${g}" aria-label="Play all">${icon.play(18)}</button></div>
     ${rows}
   </section>`;
 }
@@ -735,6 +743,156 @@ function viewFolders() {
     const head = `<div class="gt"><div class="s t">${esc(f.name)}</div><div class="m num">${f.parent ? esc(f.parent) + ' · ' : ''}${plural(f.tracks.length, 'track')}</div></div>`;
     return groupHTML(g, head, f.tracks.map((t, i) => rowHTML(t, g, i, { sub: t.artist })).join(''));
   }).join('')}`;
+}
+
+// ---------- playlists ----------
+// Kept by Folio Engine on this device. The list is held here too, so views draw without waiting.
+let pls = [];
+async function syncPlaylists() {
+  pls = await playlists();
+  await Promise.all(pls.map(p => playlistImageUrl(p).catch(() => '')));
+}
+const plTracks = p => p.ids.map((id, i) => ({ t: lib.tracks.get(id), i })).filter(x => x.t);
+const plMeta = p => { const ts = plTracks(p); const d = ts.reduce((n, x) => n + (x.t.duration || 0), 0); return `${plural(ts.length, 'song')}${d ? ` · ${mins(d)} min` : ''}`; };
+
+// A playlist's picture: the one chosen for it, otherwise up to four of its album covers
+function plCover(p) {
+  const url = playlistImageNow(p);
+  if (url) return `<div class="cover plc"><img src="${esc(url)}" alt="" class="ready now"></div>`;
+  const albums = [...new Set(plTracks(p).map(x => x.t.albumKey))].map(k => lib.albumMap.get(k)).filter(Boolean);
+  if (albums.length >= 4) return `<div class="cover plc mosaic">${albums.slice(0, 4).map(a => cover(a)).join('')}</div>`;
+  if (albums.length) return cover(albums[0]);
+  return `<div class="cover plc empty"><span>${icon.playlists(28)}</span></div>`;
+}
+
+function viewPlaylists() {
+  const full = pls.length >= LIMITS.playlists;
+  return `${head('Playlists')}
+    <div class="grid">
+      <button class="card plnew" data-in data-plnew ${full ? 'disabled' : ''}><div class="cover plc add"><span>${icon.plus(28)}</span></div><div class="t">New playlist</div><div class="m">${full ? `Up to ${LIMITS.playlists} playlists` : 'Name it, give it a picture'}</div></button>
+      ${pls.map(p => `<button class="card" data-in data-plopen="${esc(p.id)}">${plCover(p)}<div class="t">${esc(p.name)}</div><div class="m num">${plMeta(p)}</div></button>`).join('')}
+    </div>
+    ${pls.length ? '' : `<p class="empty" data-in style="margin-top:2rem">No playlists yet. Make one here, or use ${icon.pladd(16)} on any song to start one.</p>`}`;
+}
+
+function viewPlaylist(id) {
+  const p = pls.find(x => x.id === id);
+  if (!p) return `${head('Playlists')}<p class="empty" data-in>This playlist is not on this device any more. <a href="#/playlists">See all playlists</a>.</p>`;
+  const items = plTracks(p);
+  const g = addList(items.map(x => x.t), { type: 'playlist', id: p.id });
+  return `<div class="plhead" data-in>
+      <button class="plart" data-pledit="${esc(p.id)}" aria-label="Edit playlist">${plCover(p)}</button>
+      <div class="plinfo">
+        <button class="textlink" data-plback>${icon.left(14)}Playlists</button>
+        <h1 class="s title">${esc(p.name)}</h1>
+        <div class="m num">${plMeta(p)}${items.length < p.ids.length ? ` · ${plural(p.ids.length - items.length, 'song')} not in the library now` : ''}</div>
+        <div class="placts">
+          <button class="btn sm" data-playgroup="${g}" ${items.length ? '' : 'disabled'}>${icon.play(16)}Play</button>
+          <button class="btn ghost sm" data-pledit="${esc(p.id)}">${icon.edit(16)}Edit</button>
+        </div>
+      </div>
+    </div>
+    ${items.length ? `<div class="songs">${items.map((x, n) => rowHTML(x.t, g, n, { sub: x.t.artist, album: x.t.album, plIndex: x.i })).join('')}</div>`
+    : `<p class="empty" data-in>Empty for now. Add songs with ${icon.pladd(16)} next to any song, or on an album.</p>`}`;
+}
+
+// Pick a playlist for one or more songs; a new one can be made right here
+function openPlaylistPicker(ids) {
+  if (!ids?.length) return;
+  const one = ids.length === 1 ? lib.tracks.get(ids[0]) : null;
+  const { el, close } = panel(`
+    <div class="eyebrow">${one ? esc(one.title) : plural(ids.length, 'song')}</div>
+    <h2 class="s">Add to playlist</h2>
+    <form class="plform" data-plmake>
+      <input name="n" maxlength="${LIMITS.name}" placeholder="New playlist name" aria-label="New playlist name" autocomplete="off" spellcheck="false">
+      <button class="btn sm" ${pls.length >= LIMITS.playlists ? 'disabled' : ''}>Make it</button>
+    </form>
+    <div class="plpick">${pls.map(p => `<button class="plrow" data-plto="${esc(p.id)}">${plCover(p)}<span class="tt"><span>${esc(p.name)}</span><small class="num">${plMeta(p)}</small></span>${ids.every(x => p.ids.includes(x)) ? `<span class="have">${icon.check()}Added</span>` : ''}</button>`).join('')}</div>
+    <div class="foot"><button class="textlink" data-close>Close</button></div>`, 'plpanel');
+  hydrateCovers(el);
+  const into = async id => {
+    const r = await addToPlaylist(id, ids);
+    await syncPlaylists();
+    const p = pls.find(x => x.id === id);
+    sfx(r.added ? 'done' : 'soft');
+    toast(r.added ? `Added to ${p.name}${r.full ? `. It is full at ${LIMITS.songs.toLocaleString()} songs` : ''}` : r.full ? `${p.name} is full at ${LIMITS.songs.toLocaleString()} songs` : `Already in ${p.name}`,
+      'Open', () => { location.hash = '#/playlists/' + encodeURIComponent(id); });
+    close();
+    if (route() === 'playlists') refreshView();
+  };
+  $('[data-plmake]', el).addEventListener('submit', async e => {
+    e.preventDefault();
+    try { const p = await createPlaylist(e.target.n.value); await into(p.id); }
+    catch (err) { toast(err instanceof PlaylistError ? err.message : 'That playlist could not be made.'); }
+  });
+  el.addEventListener('click', e => { const b = e.target.closest('[data-plto]'); if (b) into(b.dataset.plto); });
+  if (!pls.length) setTimeout(() => $('input', el)?.focus(), 250);
+}
+
+// Closing a panel steps back in history; a new address is set only once that step has happened
+function closeThenGo(close, hash) {
+  addEventListener('popstate', () => setTimeout(() => { location.hash = hash; }), { once: true });
+  close();
+}
+
+// Make or edit a playlist: name and picture, and deleting it
+function openPlaylistEdit(p) {
+  const making = !p;
+  let picked = null, dropImage = false;
+  const { el, close } = panel(`
+    <div class="eyebrow">${making ? 'New playlist' : 'Playlist'}</div>
+    <h2 class="s">${making ? 'Make a playlist' : 'Edit playlist'}</h2>
+    <div class="pledit">
+      <button class="plpic" data-plpic aria-label="Choose a picture">${p ? plCover(p) : `<div class="cover plc empty"><span>${icon.image(28)}</span></div>`}</button>
+      <div class="plfields">
+        <label class="lbl" for="pl-name">Name</label>
+        <input id="pl-name" class="field" maxlength="${LIMITS.name}" value="${p ? esc(p.name) : ''}" placeholder="Playlist ${pls.length + 1}" autocomplete="off" spellcheck="false">
+        <div class="plpicacts"><button class="textlink" data-plpic>${icon.image(14)}Choose picture</button>${p?.image ? '<button class="textlink" data-plnopic>Remove picture</button>' : ''}</div>
+        <div class="m">JPEG, PNG, WebP, GIF or AVIF, up to 15 MB. It is cropped square and kept only on this device.</div>
+      </div>
+    </div>
+    <div class="foot">${making ? '' : '<button class="textlink danger" data-pldel>Delete playlist</button>'}<span class="sp"></span><button class="textlink" data-close>Cancel</button><button class="btn sm" data-plsave>${making ? 'Make playlist' : 'Save'}</button></div>`, 'plpanel');
+  hydrateCovers(el);
+  const name = $('#pl-name', el);
+  const showPic = url => { $('.plpic', el).innerHTML = `<div class="cover plc"><img src="${esc(url)}" alt="" class="ready now"></div>`; };
+  const save = async () => {
+    try {
+      const target = making ? await createPlaylist(name.value) : p;
+      if (!making && name.value.trim()) await renamePlaylist(p.id, name.value);
+      if (picked) await setPlaylistImage(target.id, picked);
+      else if (dropImage) await clearPlaylistImage(target.id);
+      await syncPlaylists();
+      sfx('done');
+      if (making) closeThenGo(close, '#/playlists/' + encodeURIComponent(target.id));
+      else { close(); if (route() === 'playlists') refreshView(); }
+    } catch (err) { sfx('error'); toast(err instanceof PlaylistError ? err.message : 'That could not be saved.'); }
+  };
+  name.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+  el.addEventListener('click', async e => {
+    if (e.target.closest('[data-plsave]')) return save();
+    if (e.target.closest('[data-plpic]')) {
+      const f = await pickOne('image/jpeg,image/png,image/webp,image/gif,image/avif');
+      if (!f) return;
+      if (f.size > LIMITS.imageBytes) { toast('That picture is larger than 15 MB.'); return; }
+      picked = f; dropImage = false;
+      const url = URL.createObjectURL(f);
+      showPic(url);
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      sfx('tap');
+      return;
+    }
+    if (e.target.closest('[data-plnopic]')) { picked = null; dropImage = true; $('.plpic', el).innerHTML = `<div class="cover plc empty"><span>${icon.image(28)}</span></div>`; sfx('tap'); return; }
+    const del = e.target.closest('[data-pldel]');
+    if (del) {
+      if (!del.dataset.sure) { del.dataset.sure = '1'; del.textContent = `Delete "${p.name}"? Tap again`; sfx('tap'); return; }
+      await deletePlaylist(p.id);
+      await syncPlaylists();
+      sfx('done');
+      toast(`Deleted ${p.name}`);
+      closeThenGo(close, '#/playlists');
+    }
+  });
+  setTimeout(() => name.focus(), 250);
 }
 
 // Folders on the phone as an expandable tree. Leaving a folder out leaves out everything inside it.
@@ -828,6 +986,27 @@ document.addEventListener('click', async e => {
     if (!wasEmpty) toast('Added to Up next', 'Play next', () => { const i = player.queue.lastIndexOf(id); if (i > player.index + 1) moveItem(i, player.index + 1); });
     return;
   }
+  const pa = t.closest('[data-pladd]');
+  if (pa) { sfx('tap'); openPlaylistPicker([pa.dataset.pladd]); return; }
+  const pag = t.closest('[data-pladdgroup]');
+  if (pag) { const l = lists[+pag.dataset.pladdgroup]; if (l) { sfx('tap'); openPlaylistPicker(l.ids); } return; }
+  const prm = t.closest('[data-plrm]');
+  if (prm) {
+    const id = routeId(), i = +prm.dataset.plrm;
+    const row = prm.closest('.trkw');
+    sfx('soft');
+    await gsap.to(row, { autoAlpha: 0, x: 12, duration: 0.3, ease: 'drift' });
+    await removeFromPlaylist(id, i);
+    await syncPlaylists();
+    refreshView();
+    return;
+  }
+  if (t.closest('[data-plnew]')) { sfx('tap'); openPlaylistEdit(null); return; }
+  const po = t.closest('[data-plopen]');
+  if (po) { sfx('nav'); location.hash = '#/playlists/' + encodeURIComponent(po.dataset.plopen); return; }
+  if (t.closest('[data-plback]')) { sfx('nav'); location.hash = '#/playlists'; return; }
+  const pe = t.closest('[data-pledit]');
+  if (pe) { sfx('tap'); openPlaylistEdit(pls.find(p => p.id === pe.dataset.pledit) || null); return; }
   const row = t.closest('.trk[data-g]');
   if (row) {
     if (player.current()?.id === row.dataset.id) { sfx(player.playing() ? 'pause' : 'play'); toggle(); }
@@ -1155,6 +1334,48 @@ function paint() {
 }
 
 // =====================================================================
+// Flights: a stand-in copy carries an element to where it is going.
+// It follows the destination every frame, so it lands exactly on it and hands over in the
+// same frame: no jump when the animation ends, no blink between the old and the new element.
+// =====================================================================
+const flights = new Set();
+const landFlights = () => { for (const f of [...flights]) f.progress(1); };
+function flight(fromEl, toEl, { duration = 0.9, ease = 'cozy' } = {}) {
+  if (!fromEl?.isConnected || !toEl?.isConnected || fromEl === toEl) return null;
+  const a = fromEl.getBoundingClientRect();
+  if (!a.width || !toEl.getBoundingClientRect().width) return null;
+  const ghost = fromEl.cloneNode(true);
+  for (const x of [ghost, ...ghost.querySelectorAll('[data-s],[data-p],[id]')]) { x.removeAttribute('data-s'); x.removeAttribute('data-p'); x.removeAttribute('id'); }
+  for (const img of ghost.querySelectorAll('img')) img.classList.add('ready', 'now');
+  ghost.classList.add('flier');
+  ghost.setAttribute('aria-hidden', 'true');
+  const rA = parseFloat(getComputedStyle(fromEl).borderTopLeftRadius) || 0;
+  const rB = parseFloat(getComputedStyle(toEl).borderTopLeftRadius) || 0;
+  const put = (x, y, w, h, r) => { ghost.style.transform = `translate(${x}px,${y}px)`; ghost.style.width = `${w}px`; ghost.style.height = `${h}px`; ghost.style.borderRadius = `${r}px`; };
+  put(a.left, a.top, a.width, a.height, rA);
+  document.body.appendChild(ghost);
+  fromEl.style.visibility = 'hidden';
+  toEl.style.visibility = 'hidden';
+  const p = { t: 0 };
+  const done = () => {
+    flights.delete(tw);
+    toEl.style.visibility = '';
+    fromEl.style.visibility = '';
+    ghost.remove();
+  };
+  const tw = gsap.to(p, {
+    t: 1, duration, ease,
+    onUpdate() {
+      const b = toEl.getBoundingClientRect(), t = p.t;
+      put(a.left + (b.left - a.left) * t, a.top + (b.top - a.top) * t, a.width + (b.width - a.width) * t, a.height + (b.height - a.height) * t, rA + (rB - rA) * t);
+    },
+    onComplete: done, onInterrupt: done,
+  });
+  flights.add(tw);
+  return tw;
+}
+
+// =====================================================================
 // Stage: Now Playing and Lyrics
 // =====================================================================
 let stage = null; // { el, mode, track, lyrics, lyricIdx }
@@ -1345,6 +1566,7 @@ function openStage(mode = 'now') {
       <span class="mid">Now playing</span>
       <div class="right">
         <button class="ib" data-s="roman" hidden></button>
+        <button class="ib" data-s="pladd" aria-label="Add to playlist">${icon.pladd()}<span class="lbl">Add to playlist</span></button>
         <button class="ib" data-s="queue" aria-label="Up next">${icon.queue()}<span class="lbl">Up next</span></button>
         <button class="ib" data-s="info" aria-label="Song info">${icon.info()}<span class="lbl">Info</span></button>
         <button class="ib${mode === 'lyrics' ? ' on' : ''}" data-s="mode" aria-label="Lyrics">${icon.lyrics()}<span class="lbl">Lyrics</span></button>
@@ -1355,29 +1577,26 @@ function openStage(mode = 'now') {
   stage = { el, mode, track: t, lyrics: parseLyrics(t.lyrics), lyricIdx: -2, lsrc: null, offset: 0 };
   stageGestures(el);
   stage.lang = stage.lyrics ? lyricLang(stage.lyrics.lines.map(l => l.text).join('\n')) : null;
-  $('.content', el).innerHTML = stageInner(mode);
+  const pane = document.createElement('div');
+  pane.className = 'pane';
+  pane.innerHTML = stageInner(mode);
+  $('.content', el).appendChild(pane);
+  stage.pane = pane;
   wireStage();
   pushLayer(closeStage);
   if (mode === 'lyrics') pushLayer(() => switchStage('now'));
   sfx('open');
   refreshLyrics();
 
-  // the artwork grows out of the dock
-  const from = $('.dock .now .cover');
-  const art = $(artSel(mode), el);
-  const tl = gsap.timeline();
-  tl.fromTo(el, { backgroundColor: 'rgba(20,20,21,0)' }, { backgroundColor: 'rgba(20,20,21,1)', duration: 0.6, ease: 'drift' });
-  if (from && art?.offsetWidth) {
-    const fr = from.getBoundingClientRect(), ar = art.getBoundingClientRect();
-    const s = fr.width / ar.width;
-    gsap.set(from, { autoAlpha: 0 });
-    tl.fromTo(art, { x: fr.left - ar.left, y: fr.top - ar.top, scale: s, transformOrigin: '0 0', borderRadius: 12 / s },
-      { x: 0, y: 0, scale: 1, borderRadius: 12, duration: 1.1, clearProps: 'transform,borderRadius' }, 0);
-  }
-  tl.from($$('.info > *, .col, .lyrics-foot > *, .top > *', el), { autoAlpha: 0, y: 16, stagger: 0.05, duration: 1 }, 0.2);
+  // the stage fades in as one piece; the artwork grows out of the dock on top of it
+  landFlights();
+  stage.intro = gsap.timeline()
+    .fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.5, ease: 'power2.out' })
+    .from($$('.info > *, .col, .lyrics-foot > *, .top > *', el), { autoAlpha: 0, y: 14, stagger: 0.04, duration: 0.9 }, 0.12);
+  flight($('.dock .now .cover'), $(artSel(mode), pane), { duration: 1 });
 }
 
-function wireStage() {
+function wireStage(grow = true) {
   const el = stage.el;
   el.onclick = e => {
     const b = e.target.closest('[data-s]');
@@ -1388,6 +1607,7 @@ function wireStage() {
       if (a === 'queue') openQueue();
       if (a === 'roman') toggleRoman();
       if (a === 'info') openInfo(stage.track);
+      if (a === 'pladd') { sfx('tap'); openPlaylistPicker([stage.track.id]); }
       if (a === 'find') openFind(stage.track);
       if (a === 'toggle') { sfx(player.playing() ? 'pause' : 'play'); press(b); toggle(); }
       if (a === 'next') { sfx('skip'); next(); }
@@ -1401,7 +1621,7 @@ function wireStage() {
       setOffset(t, (stage.offset || 0) + parseFloat(off.dataset.off)).then(v => {
         if (stage?.track.id !== t.id) return;
         stage.offset = v;
-        const lbl = $('[data-offv]', stage.el);
+        const lbl = $('[data-offv]', stage.pane);
         if (lbl) lbl.textContent = offLabel(v);
         stage.lyricIdx = -2;
         paint();
@@ -1412,10 +1632,11 @@ function wireStage() {
     const ln = e.target.closest('.viewport .ln');
     if (ln && stage.lyrics?.synced) { seek(stage.lyrics.lines[+ln.dataset.i].t + (stage.offset || 0)); sfx('soft'); kick(); }
   };
-  $$('.wave', el).forEach(w => { bindWave(w); fillWave(w, stage.track); });
-  hydrateCovers(el);
+  $$('.wave', stage.pane).forEach(w => { bindWave(w); fillWave(w, stage.track, grow); });
+  hydrateCovers(stage.pane);
   syncPP();
   stage.lyricIdx = -2;
+  stage.snap = true; // the first lyrics paint lands in place, it does not scroll in
   lastSec = -1;
   paint();
   romanButton();
@@ -1458,13 +1679,14 @@ async function ensureRoman() {
 }
 
 function redrawLyrics() {
-  const col = stage && $('.lyrics .col', stage.el);
+  const col = stage && $('.lyrics .col', stage.pane);
   if (!col) return;
   gsap.to(col, {
-    autoAlpha: 0, duration: 0.25, ease: 'drift', onComplete: () => {
-      if (!stage) return;
+    autoAlpha: 0, duration: 0.25, ease: 'drift', overwrite: true, onComplete: () => {
+      if (!stage || !col.isConnected) return;
       col.innerHTML = lyricsCol(stage.track, stage.lyrics);
       stage.lyricIdx = -2;
+      stage.snap = true;
       paintLyrics(player.time());
       gsap.to(col, { autoAlpha: 1, duration: 0.6 });
     },
@@ -1480,19 +1702,37 @@ function toggleRoman() {
   else redrawLyrics();
 }
 
-async function switchStage(mode) {
+// Now Playing and Lyrics are one page: the new layout is laid under the old one, the artwork and
+// the play controls travel to their new places, and only the words in between cross-fade.
+const SHARED = ['.art .cover', '[data-s="toggle"]', '[data-s="prev"]', '[data-s="next"]'];
+function swapPane({ travel = true } = {}) {
   if (!stage) return;
+  stage.intro?.progress(1);
+  landFlights();
+  const content = $('.content', stage.el);
+  $$('.pane.out', content).forEach(p => { gsap.killTweensOf(p); p.remove(); });
+  const old = stage.pane;
+  const pane = document.createElement('div');
+  pane.className = 'pane';
+  pane.innerHTML = stageInner(stage.mode);
+  old.classList.add('out');
+  old.inert = true;
+  content.appendChild(pane);
+  stage.pane = pane;
+  wireStage(!travel);
+  if (travel) for (const sel of SHARED) flight($(sel, old), $(sel, pane), { duration: 0.85 });
+  gsap.to(old, { autoAlpha: 0, duration: 0.3, ease: 'power2.out', onComplete: () => old.remove() });
+  gsap.fromTo(pane, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.55, delay: 0.08, ease: 'power2.out' });
+}
+
+function switchStage(mode) {
+  if (!stage || stage.mode === mode) return;
   sfx('nav');
   stage.mode = mode;
   stage.el.classList.toggle('is-lyrics', mode === 'lyrics');
   $('[data-s="mode"]', stage.el).classList.toggle('on', mode === 'lyrics');
   romanButton();
-  const content = $('.content', stage.el);
-  await gsap.to(content, { autoAlpha: 0, y: -10, duration: 0.35, ease: 'drift' });
-  if (!stage) return;
-  content.innerHTML = stageInner(mode);
-  wireStage();
-  gsap.fromTo(content, { autoAlpha: 0, y: 14 }, { autoAlpha: 1, y: 0, duration: 0.9 });
+  swapPane();
 }
 
 function refreshStageTrack() {
@@ -1502,17 +1742,9 @@ function refreshStageTrack() {
   stage.track = t;
   stage.lyrics = parseLyrics(t.lyrics);
   stage.lang = stage.lyrics ? lyricLang(stage.lyrics.lines.map(l => l.text).join('\n')) : null;
-  const content = $('.content', stage.el);
-  gsap.killTweensOf($$('.art', content)); // a song that changes during the opening never leaves the artwork half-moved
-  gsap.to(content, {
-    autoAlpha: 0, x: -14, duration: 0.35, ease: 'drift', onComplete: () => {
-      if (!stage) return;
-      content.innerHTML = stageInner(stage.mode);
-      wireStage();
-      refreshLyrics();
-      gsap.fromTo(content, { autoAlpha: 0, x: 18 }, { autoAlpha: 1, x: 0, duration: 0.9 });
-    },
-  });
+  stage.lsrc = null;
+  swapPane({ travel: false });
+  refreshLyrics();
 }
 
 // Lyrics sit one layer above Now Playing: closing them (button, Back, swipe) returns there.
@@ -1522,27 +1754,22 @@ function toggleLyrics() {
   else { pushLayer(() => switchStage('now')); switchStage('lyrics'); }
 }
 
+// Closing fades the whole stage as one piece (controls never linger over the page behind),
+// while the artwork flies back into the dock and becomes the dock's cover in the same frame.
 function closeStage() {
   if (!stage) return;
-  const { el, mode, dragClose } = stage;
+  const { el, mode, dragClose, pane, intro } = stage;
   stage = null;
+  intro?.progress(1);
+  landFlights();
+  el.style.pointerEvents = 'none';
+  sfx('close');
   if (dragClose) {
-    sfx('close');
-    gsap.to(el, { y: innerHeight, duration: 0.45, ease: 'power2.in', onComplete: () => el.remove() });
-    gsap.to($('.dock .now .cover'), { autoAlpha: 1, duration: 0.3, delay: 0.3 });
+    gsap.to(el, { y: innerHeight, duration: 0.45, ease: 'power2.in', overwrite: true, onComplete: () => el.remove() });
     return;
   }
-  sfx('close');
-  const to = $('.dock .now .cover');
-  const art = $(artSel(mode), el);
-  const tl = gsap.timeline({ onComplete: () => { el.remove(); if (to) gsap.to(to, { autoAlpha: 1, duration: 0.3 }); } });
-  tl.to($$('.info > *, .col, .lyrics-foot > *, .top > *', el), { autoAlpha: 0, y: 10, stagger: 0.02, duration: 0.35, ease: 'drift' }, 0);
-  if (to && art?.offsetWidth && getComputedStyle(art.parentElement).display !== 'none') {
-    const tr = to.getBoundingClientRect(), ar = art.getBoundingClientRect();
-    const s = tr.width / ar.width;
-    tl.to(art, { x: tr.left - ar.left, y: tr.top - ar.top, scale: s, transformOrigin: '0 0', borderRadius: 8 / s, duration: 0.8 }, 0.05);
-  }
-  tl.to(el, { backgroundColor: 'rgba(20,20,21,0)', duration: 0.55, ease: 'drift' }, 0.25);
+  flight($(artSel(mode), pane), $('.dock .now .cover'), { duration: 0.8 });
+  gsap.to(el, { autoAlpha: 0, duration: 0.42, ease: 'power2.out', overwrite: true, onComplete: () => el.remove() });
 }
 
 // lyrics follow the music
@@ -1554,8 +1781,9 @@ function lyricIndex(lines, time) {
 
 // Blurred text is costly to redraw on phone GPUs, so the soft focus is for desktops
 const SOFT_LYRICS = !NATIVE && matchMedia('(pointer: fine)').matches;
-// the line in focus grows a little; lines are narrower by the same factor in CSS, so it never runs off the edge
-const FOCUS_SCALE = () => (isMobile.matches ? 1.12 : 1.25);
+// Lines are set at the size of the line being sung and the others are drawn smaller. The sung line
+// therefore rests at its natural size, sharp, and nothing is re-drawn bigger when it settles.
+const REST_SCALE = () => (isMobile.matches ? 1 / 1.12 : 0.8);
 function paintLyrics(time) {
   const ly = stage?.lyrics;
   if (!ly?.synced) return;
@@ -1563,7 +1791,7 @@ function paintLyrics(time) {
   if (idx === stage.lyricIdx) return;
   const jump = Math.abs(idx - stage.lyricIdx) > 2;
   stage.lyricIdx = idx;
-  const vp = $('.lyrics .viewport', stage.el);
+  const vp = $('.lyrics .viewport', stage.pane);
   const list = vp && $('.list', vp);
   if (!list) return;
   const lines = list.children;
@@ -1572,18 +1800,23 @@ function paintLyrics(time) {
   if (!target) return;
   // phones read from the top (focus a little above a third), desktops keep it on the artwork's centre line
   const anchor = isMobile.matches ? vp.clientHeight * 0.3 : vp.clientHeight / 2;
-  const y = -(target.offsetTop + target.offsetHeight / 2 - anchor);
-  const dur = jump ? 0.7 : 1.15;
-  gsap.to(list, { y, duration: dur, overwrite: true });
-  // only the lines near the focus change; the rest stay dim
-  const from = jump ? 0 : Math.max(0, focus - 4), to = jump ? lines.length : Math.min(lines.length, focus + 5);
+  const y = Math.round(-(target.offsetTop + target.offsetHeight / 2 - anchor));
+  const snap = stage.snap;
+  stage.snap = false;
+  const dur = snap ? 0 : jump ? 0.7 : 1.15;
+  const go = snap ? gsap.set : gsap.to;
+  go(list, { y, duration: dur, overwrite: true });
+  // only the lines near the focus change; the rest stay dim (a fresh list sets every line once)
+  const all = snap || jump;
+  const from = all ? 0 : Math.max(0, focus - 4), to = all ? lines.length : Math.min(lines.length, focus + 5);
+  const rest = REST_SCALE();
   for (let i = from; i < to; i++) {
     const d = Math.abs(i - idx);
-    gsap.to(lines[i], {
+    go(lines[i], {
       opacity: i === idx ? 1 : idx < 0 && i === 0 ? 0.45 : d === 1 ? 0.42 : d === 2 ? 0.24 : 0.12,
       // past and coming lines soften a little more the further they are from the one being sung
       ...(SOFT_LYRICS ? { filter: `blur(${i === idx ? 0 : idx < 0 && i === 0 ? 1 : d === 1 ? 1.2 : d === 2 ? 2.2 : 3}px)` } : {}),
-      scale: i === idx ? FOCUS_SCALE() : 1,
+      scale: i === idx ? 1 : rest,
       color: i === idx ? '#A9BDAE' : '#E6E6E3',
       duration: dur, overwrite: true,
     });
@@ -1594,7 +1827,7 @@ let resizeTimer = 0;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
-    if (stage) { $$('.wave', stage.el).forEach(w => fillWave(w, stage.track, false)); stage.lyricIdx = -2; paint(); }
+    if (stage) { $$('.wave', stage.pane).forEach(w => fillWave(w, stage.track, false)); stage.lyricIdx = -2; stage.snap = true; paint(); }
     if (shellReady) movePill(route(), true);
   }, 200);
 });
@@ -1611,12 +1844,12 @@ function stageGestures(el) {
       return axis === 'y' || artX;
     },
     onMove: (dx, dy, axis) => {
-      if (artX) gsap.set($('.np .art', el), { x: dx * 0.7, rotation: dx * 0.01 });
+      if (artX) gsap.set($('.np .art', stage.pane), { x: dx * 0.7, rotation: dx * 0.01 });
       else gsap.set(el, { y: Math.max(0, dy) });
     },
     onEnd: (dx, dy, axis, vx, vy) => {
       if (artX) {
-        const art = $('.np .art', el);
+        const art = $('.np .art', stage.pane);
         if (Math.abs(dx) > 90 || Math.abs(vx) > 700) {
           sfx('skip');
           gsap.to(art, { x: Math.sign(dx) * innerWidth, autoAlpha: 0, duration: 0.3, ease: 'power2.in', onComplete: () => { dx < 0 ? next() : prev(); gsap.set(art, { x: 0, rotation: 0, autoAlpha: 1 }); } });
@@ -1971,6 +2204,7 @@ async function startApp() {
   }
   lib.dedupe = settings.dedupe;
   await loadCached();
+  await syncPlaylists().catch(() => {});
   if (lib.root) folderState = await permission(lib.root, false);
   if (!lib.tracks.size && !lib.root) {
     renderOnboard();

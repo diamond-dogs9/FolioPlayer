@@ -4,7 +4,7 @@ A calm, local-first music player. Plain HTML/CSS/JS + GSAP, no build step. Runs 
 
 ## Struktur
 Dua bagian, seperti di app:
-- **Folio Engine** — `public/js/FolioEngine/`: library, pemutar, metadata, lirik (`lyrics.js`), romaji, waveform. Dipakai PC dan Android.
+- **Folio Engine** — `public/js/FolioEngine/`: library, pemutar, metadata, lirik (`lyrics.js`), playlist (`playlists.js`), romaji, waveform. Dipakai PC dan Android.
 - **Folio Engine M** — bagian Android saja:
   - `public/js/FolioEngineM/music.js`: musik di ponsel dibungkus seperti folder biasa, exclude folder, waveform native.
   - `android/.../FolioEngineM.java`: daftar musik dari MediaStore (read-only) dan decode waveform dengan MediaCodec.
