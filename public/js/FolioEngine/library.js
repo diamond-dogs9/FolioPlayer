@@ -290,8 +290,22 @@ function dedupe(all) {
   return [...best.values()];
 }
 
+// Tag text as people type it: no doubled or invisible spaces, and several artists joined by commas
+// (tags often separate them with a null character or a semicolon, which shows up as odd gaps).
+const tidy = v => String(v ?? '').replace(/[\u200b-\u200d\u2060\ufeff]/g, '').replace(/[\s\u00a0]+/g, ' ').trim();
+const tidyNames = v => String(v ?? '').split(/\u0000|\s*;\s*|\s+\/\s+/).map(tidy).filter(Boolean).join(', ');
+function tidyTrack(t) {
+  if (t.__tidy) return;
+  t.title = tidy(t.title) || t.title;
+  t.album = tidy(t.album) || t.album;
+  t.artist = tidyNames(t.artist) || t.artist;
+  if (t.albumArtist) t.albumArtist = tidyNames(t.albumArtist);
+  Object.defineProperty(t, '__tidy', { value: true, enumerable: false });
+}
+
 export function rebuild() {
   const all = [...lib.tracks.values()];
+  for (const t of all) tidyTrack(t);
   if (!lib.dedupe) lib.copies = new Map();
   const visible = lib.dedupe ? dedupe(all) : all;
   lib.hidden = all.length - visible.length;
