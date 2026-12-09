@@ -2,6 +2,19 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '1.8.1',
+    date: '2026-12-09',
+    tag: 'Patch · latest nightly',
+    note: 'A patch update for Windows. Android is not updated.',
+    new: [],
+    fixed: [
+      'Animations no longer flicker as they finish: a picture is handed over only once it is ready, and switching to Black no longer shows the old page for a frame',
+      'Animations are lighter: the moving artwork is only moved and scaled, never re-laid out, and lyric lines rise on their own layer',
+      'Go to album and Go to artist land on the right one the first time, centred on screen (on the song itself when you came from a song)',
+      'A right click on the search field, or anywhere without something to act on, no longer opens the browser menu',
+    ],
+  },
+  {
     version: '1.8.0',
     date: '2026-12-09',
     note: 'Windows only. Android stays a beta and is not updated in this version.',

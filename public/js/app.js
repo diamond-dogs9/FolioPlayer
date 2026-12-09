@@ -70,7 +70,7 @@ const ANDROID_KNOWN = self.FOLIO_ANDROID_KNOWN || [];
 const VERSION = self.FOLIO_VERSION || '1.0.0';
 const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
 const day = d => new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
-const releaseHTML = r => `<div class="rel"><div class="rv"><span class="mo">v${esc(r.version)}</span><span>${day(r.date)}</span></div><div class="rl">
+const releaseHTML = r => `<div class="rel"><div class="rv"><span class="mo">v${esc(r.version)}</span><span>${day(r.date)}</span>${r.tag ? `<span class="rtag">${esc(r.tag)}</span>` : ''}</div><div class="rl">
   ${r.note ? `<p class="rnote">${esc(r.note)}</p>` : ''}
   ${r.new?.length ? `<div class="rk">New</div><ul>${r.new.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
   ${r.fixed?.length ? `<div class="rk">Fixed</div><ul>${r.fixed.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
@@ -78,7 +78,7 @@ const releaseHTML = r => `<div class="rel"><div class="rv"><span class="mo">v${e
 
 // ---------- no selecting, no context menu, no long-press actions (text fields excepted) ----------
 const editable = t => t?.closest?.('input, textarea');
-document.addEventListener('contextmenu', e => { if (!editable(e.target)) e.preventDefault(); });
+document.addEventListener('contextmenu', e => { if (!e.target?.closest?.('textarea')) e.preventDefault(); }); // no browser menu, search field included
 document.addEventListener('selectstart', e => { if (!editable(e.target)) e.preventDefault(); });
 document.addEventListener('dragstart', e => { if (!e.target.closest?.('.qh')) e.preventDefault(); });
 
@@ -608,6 +608,7 @@ async function showView(r, first = false) {
 
 function mountView(main, r) {
   lists = [];
+  main.classList.remove('measured');
   main.innerHTML = `<div class="view">${renderView(r)}</div>`;
   if (r === 'playlists' && viewId) bindPlaylistMoves($('.songs', main));
   hydrateCovers(main);
@@ -1165,9 +1166,9 @@ function playFromList(g, i) {
 }
 
 document.addEventListener('contextmenu', e => {
+  if (!e.target.closest('textarea')) e.preventDefault(); // the lyrics paste box keeps its own menu for Paste
   const row = e.target.closest('.main .trk[data-id]');
   if (!row) return;
-  e.preventDefault();
   const t = lib.tracks.get(row.dataset.id);
   if (t) openItemMenu({ kind: 'song', t }, e.clientX, e.clientY);
 });
@@ -1515,8 +1516,8 @@ function openItemMenu(it, x, y, after) {
     items.push({ label: 'Add to Up next', icon: icon.qadd(16), run: () => { addToQueue(t.id); sfx('toggle'); queueToast(1); } });
     items.push({ label: 'Add to playlist…', icon: icon.pladd(16), run: () => openPlaylistPicker([t.id]) });
     items.push('-');
-    if (a) items.push({ label: 'Go to album', icon: icon.albums(16), run: () => goToGroup('albums', a.key) });
-    items.push({ label: 'Go to artist', icon: icon.artists(16), run: () => goToGroup('artists', a?.artist || t.artist) });
+    if (a) items.push({ label: 'Go to album', icon: icon.albums(16), run: () => goToGroup('albums', a.key, t.id) });
+    items.push({ label: 'Go to artist', icon: icon.artists(16), run: () => goToGroup('artists', a?.artist || t.artist, t.id) });
     items.push({ label: 'Song info', icon: icon.info(16), run: () => openInfo(t) });
   } else {
     const isAlbum = it.kind === 'album';
@@ -1532,21 +1533,33 @@ function openItemMenu(it, x, y, after) {
   openMenu(x, y, items, after);
 }
 
-// Open Albums or Artists at one group, and point it out
+// Open Albums or Artists at one group (and one song in it), centred on screen and pointed out
 let pendingGroup = null;
-function goToGroup(view, key) {
-  pendingGroup = key;
+function goToGroup(view, key, songId = null) {
+  pendingGroup = { key, songId };
   if (route() === view && viewRoute === view) { focusPendingGroup(); return; }
   location.hash = '#/' + view;
 }
 function focusPendingGroup() {
-  if (pendingGroup == null) return;
-  const el = $$('.group[data-gkey]').find(g => g.dataset.gkey === pendingGroup);
+  if (!pendingGroup) return;
+  const { key, songId } = pendingGroup;
   pendingGroup = null;
+  const main = $('.main');
+  const el = $$('.group[data-gkey]', main).find(g => g.dataset.gkey === key);
   if (!el) return;
-  el.style.contentVisibility = 'visible';
-  el.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  gsap.fromTo($('.gh', el), { backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'transparent', duration: 1.6, delay: 0.35, ease: 'power2.out' });
+  // groups off screen are only estimated (content-visibility), which is why the first jump used to miss:
+  // lay them all out for real before measuring
+  main.classList.add('measured');
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const row = songId ? $$('.trk', el).find(r => r.dataset.id === songId) : null;
+    const target = row || el;
+    const mr = main.getBoundingClientRect(), tr = target.getBoundingClientRect();
+    const h = Math.min(tr.height, main.clientHeight);
+    const top = main.scrollTop + (tr.top - mr.top) - (main.clientHeight - h) / 2;
+    main.scrollTo({ top: Math.max(0, top), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    const flash = row ? row : $('.gh', el);
+    gsap.fromTo(flash, { backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'rgba(0,0,0,0)', duration: 1.8, delay: 0.45, ease: 'power2.out', clearProps: 'backgroundColor' });
+  }));
 }
 
 // =====================================================================
@@ -1702,29 +1715,48 @@ function paint() {
 // same frame: no jump when the animation ends, no blink between the old and the new element.
 // =====================================================================
 const flights = new Set();
-const landFlights = () => { for (const f of [...flights]) f.progress(1); };
+const landFlights = () => { for (const f of [...flights]) f.kill(); }; // a cut-short flight shows the real element at once
 function flight(fromEl, toEl, { duration = 0.9, ease = 'cozy' } = {}) {
   if (!fromEl?.isConnected || !toEl?.isConnected || fromEl === toEl) return null;
-  const a = fromEl.getBoundingClientRect();
-  if (!a.width || !toEl.getBoundingClientRect().width) return null;
+  const a = fromEl.getBoundingClientRect(), b0 = toEl.getBoundingClientRect();
+  if (!a.width || !b0.width) return null;
+  // The stand-in is laid out once at the destination size and only scaled and moved (no layout per frame),
+  // so its picture is sharp where it lands and the motion stays on the compositor.
   const ghost = fromEl.cloneNode(true);
   for (const x of [ghost, ...ghost.querySelectorAll('[data-s],[data-p],[id]')]) { x.removeAttribute('data-s'); x.removeAttribute('data-p'); x.removeAttribute('id'); }
   for (const img of ghost.querySelectorAll('img')) img.classList.add('ready', 'now');
   ghost.classList.add('flier');
   ghost.setAttribute('aria-hidden', 'true');
+  const W = b0.width, H = b0.height;
   const rA = parseFloat(getComputedStyle(fromEl).borderTopLeftRadius) || 0;
   const rB = parseFloat(getComputedStyle(toEl).borderTopLeftRadius) || 0;
-  const put = (x, y, w, h, r) => { ghost.style.transform = `translate(${x}px,${y}px)`; ghost.style.width = `${w}px`; ghost.style.height = `${h}px`; ghost.style.borderRadius = `${r}px`; };
+  ghost.style.width = `${W}px`;
+  ghost.style.height = `${H}px`;
+  const put = (x, y, w, h, r) => {
+    const sx = w / W, sy = h / H;
+    ghost.style.transform = `translate(${x}px,${y}px) scale(${sx},${sy})`;
+    ghost.style.borderRadius = `${r / sx}px / ${r / sy}px`;
+  };
   put(a.left, a.top, a.width, a.height, rA);
   document.body.appendChild(ghost);
   fromEl.style.visibility = 'hidden';
   toEl.style.visibility = 'hidden';
   const p = { t: 0 };
-  const done = () => {
-    flights.delete(tw);
+  let landed = false;
+  const reveal = () => {
+    if (landed) return;
+    landed = true;
     toEl.style.visibility = '';
     fromEl.style.visibility = '';
     ghost.remove();
+  };
+  // hand over only once the real picture is decoded, so there is never a blank frame at the end
+  const handOver = () => {
+    flights.delete(tw);
+    const imgs = [...toEl.querySelectorAll('img')];
+    if (!imgs.length) return reveal();
+    Promise.race([Promise.all(imgs.map(i => (i.complete && i.naturalWidth ? i.decode() : new Promise(r => { i.onload = r; i.onerror = r; })).catch(() => {}))), new Promise(r => setTimeout(r, 350))])
+      .then(() => requestAnimationFrame(reveal));
   };
   const tw = gsap.to(p, {
     t: 1, duration, ease,
@@ -1732,7 +1764,7 @@ function flight(fromEl, toEl, { duration = 0.9, ease = 'cozy' } = {}) {
       const b = toEl.getBoundingClientRect(), t = p.t;
       put(a.left + (b.left - a.left) * t, a.top + (b.top - a.top) * t, a.width + (b.width - a.width) * t, a.height + (b.height - a.height) * t, rA + (rB - rA) * t);
     },
-    onComplete: done, onInterrupt: done,
+    onComplete: handOver, onInterrupt: () => { flights.delete(tw); reveal(); },
   });
   flights.add(tw);
   return tw;
@@ -2106,7 +2138,9 @@ function liftIn(pane) {
     const seen = $$('.ln', vp).filter(l => { const r = l.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; });
     words = [...$$('.lyrics .col > .eyebrow', pane), ...seen, ...$$('.lyrics .col > .lsrc', pane)];
   } else words = $$('.lyrics .col > *, .np .info > *', pane);
-  gsap.from(words, { autoAlpha: 0, y: 28, duration: 0.7, delay: 0.09, stagger: 0.055, ease: 'cozy', overwrite: 'auto' });
+  for (const w of words) w.style.willChange = 'transform, opacity';
+  gsap.from(words, { autoAlpha: 0, y: 28, duration: 0.7, delay: 0.09, stagger: 0.055, ease: 'cozy', overwrite: 'auto',
+    onComplete: () => { for (const w of words) w.style.willChange = ''; } });
   const foot = $$('.lyrics-foot > *', pane);
   if (foot.length) gsap.from(foot, { autoAlpha: 0, y: 12, duration: 0.6, delay: 0.26, stagger: 0.03, ease: 'cozy' });
 }
