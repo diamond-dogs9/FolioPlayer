@@ -86,9 +86,11 @@ export function switchTheme(st, from, during) {
   const vt = document.startViewTransition(() => { applyTheme(st); during?.(); });
   vt.ready.then(() => {
     const ease = 'cubic-bezier(.22, 1, .36, 1)';
-    if (kind === 'light') root.animate({ clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${R}px at ${x}px ${y}px)`] }, { duration: 750, easing: ease, pseudoElement: '::view-transition-new(root)' });
-    else if (kind === 'dark') root.animate({ clipPath: [`circle(${R}px at ${x}px ${y}px)`, `circle(0px at ${x}px ${y}px)`] }, { duration: 700, easing: 'cubic-bezier(.55, 0, .45, 1)', pseudoElement: '::view-transition-old(root)' });
-    else root.animate({ clipPath: ['polygon(0 0, 0 0, 0 0)', 'polygon(0 0, 220% 0, 0 220%)'] }, { duration: 800, easing: ease, pseudoElement: '::view-transition-new(root)' });
+    // fill: forwards keeps the last frame until the transition ends; without it the old page showed again for a frame
+    const opt = (duration, easing, which) => ({ duration, easing, fill: 'forwards', pseudoElement: `::view-transition-${which}(root)` });
+    if (kind === 'light') root.animate({ clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${R}px at ${x}px ${y}px)`] }, opt(560, ease, 'new'));
+    else if (kind === 'dark') root.animate({ clipPath: [`circle(${R}px at ${x}px ${y}px)`, `circle(0px at ${x}px ${y}px)`] }, opt(520, 'cubic-bezier(.55, 0, .45, 1)', 'old'));
+    else root.animate({ clipPath: ['polygon(0 0, 0 0, 0 0)', 'polygon(0 0, 220% 0, 0 220%)'] }, opt(600, ease, 'new'));
   }).catch(() => {});
   return vt.finished.finally(() => root.classList.remove('vt-' + kind));
 }
