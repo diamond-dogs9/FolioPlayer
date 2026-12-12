@@ -882,12 +882,16 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .tnote { margin: 1.25rem 0 0; font-size: 0.75rem; line-height: 1.5; color: var(--faint); }
 @media (max-width: 760px) { .tedit { flex-direction: column; } }
 
-/* ---------- immersive: the artwork and the words, nothing else ---------- */
-.stage .top > *, .stage .top .right > *, .np .eyebrow, .np .tags, .np .ctrls, .np .np-actions, .np .np-times, .lyrics .col > .eyebrow, .lyrics .lsrc, .lyrics-foot { transition: opacity .6s var(--ease), visibility .6s; }
+/* ---------- immersive: the artwork and the words, nothing else ----------
+   Fades with filter, never opacity: the stage's own animations move opacity and visibility on these
+   same elements, and the two fighting over one property left buttons half-faded or gone. */
+.stage .top > *, .stage .top .right > *, .np .eyebrow, .np .tags, .np .ctrls, .np .np-actions, .np .np-times, .lyrics .col > .eyebrow, .lyrics .lsrc, .lyrics-foot { transition: filter .5s var(--ease); }
 .stage.immersive .top > :not(.right), .stage.immersive .top .right > :not([data-s="immersive"]):not([data-s="mode"]),
-.stage.immersive .np .eyebrow, .stage.immersive .np .tags, .stage.immersive .np .ctrls, .stage.immersive .np .np-actions,
-.stage.immersive .lyrics .col > .eyebrow, .stage.immersive .lyrics .lsrc, .stage.immersive .lyrics-foot { opacity: 0 !important; visibility: hidden !important; pointer-events: none; } /* above the inline styles the Lift transition leaves */
-.stage.immersive .top [data-s="immersive"], .stage.immersive .top [data-s="mode"] { opacity: .18 !important; }
-.stage.immersive .top [data-s="immersive"]:hover, .stage.immersive .top [data-s="mode"]:hover, .stage.immersive .top [data-s]:focus-visible { opacity: 1 !important; }
-.stage.immersive .top .ib.on { background: none; } /* the two that stay look the same */
+.stage.immersive .np .eyebrow, .stage.immersive .np .tags, .stage.immersive .np .ctrls, .stage.immersive .np .np-actions, .stage.immersive .np .np-times,
+.stage.immersive .lyrics .col > .eyebrow, .stage.immersive .lyrics .lsrc, .stage.immersive .lyrics-foot { filter: opacity(0); pointer-events: none; visibility: hidden !important; transition: filter .5s var(--ease), visibility 0s .5s; }
+/* the two that stay: quiet when the pointer rests, clear as soon as it moves, full under it */
+.stage.immersive .top [data-s="immersive"], .stage.immersive .top [data-s="mode"] { filter: opacity(.7); }
+.stage.immersive.idle .top [data-s="immersive"], .stage.immersive.idle .top [data-s="mode"] { filter: opacity(.3); }
+.stage.immersive .top [data-s="immersive"]:hover, .stage.immersive .top [data-s="mode"]:hover, .stage.immersive .top [data-s]:focus-visible { filter: none; }
+.stage.immersive .top .ib.on { background: none; }
 .stage.immersive.idle, .stage.immersive.idle * { cursor: none; }

@@ -2,7 +2,7 @@ import { loadTheme, switchTheme, applyTheme, colorsOf, contrast, fromAccent, MAX
 import { db } from './FolioEngine/db.js';
 import { lib, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, rebuild, search, searchAll, setSearchRomanizer, saveTagEdit, resetTagEdit, EDITABLE } from './FolioEngine/library.js';
 import { artistInfo, cachedArtist, setArtistPhoto, findRecordings, releaseCover } from './FolioEngine/online.js';
-import { TARGETS, translatorSupported, translationState, translateLines } from './FolioEngine/translate.js';
+import { TARGETS, translatorSupported, translationState, translateLines, warm } from './FolioEngine/translate.js';
 import { player, play, toggle, next, prev, seek, playAlbum, playQueue, restore, setFades, setOption, addToQueue, playNext, removeAt, moveItem, jumpTo, clearUpNext, setShuffle, setRepeat } from './FolioEngine/player.js';
 import { parseLyrics, isAudio } from './FolioEngine/meta.js';
 import { sfx, setSoundsEnabled } from './sounds.js';
@@ -81,7 +81,21 @@ const releaseHTML = r => `<div class="rel"><div class="rv"><span class="mo">v${e
 
 // ---------- no selecting, no context menu, no long-press actions (text fields excepted) ----------
 const editable = t => t?.closest?.('input, textarea');
-document.addEventListener('contextmenu', e => { if (!e.target?.closest?.('textarea')) e.preventDefault(); }); // no browser menu, search field included
+document.addEventListener('contextmenu', e => {
+  e.preventDefault(); // no browser menu anywhere, search field included
+  const ta = e.target?.closest?.('textarea');
+  if (ta) pasteInto(ta);
+});
+// A right click in the lyrics box pastes what was copied, where the caret is (Ctrl+Z still undoes it)
+async function pasteInto(ta) {
+  let text = '';
+  try { text = await navigator.clipboard.readText(); } catch { toast('Allow FolioPlayer to read the clipboard, or press Ctrl+V'); return; }
+  if (!text) { toast('Nothing copied yet'); return; }
+  ta.focus();
+  if (!document.execCommand('insertText', false, text)) ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, 'end');
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+  sfx('tap');
+}
 document.addEventListener('selectstart', e => { if (!editable(e.target)) e.preventDefault(); });
 document.addEventListener('dragstart', e => { if (!e.target.closest?.('.qh')) e.preventDefault(); });
 
@@ -1270,7 +1284,6 @@ function playFromList(g, i) {
 }
 
 document.addEventListener('contextmenu', e => {
-  if (!e.target.closest('textarea')) e.preventDefault(); // the lyrics paste box keeps its own menu for Paste
   const row = e.target.closest('.main .trk[data-id]');
   if (!row) return;
   const t = lib.tracks.get(row.dataset.id);
@@ -1394,7 +1407,11 @@ document.addEventListener('click', async e => {
   const et = t.closest('[data-edittags]');
   if (et && viewRoute === 'album') { const a = lib.albumMap.get(viewId); if (a) openTagEditor(a.tracks.map(x => x.id)); return; }
   const tto = t.closest('[data-trto]');
-  if (tto) { settings.translateTo = tto.dataset.trto; saveSettings(); sfx('toggle'); refreshView(); return; }
+  if (tto) {
+    settings.translateTo = tto.dataset.trto; saveSettings(); sfx('toggle');
+    if (translatorSupported()) { try { warm('en', settings.translateTo); } catch { /* not this browser */ } }
+    refreshView(); return;
+  }
   const tp = t.closest('[data-tpick]');
   if (tp) { pickTheme(tp.dataset.tpick, null, e); return; }
   const ts = t.closest('[data-tslot]');
@@ -2324,7 +2341,8 @@ async function openArtistPhoto(name) {
 
 // ---------- translation (the browser's on-device translator; English or Indonesian) ----------
 const trCache = new Map();
-let trLoading = false;
+let trLoading = false, trPct = 0;
+const onTrProgress = loaded => { trPct = loaded; trButton(); };
 const trKey = () => (stage?.lyrics ? `${settings.translateTo}\n${romanKey()}` : '');
 async function trButton() {
   const b = stage && $('[data-s="tr"]', stage.el);
@@ -2338,7 +2356,8 @@ async function trButton() {
   }
   const st = stage.trInfo.state;
   b.hidden = st === 'same' || st === 'unsupported';
-  b.textContent = (settings.translateTo === 'id' ? 'Indonesian' : 'English') + (trLoading ? ' ·' : '');
+  // while a language downloads, the button counts it up
+  b.textContent = (settings.translateTo === 'id' ? 'Indonesian' : 'English') + (trLoading ? (trPct > 0 && trPct < 1 ? ` ${Math.round(trPct * 100)}%` : ' ·') : '');
   b.title = `Translate the lyrics into ${TARGETS[settings.translateTo]}`;
   b.classList.toggle('on', settings.translate);
 }
@@ -2351,18 +2370,24 @@ async function ensureTranslation(fromClick) {
   if (!info || info.state === 'same' || info.state === 'unsupported') return;
   if (info.state === 'download' && !fromClick) return; // waits for a click on the button
   trLoading = true; trButton();
-  let note = info.state === 'download' ? setTimeout(() => toast(`Getting ${TARGETS[settings.translateTo]} translation ready. Only the first time, then it works offline.`), 400) : 0;
+  trPct = 0;
+  if (info.state === 'download') toast(`Downloading ${TARGETS[settings.translateTo]} for translation, once. After that it works offline.`);
   try {
-    trCache.set(key, await translateLines(stage.lyrics.lines.map(l => l.text), info.source, settings.translateTo));
+    trCache.set(key, await translateLines(stage.lyrics.lines.map(l => l.text), info.source, settings.translateTo, info.steps));
     if (stage) stage.trInfo = { ...info, state: 'ready' };
-  } catch { toast('This translation is not available in this browser.'); settings.translate = false; saveSettings(); }
-  clearTimeout(note);
+  } catch {
+    // usually the download was stopped or is still going in the browser: the next click tries again
+    toast(`${TARGETS[settings.translateTo]} is not ready yet. Click ${settings.translateTo === 'id' ? 'Indonesian' : 'English'} again in a moment.`);
+    settings.translate = false; saveSettings();
+  }
   trLoading = false;
   trButton();
   if (stage?.track.id === t.id) redrawLyrics();
 }
 function toggleTranslate() {
   settings.translate = !settings.translate;
+  // start the download inside the click itself; after an await the browser would refuse it
+  if (settings.translate && stage?.lyrics) { try { warm(stage.trInfo?.source || stage.lang || 'en', settings.translateTo, onTrProgress); } catch { /* checked again below */ } }
   saveSettings();
   sfx('toggle');
   trButton();
@@ -2378,6 +2403,9 @@ function setImmersive(on, quiet = false) {
   el.classList.toggle('immersive', on);
   $('[data-s="immersive"]', el)?.setAttribute('aria-pressed', String(on));
   $('[data-s="immersive"]', el)?.classList.toggle('on', on);
+  const lb = $('[data-s="immersive"] .lbl', el);
+  if (lb) lb.textContent = on ? 'Exit immersive' : 'Immersive';
+  $('[data-s="immersive"]', el)?.setAttribute('aria-label', on ? 'Exit immersive' : 'Immersive');
   if (!quiet) { settings.immersive = on; saveSettings(); }
   // the pointer hides itself when still, so nothing is on the picture
   el.onpointermove = on ? () => { el.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => stage?.el.classList.add('idle'), 2500); } : null;
