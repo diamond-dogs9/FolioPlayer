@@ -2131,10 +2131,7 @@ function lyricsCol(t, ly) {
   else body = `<div class="viewport"><div class="list">${ly.lines.map((l, i) => `<div class="s ln" data-i="${i}">${line(l, i)}</div>`).join('')}</div></div>`;
   const off = stage?.offset || 0;
   const timing = ly?.synced ? `<span class="loff"><button class="ib" data-off="-0.5" aria-label="Lyrics earlier">−0.5</button><span class="mo" data-offv>${offLabel(off)}</span><button class="ib" data-off="0.5" aria-label="Lyrics later">+0.5</button></span>` : '';
-  const find = `<button class="textlink lfind" data-s="find">${icon.search(14)}Find other lyrics</button>`;
-  const im = ly?.synced ? `<button class="imb${settings.imLyrics ? ' on' : ''}" data-s="im" aria-pressed="${settings.imLyrics}" title="Light each word as it is sung">ImLyrics</button>` : '';
-  const drop = `<span class="dot">·</span><button class="textlink" data-s="droplyr">Remove</button>`;
-  const src = ly && stage?.lsrc ? `<div class="lsrc"><span class="lsrc-t"><span>${esc(sourceText(stage.lsrc))}</span><span class="dot">·</span>${find}${drop}</span>${im}${timing}</div>` : '';
+  const src = ly && stage?.lsrc ? `<div class="lsrc"><span class="lsrc-t"><span>${esc(sourceText(stage.lsrc))}</span></span>${timing}</div>` : '';
   const a = lib.albumMap.get(t.albumKey);
   return `<div class="lhead">${cover(a)}<div><div class="t">${esc(t.title)}</div><div class="m"><button class="lnk" data-goartist="${esc(t.artist)}">${esc(t.artist)}</button> · <button class="lnk" data-goalbum="${esc(t.albumKey)}">${esc(t.album)}</button></div></div></div><div class="eyebrow">Lyrics · ${esc(t.title)} · <button class="lnk" data-goartist="${esc(t.artist)}">${esc(t.artist)}</button></div>${body}${src}`;
 }
@@ -2162,6 +2159,7 @@ async function refreshLyrics(autoFind = true) {
   stage.offset = await getOffset(t);
   stage.lang = r.lyrics ? lyricLang(r.lyrics.lines.map(l => l.text).join('\n')) : null;
   romanButton();
+  imButton();
   stage.trInfo = null;
   trButton();
   if (stage.mode === 'lyrics') { redrawLyrics(); ensureRoman(); if (settings.translate) ensureTranslation(false); }
@@ -2196,11 +2194,15 @@ function openStage(mode = 'now') {
         <button class="ib" data-s="roman" hidden></button>
         <button class="ib" data-s="tr" hidden></button>
         <button class="ib" data-s="pladd" aria-label="Add to playlist">${icon.pladd()}<span class="lbl">Add to playlist</span></button>
-        <button class="ib" data-s="tags" aria-label="Edit tags">${icon.edit()}<span class="lbl">Tags</span></button>
+        <button class="ib" data-s="tags" aria-label="Tag editor">${icon.edit()}<span class="lbl">Tag editor</span></button>
+        <button class="ib" data-s="find" aria-label="Lyric editor">${icon.lyred()}<span class="lbl">Lyric editor</span></button>
         <button class="ib" data-s="queue" aria-label="Up next">${icon.queue()}<span class="lbl">Up next</span></button>
         <button class="ib" data-s="info" aria-label="Song info">${icon.info()}<span class="lbl">Info</span></button>
         <button class="ib" data-s="immersive" aria-label="Immersive" aria-pressed="false">${icon.immersive()}<span class="lbl">Immersive</span></button>
-        <button class="ib${mode === 'lyrics' ? ' on' : ''}" data-s="mode" aria-label="Lyrics">${icon.lyrics()}<span class="lbl">Lyrics</span></button>
+        <span class="modewrap">
+          <button class="ib${mode === 'lyrics' ? ' on' : ''}" data-s="mode" aria-label="Lyrics">${icon.lyrics()}<span class="lbl">Lyrics</span></button>
+          <button class="ib imb" data-s="im" aria-pressed="false" title="Light each word as it is sung" hidden>ImLyrics</button>
+        </span>
       </div>
     </div><div class="content"></div>`;
   layer.appendChild(el);
@@ -2379,32 +2381,55 @@ function imTimes() {
   return stage.im;
 }
 let imLine = -1;
-function paintWords(time) {
+// The audio clock moves in uneven steps (it is read when the sound card asks for more), which made the
+// words stutter. ImLyrics follows a steady clock instead, gently pulled back to the audio if they drift.
+const imClock = { base: 0, at: 0 };
+function steadyTime(audio) {
+  const now = performance.now();
+  const est = imClock.base + (now - imClock.at) / 1000;
+  if (!player.playing() || Math.abs(audio - est) > 0.12) { imClock.base = audio; imClock.at = now; return audio; }
+  imClock.base = est + (audio - est) * 0.06; imClock.at = now; // a small pull each frame, never a jump
+  return imClock.base;
+}
+const DIM = 0.45, LIFT = 0.1; // unsung words at 45%; a word rises by a tenth of its height
+const setWord = (w, b, l) => { w.style.opacity = (DIM + (1 - DIM) * b).toFixed(3); w.style.transform = l > 0.001 ? `translateY(${(-l * LIFT).toFixed(4)}em)` : ''; };
+function paintWords(audioTime) {
   const ly = stage?.lyrics, wt = imTimes();
   if (!ly || !wt) return;
+  const time = steadyTime(audioTime);
   const idx = lyricIndex(ly.lines, time);
   const list = $('.lyrics .list', stage.pane);
   if (!list) return;
-  // the line just left is set to rest, lit, in one go; only the line being sung changes each frame
   if (imLine !== idx) {
-    if (imLine >= 0) for (const w of list.children[imLine]?.querySelectorAll('.wd') || []) w.style.cssText = '';
+    // the line just left rests lit, and leaves its own layer; only the line being sung changes each frame
+    const old = list.children[imLine];
+    if (old) { old.classList.remove('imcur'); for (const w of old.querySelectorAll('.wd')) w.style.cssText = ''; }
     imLine = idx;
+    list.children[idx]?.classList.add('imcur');
     // the coming line waits unlit, so its words do not dim all at once when it starts
-    for (const w of list.children[idx + 1]?.querySelectorAll('.wd') || []) w.style.cssText = '--b:0;--l:0';
+    for (const w of list.children[idx + 1]?.querySelectorAll('.wd') || []) setWord(w, 0, 0);
   }
   const el = list.children[idx], words = wt[idx];
   if (!el || !words) return;
   const spans = el.querySelectorAll('.wd');
   for (let j = 0; j < spans.length && j < words.length; j++) {
     const [b, l] = wordState(words[j], time);
-    spans[j].style.cssText = `--b:${b.toFixed(3)};--l:${l.toFixed(3)}`;
+    setWord(spans[j], b, l);
   }
+}
+function imButton() {
+  const b = stage && $('[data-s="im"]', stage.el);
+  if (!b) return;
+  b.hidden = !(stage.mode === 'lyrics' && stage.lyrics?.synced);
+  b.classList.toggle('on', settings.imLyrics);
+  b.setAttribute('aria-pressed', String(settings.imLyrics));
 }
 function toggleIm() {
   settings.imLyrics = !settings.imLyrics;
   saveSettings();
   sfx('toggle');
   imLine = -1;
+  imButton();
   redrawLyrics();
 }
 
@@ -2663,6 +2688,7 @@ function switchStage(mode) {
   stage.el.classList.toggle('is-lyrics', mode === 'lyrics');
   $('[data-s="mode"]', stage.el).classList.toggle('on', mode === 'lyrics');
   romanButton();
+  imButton();
   trButton();
   if (mode === 'lyrics' && settings.translate) ensureTranslation(false);
   swapPane();
@@ -2799,6 +2825,8 @@ function stageGestures(el) {
 
 // ---------- Up next ----------
 let queuePanel = null;
+const QUEUE_STEP = 40;
+let queueShown = QUEUE_STEP;
 function openQueue() {
   const { el } = panel(`<div class="grab"></div>
     <div class="eyebrow">Up next</div>
@@ -2806,6 +2834,7 @@ function openQueue() {
     <div class="q"></div>
     <div class="foot"><button class="textlink" data-clear>Clear up next</button><button class="textlink" data-close>Close</button></div>`, 'queue');
   queuePanel = el;
+  queueShown = QUEUE_STEP;
   drawQueue();
   el.addEventListener('click', e => {
     const rm = e.target.closest('[data-rm]');
@@ -2813,6 +2842,7 @@ function openQueue() {
     const go = e.target.closest('[data-go]');
     if (go) { sfx('play'); jumpTo(+go.dataset.go); return; }
     if (e.target.closest('[data-clear]')) { sfx('tap'); clearUpNext(); }
+    if (e.target.closest('[data-qmore]')) { sfx('tap'); queueShown += QUEUE_STEP; drawQueue(); }
   });
 }
 
@@ -2829,9 +2859,14 @@ function drawQueue() {
       ${now ? '<span class="qnow">Playing</span>' : `<button class="ib" data-rm="${i}" aria-label="Remove">${icon.x()}</button>`}
     </div>`;
   };
-  const upcoming = player.queue.slice(player.index + 1).map((id, k) => [lib.tracks.get(id), player.index + 1 + k]).filter(([t]) => t);
+  // Only the next stretch is drawn: a whole library queued (thousands of songs, each with artwork and a
+  // drag handle) made the panel slow to open and to scroll. More is drawn when asked for.
+  const left = player.queue.length - player.index - 1;
+  const shown = Math.min(left, queueShown);
+  const upcoming = player.queue.slice(player.index + 1, player.index + 1 + shown).map((id, k) => [lib.tracks.get(id), player.index + 1 + k]).filter(([t]) => t);
   q.innerHTML = (cur ? item(cur, player.index, true) : '')
-    + (upcoming.length ? upcoming.map(([t, i]) => item(t, i, false)).join('') : '<p class="hint">Nothing after this song. Use the queue button on any song to add it.</p>');
+    + (upcoming.length ? upcoming.map(([t, i]) => item(t, i, false)).join('') : '<p class="hint">Nothing after this song. Use the queue button on any song to add it.</p>')
+    + (left > shown ? `<button class="textlink qmore" data-qmore>Show ${Math.min(QUEUE_STEP, left - shown)} more · ${plural(left, 'song')} in all</button>` : '');
   hydrateCovers(q);
   // drag a handle to reorder
   for (const h of $$('.qh', q)) {
@@ -2910,12 +2945,12 @@ function panel(html, cls = '') {
 function openFind(t, mode = 'search') {
   const { el, close } = panel(`
     <div class="eyebrow">Folio Engine</div>
-    <h2 class="s">Find lyrics</h2>
+    <h2 class="s">Lyric editor</h2>
     <label class="search big">${icon.search()}<input value="${esc(t.title + '  ' + t.artist)}" aria-label="Title and artist" spellcheck="false"></label>
     <div class="hint">${icon.globe()}Only title, artist and length leave this device</div>
     <div class="results"></div>
     <div class="paste" hidden><textarea spellcheck="false" placeholder="Paste lyrics. Lines like [01:23.45] make them synced."></textarea><button class="btn sm" data-savepaste>Save to Folio</button></div>
-    <div class="foot"><button class="textlink" data-pastemode>Paste lyrics</button><button class="textlink" data-lrc>Load a .lrc file</button><button class="textlink" data-close>Close</button></div>`, 'find');
+    <div class="foot"><button class="textlink" data-pastemode>Paste lyrics</button><button class="textlink" data-lrc>Load a .lrc file</button>${stage?.track.id === t.id && stage.lyrics ? '<button class="textlink danger" data-dropl>Remove lyrics</button>' : ''}<span class="sp"></span><button class="textlink" data-close>Close</button></div>`, 'find');
   const input = $('input', el), out = $('.results', el);
   let found = [];
   const saved = async (raw, source, ref) => {
@@ -2957,6 +2992,7 @@ function openFind(t, mode = 'search') {
         sfx('tap');
       } else saved(r.raw, 'lrclib', r.id);
     }
+    if (e.target.closest('[data-dropl]')) { close(); removeSongLyrics(); return; }
     if (e.target.closest('[data-pastemode]')) { $('.paste', el).hidden = false; out.hidden = true; $('textarea', el).focus(); sfx('tap'); }
     if (e.target.closest('[data-savepaste]')) { const v = $('textarea', el).value.trim(); if (v) saved(v, 'paste'); }
     if (e.target.closest('[data-lrc]')) { const f = await pickOne('.lrc,.txt,text/plain'); if (f) saved(await f.text(), 'lrc-file'); }

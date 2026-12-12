@@ -1,6 +1,6 @@
 {
   "name": "folioplayer",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "description": "FolioPlayer \u2014 local FLAC music player (PWA + Android)",
   "license": "UNLICENSED",

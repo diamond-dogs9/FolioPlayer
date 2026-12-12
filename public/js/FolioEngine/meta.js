@@ -463,6 +463,19 @@ export async function readGain(file) {
 }
 
 // ---------- lyrics ----------
+// Section marks left in lyrics by the people who typed them ("v1:", "[Chorus]", "Verse 2", "(x2)") are not
+// sung, so Folio leaves them out. A line that is only a mark goes; a mark in front of a line or a repeat
+// count after it is cut off. The saved lyrics are kept as they were.
+const SECTION = String.raw`(?:verse|chorus|pre[-\s]?chorus|post[-\s]?chorus|bridge|hook|intro|outro|refrain|interlude|instrumental|break(?:down)?|drop|coda|solo|rap|spoken|ad[-\s]?libs?|reff?|reffrein)`;
+const CODE = String.raw`(?:v|c|ch|pc|b|br|h|r)`; // short forms, only with a number or a colon: v1: c: pc2:
+const MARK_LINE = new RegExp(String.raw`^\s*(?:[\[(（【「]\s*${SECTION}(?:\s*\d+)?[^\])）】」]{0,24}[\])）】」]|${SECTION}(?:\s*\d+)?\s*[:：]?|${CODE}\s*\d+\s*[:：]?)\s*$`, 'i');
+const MARK_FRONT = new RegExp(String.raw`^\s*(?:[\[(（【]\s*(?:${SECTION}|${CODE})(?:\s*\d+)?\s*[\])）】]\s*[:：]?|(?:${SECTION}|${CODE})\s*\d*\s*[:：])\s*`, 'i');
+const REPEAT = /\s*[\[(（]?\s*[x×]\s*\d+\s*[\])）]?\s*$/i;
+export function cleanLyricLine(text) {
+  if (!text || MARK_LINE.test(text)) return '';
+  return text.replace(MARK_FRONT, '').replace(REPEAT, '').trim();
+}
+
 // Returns { synced: bool, lines: [{t, text}] } or null.
 export function parseLyrics(raw) {
   if (!raw || !raw.trim()) return null;
@@ -477,7 +490,9 @@ export function parseLyrics(raw) {
     // enhanced LRC: <mm:ss.xx> before each word gives the time it is sung
     const body = line.replace(/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/g, '');
     const wt = [...body.matchAll(/<(\d+):(\d+(?:\.\d+)?)>([^<]*)/g)].map(m => ({ t: parseInt(m[1]) * 60 + parseFloat(m[2]), text: m[3] })).filter(w => w.text.trim());
-    const text = line.replace(/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/g, '').replace(/<\d+:\d+(?:\.\d+)?>/g, '').trim();
+    const bare = line.replace(/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/g, '').replace(/<\d+:\d+(?:\.\d+)?>/g, '').trim();
+    const text = cleanLyricLine(bare);
+    if (bare && !text) continue; // a section mark on its own: not a line at all
     if (stamps.length) {
       synced = true;
       for (const m of stamps) {
