@@ -2,9 +2,23 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '1.9.1',
+    date: '2026-12-12',
+    tag: 'Patch · latest nightly',
+    note: 'A patch update for Windows. Android is not updated.',
+    new: [
+      'A right click in the lyrics box pastes what you copied, with no menu in between',
+    ],
+    fixed: [
+      'Immersive: buttons no longer stay hidden or half-faded after you turn it off. The Immersive and Lyrics buttons stay readable and brighten when you move the pointer',
+      'Translation keeps every part of a line: in "(words) na na na" the part after the brackets is translated too',
+      'Translating into Indonesian is much faster: a song is translated in one go and kept on this device, so it opens at once next time. Languages without a direct route to Indonesian go through English',
+      'The language download starts from your click, so the first try no longer fails in Edge. The button shows the download in percent',
+    ],
+  },
+  {
     version: '1.9.0',
     date: '2026-12-12',
-    tag: 'Latest nightly',
     note: 'Windows only. Android stays a beta and is not updated in this version.',
     new: [
       'Every album has its own page: the cover, Play, Shuffle, Add to playlist, Edit tags, the songs and more by the same artist',
