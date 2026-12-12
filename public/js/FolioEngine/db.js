@@ -1,6 +1,6 @@
-// Small IndexedDB wrapper. Stores: kv (settings, handles, state), tracks, covers, peaks, lyrics (Folio Engine).
+// Small IndexedDB wrapper. Stores: kv (settings, handles, state), tracks, covers, peaks, lyrics, plays (Folio Engine).
 const DB_NAME = 'folioplayer';
-const DB_VERSION = 2;
+const DB_VERSION = 3; // 3: plays (listening history)
 let dbp;
 
 function open() {
@@ -9,7 +9,7 @@ function open() {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
-      for (const name of ['kv', 'tracks', 'covers', 'peaks', 'lyrics']) {
+      for (const name of ['kv', 'tracks', 'covers', 'peaks', 'lyrics', 'plays']) {
         if (!db.objectStoreNames.contains(name)) db.createObjectStore(name);
       }
     };

@@ -2,6 +2,8 @@ import { loadTheme, switchTheme, applyTheme, colorsOf, contrast, fromAccent, MAX
 import { db } from './FolioEngine/db.js';
 import { lib, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, rebuild, search, searchAll, setSearchRomanizer, saveTagEdit, resetTagEdit, EDITABLE } from './FolioEngine/library.js';
 import { artistInfo, cachedArtist, setArtistPhoto, findRecordings, releaseCover } from './FolioEngine/online.js';
+import { tokenize, wordTimes, wordState } from './FolioEngine/karaoke.js';
+import * as listens from './FolioEngine/history.js';
 import { TARGETS, translatorSupported, translationState, translateLines, warm } from './FolioEngine/translate.js';
 import { player, play, toggle, next, prev, seek, playAlbum, playQueue, restore, setFades, setOption, addToQueue, playNext, removeAt, moveItem, jumpTo, clearUpNext, setShuffle, setRepeat } from './FolioEngine/player.js';
 import { parseLyrics, isAudio } from './FolioEngine/meta.js';
@@ -9,6 +11,7 @@ import { sfx, setSoundsEnabled } from './sounds.js';
 import { icon } from './icons.js';
 import { loudness, cachedLoudness, shape } from './FolioEngine/peaks.js';
 import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dictionaryLoaded, LANGS, PACKS, langLabel, packOnDevice, downloadPack, removePack, openPinyinIfPresent, NeedsPack } from './FolioEngine/romaji.js';
+import { dropLyrics, undoDrop, hiddenList, unhide, allSaved, dropByKey } from './FolioEngine/lyrics.js';
 import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './FolioEngine/lyrics.js';
 import { LIMITS, PlaylistError, playlists, createPlaylist, renamePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistItem, deletePlaylist, setPlaylistImage, clearPlaylistImage, playlistImageUrl, playlistImageNow } from './FolioEngine/playlists.js';
 import { NATIVE, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
@@ -18,7 +21,10 @@ const gsap = window.gsap;
 gsap.registerEase('cozy', gsap.parseEase('power3.out'));     // long, unhurried settle
 gsap.registerEase('drift', gsap.parseEase('power2.out'));    // things leaving go at once, then settle
 gsap.defaults({ ease: 'cozy', duration: 0.8 });
-gsap.config({ nullTargetWarn: false });
+gsap.config({ nullTargetWarn: false, force3D: false });
+// force3D off: GSAP's default moves an element on its own GPU layer during a tween and drops the layer
+// at the end, which re-draws the text and snaps it to whole pixels: the "settling" nudge and the slight
+// change of brightness in the last frame. Painted in place, the last frame is the frame that stays.
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const applyMotion = () => gsap.globalTimeline.timeScale(reduceMotion.matches ? 40 : 1);
 applyMotion();
@@ -49,7 +55,7 @@ function applyUiSize(key = uiSize()) { document.documentElement.style.fontSize =
 applyUiSize();
 
 const settings = { sounds: true, fades: true, gapless: true, replaygain: true, drop: true, dedupe: true, romaji: false, autoLyrics: false, termsAccepted: false,
-  artistInfo: true, translate: false, translateTo: (navigator.language || '').toLowerCase().startsWith('id') ? 'id' : 'en', immersive: false };
+  artistInfo: true, translate: false, translateTo: (navigator.language || '').toLowerCase().startsWith('id') ? 'id' : 'en', immersive: false, imLyrics: false };
 const isMobile = matchMedia('(max-width: 760px)');
 const saveSettings = () => db.set('kv', 'settings', { ...settings });
 
@@ -471,8 +477,8 @@ async function linkFolder(handle, root) {
 // App shell
 // =====================================================================
 const NAV = [['home', 'Home'], ['library', 'Library'], ['playlists', 'Playlists'], ['albums', 'Albums'], ['artists', 'Artists'], ['folders', 'Folders']];
-const VIEWS = ['home', 'library', 'playlists', 'albums', 'artists', 'folders', 'settings', 'album', 'artist'];
-const NAV_OF = { album: 'albums', artist: 'artists' }; // a page of its own keeps its section lit in the sidebar
+const VIEWS = ['home', 'library', 'playlists', 'albums', 'artists', 'folders', 'settings', 'album', 'artist', 'yourself'];
+const NAV_OF = { album: 'albums', artist: 'artists', yourself: 'home' }; // a page of its own keeps its section lit in the sidebar
 const hashParts = () => location.hash.replace(/^#\/?/, '').split('/');
 const route = () => { const v = hashParts()[0]; return VIEWS.includes(v) ? v : 'home'; };
 const routeId = () => { try { return decodeURIComponent(hashParts()[1] || ''); } catch { return ''; } };
@@ -630,6 +636,8 @@ function mountView(main, r) {
   main.innerHTML = `<div class="view">${renderView(r)}</div>`;
   if (r === 'playlists' && viewId) bindPlaylistMoves($('.songs', main));
   if (r === 'artist' && viewId) fillArtist(viewId);
+  if (r === 'yourself') fillYourself();
+  if (r === 'home') fillYouTeaser();
   hydrateCovers(main);
   updateTrackHighlights();
   if (r === 'settings') refreshEngineRows();
@@ -639,6 +647,10 @@ function mountView(main, r) {
 async function refreshEngineRows() {
   const c = $('[data-savedcount]');
   if (c) { const n = await savedCount(); c.textContent = n ? `${plural(n, 'song')} saved on this device` : 'None yet. Find lyrics saves them here'; }
+  const h = $('[data-hiddencount]');
+  if (h) { const n = (await hiddenList()).length; h.textContent = n ? `${plural(n, 'song')} without lyrics, by your choice` : 'None. Remove lyrics from a song in Lyrics'; }
+  const p = $('[data-playcount]');
+  if (p) { const n = await listens.playCount(); p.textContent = n ? `${plural(n, 'listen')} counted for Yourself` : 'Nothing counted yet'; }
 }
 function pickOne(accept) {
   return new Promise(r => {
@@ -672,6 +684,7 @@ function renderView(r) {
     case 'settings': return viewSettings(viewId);
     case 'album': return viewAlbum(viewId);
     case 'artist': return viewArtist(viewId);
+    case 'yourself': return viewYourself();
     default: return viewHome();
   }
 }
@@ -717,7 +730,7 @@ function viewHome() {
     const recent = lib.albums.slice().sort((x, y) => (y.addedAt || 0) - (x.addedAt || 0)).slice(0, 10);
     return `${head('Pick up where you left off')}
       ${recent.length ? `<p class="empty" data-in style="margin-bottom:28px">Nothing started yet. Albums you leave halfway will wait here.</p>
-      <div class="grid">${recent.map(a => `<button class="card" data-in data-startalbum="${esc(a.key)}">${cover(a)}<div class="t">${esc(a.title)}</div><div class="m num">${esc(a.artist)}${res(a) ? ' · ' + res(a) : ''}</div></button>`).join('')}</div>` : emptyLibrary()}`;
+      <div class="grid">${recent.map(a => `<button class="card" data-in data-startalbum="${esc(a.key)}">${cover(a)}<div class="t">${esc(a.title)}</div><div class="m num">${esc(a.artist)}${res(a) ? ' · ' + res(a) : ''}</div></button>`).join('')}</div>${youTeaser()}` : emptyLibrary()}`;
   }
   return `${head('Pick up where you left off')}
     <div class="resume">${started.map(({ a, p }) => {
@@ -730,7 +743,77 @@ function viewHome() {
         <div class="m num">Track ${p.i + 1} of ${a.tracks.length} · ${mins(a.duration - before)} min left</div>
       </button>`;
     }).join('')}</div>
-    <div class="section-note" data-in>Started, not finished · ${plural(started.length, 'album')}</div>`;
+    <div class="section-note" data-in>Started, not finished · ${plural(started.length, 'album')}</div>${youTeaser()}`;
+}
+
+// ---------- Yourself: your listening, counted by Folio Engine on this device ----------
+const hm = ms => { const m = Math.round(ms / 60000); return ms > 0 && m < 1 ? 'under 1 min' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`; };
+const PERIODS = [['week', 'This week'], ['month', 'This month'], ['year', 'This year'], ['all', 'All time']];
+const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+let youPeriod = 'week';
+const youTeaser = () => `<a class="youcard" data-in href="#/yourself" data-youteaser><div class="grow"><div class="eyebrow">Yourself</div><div class="yt" data-yt><span class="skel" style="width:12rem"></span></div><div class="m" data-ym>Your listening, counted on this device</div></div><span class="go">Open${icon.left(16)}</span></a>`;
+async function fillYouTeaser() {
+  const el = $('[data-youteaser]');
+  if (!el) return;
+  const s = listens.stats(await listens.allPlays(), 'week');
+  if (!el.isConnected) return;
+  $('[data-yt]', el).textContent = s.ms ? `${hm(s.ms)} this week` : 'Nothing counted yet this week';
+  $('[data-ym]', el).textContent = s.topArtists[0] ? `Most played: ${s.topArtists[0].name} · ${plural(s.plays, 'play')} in all` : 'Play anything and Yourself starts counting';
+}
+function viewYourself() {
+  return `${head('Yourself')}
+    <div class="youbar" data-in><div class="seg" role="group" aria-label="Period">${PERIODS.map(([k, l]) => `<button class="${youPeriod === k ? 'on' : ''}" data-yp="${k}" aria-pressed="${youPeriod === k}">${l}</button>`).join('')}</div><span class="m" data-since></span></div>
+    <div class="you" data-you><div class="skel-lines"><span class="skel"></span><span class="skel"></span><span class="skel" style="width:60%"></span></div></div>`;
+}
+const pctChange = (a, b) => (b ? Math.round(((a - b) / b) * 100) : null);
+function barsHTML(vals, labels, cls, short = labels) {
+  const max = Math.max(...vals, 1), top = vals.indexOf(Math.max(...vals));
+  return `<div class="ybars ${cls}">${vals.map((v, i) => `<div class="yb${i === top && v ? ' top' : ''}" title="${esc(labels[i])}: ${hm(v)}"><i style="transform:scaleY(${(v / max).toFixed(3)})"></i><span>${esc(short[i])}</span></div>`).join('')}</div>`;
+}
+function rankHTML(items, row) {
+  if (!items.length) return '<p class="m">Nothing yet</p>';
+  const max = items[0].ms || 1;
+  return `<ol class="yrank">${items.map((x, i) => `<li>${row(x)}<span class="ybar"><i style="transform:scaleX(${(x.ms / max).toFixed(3)})"></i></span><span class="m num">${hm(x.ms)} · ${plural(x.plays, 'play')}</span></li>`).join('')}</ol>`;
+}
+async function fillYourself() {
+  const box = $('[data-you]');
+  if (!box) return;
+  const all = await listens.allPlays();
+  const s = listens.stats(all, youPeriod);
+  if (!box.isConnected) return;
+  const since = $('[data-since]');
+  if (since) since.textContent = s.since ? `Counting since ${new Date(s.since).toLocaleDateString(undefined, { day: 'numeric', month: 'long', year: 'numeric' })} · only on this device` : 'Counting starts with the next song you play · only on this device';
+  if (!s.sessions) {
+    box.innerHTML = `<p class="empty" data-in>${all.length ? `Nothing played ${PERIODS.find(p => p[0] === youPeriod)[1].toLowerCase()} yet.` : 'Play some music and Yourself fills in: time listened, top songs, artists and albums, when you listen, and more.'}</p>`;
+    return;
+  }
+  const ch = s.prevMs != null ? pctChange(s.ms, s.prevMs) : null;
+  const prevName = { week: 'last week', month: 'last month', year: 'last year' }[youPeriod];
+  const busyH = s.clock.indexOf(Math.max(...s.clock));
+  const hourLbl = h => new Date(2000, 0, 1, h).toLocaleTimeString(undefined, { hour: 'numeric' });
+  const albumCard = a => { const al = lib.albumMap.get(a.albumKey); return `<a class="card" href="${al ? albumHref(al) : '#/albums'}">${cover(al)}<div class="t">${esc(a.album || 'Unknown album')}</div><div class="m num">${esc(a.artist || '')} · ${hm(a.ms)}</div></a>`; };
+  box.innerHTML = `
+    <section class="yhero" data-in>
+      <div class="ybig num">${hm(s.ms)}</div>
+      <div class="m">listened${ch != null && prevName ? ` · ${ch >= 0 ? '+' : ''}${ch}% vs ${prevName} (${hm(s.prevMs)})` : ''}</div>
+      <div class="yline num">${plural(s.plays, 'play')} · ${plural(s.songs, 'song')} · ${plural(s.artists, 'artist')} · ${plural(s.activeDays, 'day')} with music</div>
+    </section>
+    <div class="ystats" data-in>
+      <div class="ys"><div class="m">Day streak</div><div class="v num">${s.streak}</div><div class="m">${s.bestStreak > s.streak ? `longest here ${s.bestStreak}` : 'days in a row'}</div></div>
+      <div class="ys"><div class="m">Busiest day</div><div class="v num">${s.busiestDay ? new Date(s.busiestDay[0]).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) : '–'}</div><div class="m">${s.busiestDay ? hm(s.busiestDay[1]) : ''}</div></div>
+      <div class="ys"><div class="m">New to you</div><div class="v num">${s.newArtists}</div><div class="m">${s.newArtists === 1 ? 'artist' : 'artists'} · ${plural(s.newSongs, 'new song')}</div></div>
+      <div class="ys"><div class="m">Lossless</div><div class="v num">${Math.round(s.lossless * 100)}%</div><div class="m">of the time · ${Math.round(s.hires * 100)}% hi-res</div></div>
+    </div>
+    <section class="ysec" data-in><h2 class="sh2">Top songs</h2>${rankHTML(s.topSongs, x => `<span class="tt"><span>${esc(x.title)}</span><small>${esc(x.artist)}</small></span>`)}</section>
+    <section class="ysec" data-in><h2 class="sh2">Top artists</h2>${rankHTML(s.topArtists, x => `<a class="tt" href="${artistHref(x.name)}"><span>${esc(x.name)}</span></a>`)}</section>
+    <section class="ysec" data-in><h2 class="sh2">Top albums</h2><div class="grid ygrid">${s.topAlbums.map(albumCard).join('')}</div></section>
+    <section class="ysec" data-in><h2 class="sh2">When you listen</h2><p class="m">Most around ${hourLbl(busyH)}, and most on ${WEEKDAYS[s.week.indexOf(Math.max(...s.week))]}s</p>
+      ${barsHTML(s.clock, s.clock.map((_, h) => hourLbl(h)), 'clock')}
+      ${barsHTML(s.week, WEEKDAYS, 'week', WEEKDAYS.map(d => d.slice(0, 3)))}</section>
+    ${s.decades.length ? `<section class="ysec" data-in><h2 class="sh2">By decade</h2>${rankHTML(s.decades.map(([d, ms]) => ({ d, ms, plays: s.sessions && 0 })).sort((a, b) => b.ms - a.ms), x => `<span class="tt"><span>${x.d}s</span></span>`).replace(/ · 0 plays/g, '')}</section>` : ''}
+    ${s.first ? `<p class="section-note" data-in>${PERIODS.find(p => p[0] === youPeriod)[1]} began with ${esc(s.first.title)} by ${esc(s.first.artist)}</p>` : ''}`;
+  hydrateCovers(box);
+  gsap.from($$('[data-in]', box), { autoAlpha: 0, y: 12, stagger: 0.04, duration: 0.8 });
 }
 
 function viewLibrary() {
@@ -1125,13 +1208,18 @@ function viewSettings(sub) {
       <div class="set"><div class="grow"><div class="t">Drag and drop</div><div class="m">Drop FLAC files onto the window to add them</div></div>${toggleBtn('drop', settings.drop)}</div>
       <div class="set"><div class="grow"><div class="t">Hide duplicates</div><div class="m dup">${dupLine}</div></div>${toggleBtn('dedupe', settings.dedupe)}</div>`)}
     ${sgroup('Lyrics', `
-      <div class="set"><div class="grow"><div class="t">Saved lyrics</div><div class="m" data-savedcount>Counting…</div></div><button class="btn ghost sm" data-set="import">Import</button><button class="btn ghost sm" data-set="export">Export</button></div>
       <div class="set"><div class="grow"><div class="t">Artist info</div><div class="m">${settings.artistInfo ? 'On: an artist page looks up a photo and a short introduction (MusicBrainz and Wikipedia), kept on this device' : 'Off: artist pages show only your music'}</div></div>${toggleBtn('artistInfo', settings.artistInfo)}</div>
       <div class="set"><div class="grow"><div class="t">Find lyrics automatically</div><div class="m">${settings.autoLyrics ? 'On: songs without lyrics are looked up when you open Lyrics' : 'Off: search only when you tap Find lyrics'}</div></div>${toggleBtn('autoLyrics', settings.autoLyrics)}</div>
       <div class="set order"><div class="grow"><div class="t">Where lyrics come from</div>
         <ol><li>Tags inside the file</li><li>A .lrc file next to the song</li><li>Saved in Folio Engine</li><li>Find online, only when you ask</li></ol>
         <div class="m">When two exist, synced lyrics win over plain ones.</div></div></div>`,
       NATIVE ? 'Kept by Folio Engine M, the phone side of Folio Engine. Move saved lyrics to and from your PC with Export and Import.' : 'Kept by Folio Engine on this device. Folio Engine M on Android uses the same lyrics: move them with Export and Import.')}
+    ${sgroup('Folio Engine', `
+      <div class="set"><div class="grow"><div class="t">Saved lyrics</div><div class="m" data-savedcount>Counting…</div></div><button class="btn ghost sm" data-set="import">Import</button><button class="btn ghost sm" data-set="export">Export</button><button class="btn ghost sm" data-eng="lyrics">Manage</button></div>
+      <div class="set"><div class="grow"><div class="t">Removed lyrics</div><div class="m" data-hiddencount>Counting…</div></div><button class="btn ghost sm" data-eng="hidden">Manage</button></div>
+      <div class="set"><div class="grow"><div class="t">Tag editor</div><div class="m" data-tagcount>${lib.edits?.size ? `${plural(lib.edits.size, 'song')} with your own tags` : 'No changes yet. Edit tags from a song, an album or Now Playing'}</div></div><button class="btn ghost sm" data-eng="tags">Manage</button></div>
+      <div class="set"><div class="grow"><div class="t">Listening history</div><div class="m" data-playcount>Counting…</div></div><a class="btn ghost sm" href="#/yourself">Yourself</a><button class="btn ghost sm" data-eng="history">Clear</button></div>`,
+      'Folio Engine keeps your lyrics, tag changes and listening history on this device. Your music files are never changed.')}
     ${sgroup('Language', `
       <div class="set"><div class="grow"><div class="t">Lyrics in Latin letters</div><div class="m">Lyrics in another script also shown in Latin letters, under each line. The button in Lyrics turns it on and off too</div></div>${toggleBtn('romaji', settings.romaji)}</div>
       <div class="set"><div class="grow"><div class="t">Translate lyrics</div><div class="m">${translatorSupported() ? 'Shown under each line, made on this device by the browser. The button in Lyrics turns it on and off' : 'Needs Chrome 138 or Edge 148 or newer on a computer'}</div></div>
@@ -1406,6 +1494,10 @@ document.addEventListener('click', async e => {
   if (t.closest('[data-aphotoset]')) { openArtistPhoto(viewId); return; }
   const et = t.closest('[data-edittags]');
   if (et && viewRoute === 'album') { const a = lib.albumMap.get(viewId); if (a) openTagEditor(a.tracks.map(x => x.id)); return; }
+  const eng = t.closest('[data-eng]');
+  if (eng) { sfx('tap'); openEngineList(eng.dataset.eng); return; }
+  const yp = t.closest('[data-yp]');
+  if (yp) { youPeriod = yp.dataset.yp; sfx('toggle'); $$('[data-yp]').forEach(b => { b.classList.toggle('on', b === yp); b.setAttribute('aria-pressed', String(b === yp)); }); fillYourself(); return; }
   const tto = t.closest('[data-trto]');
   if (tto) {
     settings.translateTo = tto.dataset.trto; saveSettings(); sfx('toggle');
@@ -1835,7 +1927,7 @@ function paint() {
   }
   if (stage) {
     $$('.wave', stage.el).forEach(w => paintWave(w, p));
-    if (stage.mode === 'lyrics') paintLyrics(time);
+    if (stage.mode === 'lyrics') { paintLyrics(time); if (settings.imLyrics) paintWords(time - (stage.offset || 0)); }
   }
 }
 
@@ -1862,9 +1954,12 @@ function flight(fromEl, toEl, { duration = 0.9, ease = 'cozy' } = {}) {
   const rB = parseFloat(getComputedStyle(toEl).borderTopLeftRadius) || 0;
   ghost.style.width = `${W}px`;
   ghost.style.height = `${H}px`;
+  // the picture is placed on whole device pixels, as the browser places the real one, so the hand-over
+  // shows the same pixels and not a re-sampled copy a fraction of a pixel off
+  const dpr = devicePixelRatio || 1, px = v => Math.round(v * dpr) / dpr;
   const put = (x, y, w, h, r) => {
     const sx = w / W, sy = h / H;
-    ghost.style.transform = `translate(${x}px,${y}px) scale(${sx},${sy})`;
+    ghost.style.transform = `translate(${px(x)}px,${px(y)}px) scale(${sx},${sy})`;
     ghost.style.borderRadius = `${r / sx}px / ${r / sy}px`;
   };
   put(a.left, a.top, a.width, a.height, rA);
@@ -2026,15 +2121,20 @@ function npHTML(t, a) {
 function lyricsCol(t, ly) {
   const rm = settings.romaji && ly ? romanCache.get(ly.lines.map(l => l.text).join('\n')) : null;
   const tr = settings.translate && ly ? trCache.get(trKey()) : null;
-  const line = (l, i) => `<span class="o">${esc(l.text)}</span>${rm?.[i] ? `<span class="rm">${esc(rm[i])}</span>` : ''}${tr?.[i] && tr[i] !== l.text ? `<span class="tl">${esc(tr[i])}</span>` : ''}`;
+  const words = settings.imLyrics && ly?.synced ? imTimes() : null;
+  const oText = (l, i) => words?.[i] ? words[i].map((w, j) => `<span class="wd" data-w="${j}">${esc(w.text)}</span>${esc(w.tail)}`).join('') : esc(l.text);
+  const line = (l, i) => `<span class="o">${oText(l, i)}</span>${rm?.[i] ? `<span class="rm">${esc(rm[i])}</span>` : ''}${tr?.[i] && tr[i] !== l.text ? `<span class="tl">${esc(tr[i])}</span>` : ''}`;
   let body;
-  if (!ly) body = `<div class="none"><h2 class="s">There's no lyrics, I know you recognized the lyric :)</h2><p>Lyrics are read from the file's metadata. This one has none.</p><button class="btn ghost sm" data-s="find">${icon.search()}Find lyrics</button></div>`;
+  if (!ly && stage?.lsrc?.hidden) body = `<div class="none"><h2 class="s">Lyrics removed</h2><p>Folio Engine will not look for them again on its own. Find lyrics brings them back.</p><button class="btn ghost sm" data-s="find">${icon.search()}Find lyrics</button></div>`;
+  else if (!ly) body = `<div class="none"><h2 class="s">There's no lyrics, I know you recognized the lyric :)</h2><p>Lyrics are read from the file's metadata. This one has none.</p><button class="btn ghost sm" data-s="find">${icon.search()}Find lyrics</button></div>`;
   else if (!ly.synced) body = `<div class="free">${ly.lines.map((l, i) => `<div class="s ln">${line(l, i)}</div>`).join('')}</div>`;
   else body = `<div class="viewport"><div class="list">${ly.lines.map((l, i) => `<div class="s ln" data-i="${i}">${line(l, i)}</div>`).join('')}</div></div>`;
   const off = stage?.offset || 0;
   const timing = ly?.synced ? `<span class="loff"><button class="ib" data-off="-0.5" aria-label="Lyrics earlier">−0.5</button><span class="mo" data-offv>${offLabel(off)}</span><button class="ib" data-off="0.5" aria-label="Lyrics later">+0.5</button></span>` : '';
   const find = `<button class="textlink lfind" data-s="find">${icon.search(14)}Find other lyrics</button>`;
-  const src = ly && stage?.lsrc ? `<div class="lsrc"><span class="lsrc-t"><span>${esc(sourceText(stage.lsrc))}</span><span class="dot">·</span>${find}</span>${timing}</div>` : '';
+  const im = ly?.synced ? `<button class="imb${settings.imLyrics ? ' on' : ''}" data-s="im" aria-pressed="${settings.imLyrics}" title="Light each word as it is sung">ImLyrics</button>` : '';
+  const drop = `<span class="dot">·</span><button class="textlink" data-s="droplyr">Remove</button>`;
+  const src = ly && stage?.lsrc ? `<div class="lsrc"><span class="lsrc-t"><span>${esc(sourceText(stage.lsrc))}</span><span class="dot">·</span>${find}${drop}</span>${im}${timing}</div>` : '';
   const a = lib.albumMap.get(t.albumKey);
   return `<div class="lhead">${cover(a)}<div><div class="t">${esc(t.title)}</div><div class="m"><button class="lnk" data-goartist="${esc(t.artist)}">${esc(t.artist)}</button> · <button class="lnk" data-goalbum="${esc(t.albumKey)}">${esc(t.album)}</button></div></div></div><div class="eyebrow">Lyrics · ${esc(t.title)} · <button class="lnk" data-goartist="${esc(t.artist)}">${esc(t.artist)}</button></div>${body}${src}`;
 }
@@ -2053,7 +2153,7 @@ async function refreshLyrics(autoFind = true) {
   const t = stage.track;
   const r = await resolveLyrics(t);
   if (stage?.track.id !== t.id) return;
-  if (!r.lyrics && autoFind && settings.autoLyrics && navigator.onLine) {
+  if (!r.lyrics && !r.hidden && autoFind && settings.autoLyrics && navigator.onLine) {
     const hit = await getExact(t);
     if (hit) { await saveLyrics(t, hit.raw, 'lrclib', hit.id); return refreshLyrics(false); }
   }
@@ -2139,6 +2239,8 @@ function wireStage(grow = true) {
       if (a === 'queue') openQueue();
       if (a === 'roman') toggleRoman();
       if (a === 'tr') toggleTranslate();
+      if (a === 'im') toggleIm();
+      if (a === 'droplyr') removeSongLyrics();
       if (a === 'tags') openTagEditor([stage.track.id]);
       if (a === 'immersive') { sfx('toggle'); setImmersive(!stage.el.classList.contains('immersive')); }
       if (a === 'info') openInfo(stage.track);
@@ -2232,6 +2334,92 @@ function redrawLyrics() {
   });
 }
 
+// ---------- Folio Engine lists in Settings: saved and removed lyrics, tag changes, history ----------
+async function openEngineList(kind) {
+  if (kind === 'history') {
+    const { el, close } = panel(`<div class="eyebrow">Folio Engine</div><h2 class="s">Clear listening history?</h2>
+      <p class="m">Yourself starts again from zero. This cannot be undone.</p>
+      <div class="foot"><span class="sp"></span><button class="textlink" data-close>Cancel</button><button class="btn sm" data-ok>Clear history</button></div>`, 'plpanel');
+    $('[data-ok]', el).onclick = async () => { await listens.clearHistory(); sfx('done'); toast('Listening history cleared'); close(); refreshEngineRows(); };
+    return;
+  }
+  const rowsFor = async () => {
+    if (kind === 'lyrics') return (await allSaved()).sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0)).map(e => ({ key: e.key, t: e.title, m: `${e.artist} · ${e.synced ? 'synced' : 'plain'} · ${e.source === 'lrclib' ? 'from LRCLIB' : e.source === 'paste' ? 'pasted' : 'imported'}`, act: 'Remove', info: e }));
+    if (kind === 'hidden') return (await hiddenList()).map(e => ({ key: e.key, t: e.title || 'Unknown song', m: `${e.artist || ''}${e.inFile ? ' · lyrics in the file, hidden' : ''}`, act: 'Show again' }));
+    return [...lib.edits.keys()].map(id => lib.tracks.get(id)).filter(Boolean).map(tr => ({ key: tr.id, t: tr.title, m: `${tr.artist} · ${tr.album}`, act: 'Back to file’s tags' }));
+  };
+  const title = { lyrics: 'Saved lyrics', hidden: 'Removed lyrics', tags: 'Tag editor' }[kind];
+  const note = { lyrics: 'Found, pasted or imported. Removing one also stops it being looked up again on its own.', hidden: 'Songs whose lyrics you removed. Show again brings back the file’s own lyrics, or lets Folio look them up.', tags: 'Songs with tags you changed. Going back shows the tags inside the file again.' }[kind];
+  const { el } = panel(`<div class="eyebrow">Folio Engine</div><h2 class="s">${title}</h2><p class="m">${note}</p><div class="englist" data-list></div><div class="foot"><span class="sp"></span><button class="textlink" data-close>Close</button></div>`, 'plpanel');
+  let rows = [];
+  const draw = async () => {
+    rows = await rowsFor();
+    $('[data-list]', el).innerHTML = rows.length ? rows.map((r, i) => `<div class="engrow"><span class="tt"><span>${esc(r.t)}</span><small>${esc(r.m)}</small></span><button class="textlink" data-row="${i}">${esc(r.act)}</button></div>`).join('') : '<p class="m">Nothing here</p>';
+  };
+  draw();
+  el.addEventListener('click', async e => {
+    const b = e.target.closest('[data-row]');
+    if (!b) return;
+    const r = rows[+b.dataset.row];
+    if (kind === 'lyrics') await dropByKey(r.key, r.info);
+    if (kind === 'hidden') await unhide(r.key);
+    if (kind === 'tags') { await resetTagEdit([r.key]); afterTagChange(); }
+    sfx('tap');
+    await draw();
+    refreshEngineRows();
+    if (stage) refreshLyrics(false);
+  });
+}
+
+// ---------- ImLyrics: each word lights and rises as it is sung ----------
+function imTimes() {
+  const ly = stage?.lyrics;
+  if (!ly?.synced) return null;
+  if (stage.imFor !== ly) { stage.imFor = ly; stage.im = wordTimes(ly.lines, stage.lang); }
+  return stage.im;
+}
+let imLine = -1;
+function paintWords(time) {
+  const ly = stage?.lyrics, wt = imTimes();
+  if (!ly || !wt) return;
+  const idx = lyricIndex(ly.lines, time);
+  const list = $('.lyrics .list', stage.pane);
+  if (!list) return;
+  // the line just left is set to rest, lit, in one go; only the line being sung changes each frame
+  if (imLine !== idx) {
+    if (imLine >= 0) for (const w of list.children[imLine]?.querySelectorAll('.wd') || []) w.style.cssText = '';
+    imLine = idx;
+    // the coming line waits unlit, so its words do not dim all at once when it starts
+    for (const w of list.children[idx + 1]?.querySelectorAll('.wd') || []) w.style.cssText = '--b:0;--l:0';
+  }
+  const el = list.children[idx], words = wt[idx];
+  if (!el || !words) return;
+  const spans = el.querySelectorAll('.wd');
+  for (let j = 0; j < spans.length && j < words.length; j++) {
+    const [b, l] = wordState(words[j], time);
+    spans[j].style.cssText = `--b:${b.toFixed(3)};--l:${l.toFixed(3)}`;
+  }
+}
+function toggleIm() {
+  settings.imLyrics = !settings.imLyrics;
+  saveSettings();
+  sfx('toggle');
+  imLine = -1;
+  redrawLyrics();
+}
+
+// ---------- removing lyrics ----------
+// Lyrics that were found, pasted or loaded are deleted; lyrics inside the file or in a .lrc next to it are hidden,
+// because Folio Engine does not change your files. Either way the song is not looked up again on its own.
+async function removeSongLyrics() {
+  const t = stage?.track;
+  if (!t) return;
+  const before = await dropLyrics(t);
+  sfx('tap');
+  toast('Lyrics removed', 'Undo', async () => { await undoDrop(t, before); if (stage?.track.id === t.id) refreshLyrics(false); });
+  if (stage?.track.id === t.id) refreshLyrics(false);
+}
+
 // ---------- tag editor ----------
 // By hand, or filled from MusicBrainz. Changes are kept by Folio Engine over the file's own tags;
 // the audio files are not rewritten.
@@ -2245,8 +2433,8 @@ function openTagEditor(ids) {
   let newCover = null; // a new cover Blob, when one is chosen
   const f = (k, label, v, attrs = '') => `<label class="tfield${k === 'track' || k === 'disc' || k === 'year' ? ' short' : ''}"><span class="lbl">${label}</span><input class="field" data-tag="${k}" value="${esc(v ?? '')}" ${attrs} autocomplete="off" spellcheck="false"></label>`;
   const { el, close } = panel(`
-    <div class="eyebrow">${many ? `Album · ${plural(ids.length, 'song')}` : 'Song'}</div>
-    <h2 class="s">Edit tags</h2>
+    <div class="eyebrow">Folio Engine · ${many ? `album, ${plural(ids.length, 'song')}` : 'song'}</div>
+    <h2 class="s">Tag editor</h2>
     <div class="tedit">
       <button class="tcover" data-tcover aria-label="Choose a cover">${cover(album)}</button>
       <div class="tfields">
@@ -2856,6 +3044,11 @@ function showEnd(album) {
 // Player events
 // =====================================================================
 player.addEventListener('track', () => { updateDock(); updateTrackHighlights(); refreshStageTrack(); lastSec = -1; kick(); });
+// Folio Engine keeps what you listen to, for Yourself on Home (only on this device)
+player.addEventListener('track', () => listens.begin(player.current()));
+setInterval(() => listens.tick(player.playing()), 1000);
+addEventListener('pagehide', () => listens.flush());
+document.addEventListener('visibilitychange', () => { if (document.hidden) listens.flush(); });
 player.addEventListener('state', () => { syncPP(); updateDock(); kick(); });
 player.addEventListener('seek', kick);
 player.addEventListener('albumend', e => { const wasOpen = !!stage; if (stage) requestClose(stage.mode === 'lyrics' ? 2 : 1); setTimeout(() => showEnd(e.detail), wasOpen ? 800 : 0); });
