@@ -1,6 +1,8 @@
 import { loadTheme, switchTheme, applyTheme, colorsOf, contrast, fromAccent, MAX_CUSTOM, BASE } from './theme.js'; // first: the theme is set before anything is drawn
 import { db } from './FolioEngine/db.js';
-import { lib, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, rebuild, search, searchAll, setSearchRomanizer } from './FolioEngine/library.js';
+import { lib, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, rebuild, search, searchAll, setSearchRomanizer, saveTagEdit, resetTagEdit, EDITABLE } from './FolioEngine/library.js';
+import { artistInfo, cachedArtist, setArtistPhoto, findRecordings, releaseCover } from './FolioEngine/online.js';
+import { TARGETS, translatorSupported, translationState, translateLines } from './FolioEngine/translate.js';
 import { player, play, toggle, next, prev, seek, playAlbum, playQueue, restore, setFades, setOption, addToQueue, playNext, removeAt, moveItem, jumpTo, clearUpNext, setShuffle, setRepeat } from './FolioEngine/player.js';
 import { parseLyrics, isAudio } from './FolioEngine/meta.js';
 import { sfx, setSoundsEnabled } from './sounds.js';
@@ -46,7 +48,8 @@ const uiSize = () => (UI_SIZES[localStorage.getItem('folio.size')] ? localStorag
 function applyUiSize(key = uiSize()) { document.documentElement.style.fontSize = UI_SIZES[key] === 1 ? '' : `${16 * UI_SIZES[key]}px`; }
 applyUiSize();
 
-const settings = { sounds: true, fades: true, gapless: true, replaygain: true, drop: true, dedupe: true, romaji: false, autoLyrics: false, termsAccepted: false };
+const settings = { sounds: true, fades: true, gapless: true, replaygain: true, drop: true, dedupe: true, romaji: false, autoLyrics: false, termsAccepted: false,
+  artistInfo: true, translate: false, translateTo: (navigator.language || '').toLowerCase().startsWith('id') ? 'id' : 'en', immersive: false };
 const isMobile = matchMedia('(max-width: 760px)');
 const saveSettings = () => db.set('kv', 'settings', { ...settings });
 
@@ -454,7 +457,8 @@ async function linkFolder(handle, root) {
 // App shell
 // =====================================================================
 const NAV = [['home', 'Home'], ['library', 'Library'], ['playlists', 'Playlists'], ['albums', 'Albums'], ['artists', 'Artists'], ['folders', 'Folders']];
-const VIEWS = ['home', 'library', 'playlists', 'albums', 'artists', 'folders', 'settings'];
+const VIEWS = ['home', 'library', 'playlists', 'albums', 'artists', 'folders', 'settings', 'album', 'artist'];
+const NAV_OF = { album: 'albums', artist: 'artists' }; // a page of its own keeps its section lit in the sidebar
 const hashParts = () => location.hash.replace(/^#\/?/, '').split('/');
 const route = () => { const v = hashParts()[0]; return VIEWS.includes(v) ? v : 'home'; };
 const routeId = () => { try { return decodeURIComponent(hashParts()[1] || ''); } catch { return ''; } };
@@ -589,7 +593,7 @@ async function showView(r, first = false) {
   const id = routeId();
   const main = $('.main');
   if (!main) return;
-  movePill(r, first);
+  movePill(NAV_OF[r] || r, first);
   const old = main.firstElementChild;
   if (old && !first) {
     await gsap.to(old, { autoAlpha: 0, y: -8, duration: 0.3, ease: 'drift', overwrite: true });
@@ -611,6 +615,7 @@ function mountView(main, r) {
   main.classList.remove('measured');
   main.innerHTML = `<div class="view">${renderView(r)}</div>`;
   if (r === 'playlists' && viewId) bindPlaylistMoves($('.songs', main));
+  if (r === 'artist' && viewId) fillArtist(viewId);
   hydrateCovers(main);
   updateTrackHighlights();
   if (r === 'settings') refreshEngineRows();
@@ -651,6 +656,8 @@ function renderView(r) {
     case 'folders': return viewFolders();
     case 'playlists': return viewId ? viewPlaylist(viewId) : viewPlaylists();
     case 'settings': return viewSettings(viewId);
+    case 'album': return viewAlbum(viewId);
+    case 'artist': return viewArtist(viewId);
     default: return viewHome();
   }
 }
@@ -958,6 +965,100 @@ function openPlaylistEdit(p) {
   setTimeout(() => name.focus(), 250);
 }
 
+// ---------- album and artist pages ----------
+const albumHref = a => '#/album/' + encodeURIComponent(a.key);
+const artistHref = name => '#/artist/' + encodeURIComponent(name);
+const artistOf = name => lib.artists.find(ar => ar.name === name) || lib.artists.find(ar => fold(ar.name) === fold(name));
+const fold = s => String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+const shuffled = ids => { const a = ids.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const albumCard = a => `<a class="card" data-in href="${albumHref(a)}">${cover(a)}<div class="t">${esc(a.title)}</div><div class="m num">${a.year ? esc(a.year) + ' · ' : ''}${plural(a.tracks.length, 'track')}</div></a>`;
+
+function viewAlbum(key) {
+  const a = lib.albumMap.get(key);
+  if (!a) return `${head('Albums')}<p class="empty" data-in>This album is not in your library now. <a href="#/albums">See all albums</a>.</p>`;
+  const g = addList(a.tracks, { type: 'album', key: a.key });
+  const by = artistOf(a.artist);
+  const more = by ? by.albums.filter(x => x.key !== a.key) : [];
+  const fmts = [...new Set(a.tracks.map(t => t.format).filter(Boolean))].join(', ');
+  return `<div class="hero" data-in>
+      <div class="hart">${cover(a)}</div>
+      <div class="hinfo">
+        <a class="textlink back" href="#/albums">${icon.left(14)}Albums</a>
+        <h1 class="s title">${esc(a.title)}</h1>
+        <a class="hby" href="${artistHref(a.artist)}">${esc(a.artist)}</a>
+        <div class="m num">${a.year ? esc(a.year) + ' · ' : ''}${plural(a.tracks.length, 'track')} · ${mins(a.duration)} min${res(a) ? ' · ' + res(a) : fmts ? ' · ' + esc(fmts) : ''}</div>
+        <div class="placts">
+          <button class="btn sm" data-playgroup="${g}">${icon.play(16)}Play</button>
+          <button class="btn ghost sm" data-shufflegroup="${g}">${icon.shuffle(16)}Shuffle</button>
+          <button class="btn ghost sm" data-pladdgroup="${g}">${icon.pladd(16)}Add to playlist</button>
+          <button class="btn ghost sm" data-edittags="album">${icon.edit(16)}Edit tags</button>
+        </div>
+      </div>
+    </div>
+    <div class="songs">${a.tracks.map((t, i) => rowHTML(t, g, i, { no: t.track || i + 1, sub: t.artist !== a.artist ? t.artist : '' })).join('')}</div>
+    ${more.length ? `<h2 class="sh2" data-in>More by ${esc(a.artist)}</h2><div class="grid">${more.map(albumCard).join('')}</div>` : ''}`;
+}
+
+// The artist's photo: one chosen by you, else Wikipedia's, else their album covers
+const artistPhotoUrls = new Map();
+function artistPhotoHTML(ar, info) {
+  const blob = info?.ownPhoto || info?.photo;
+  if (blob instanceof Blob) {
+    let u = artistPhotoUrls.get(ar.name);
+    if (!u || u.blob !== blob) { if (u) URL.revokeObjectURL(u.url); u = { blob, url: URL.createObjectURL(blob) }; artistPhotoUrls.set(ar.name, u); }
+    return `<div class="cover plc"><img src="${esc(u.url)}" alt="" class="ready now"></div>`;
+  }
+  return ar.albums.length >= 4 ? `<div class="cover plc mosaic">${ar.albums.slice(0, 4).map(a => cover(a)).join('')}</div>` : cover(ar.albums[0]);
+}
+function viewArtist(name) {
+  const ar = artistOf(name);
+  if (!ar) return `${head('Artists')}<p class="empty" data-in>This artist is not in your library now. <a href="#/artists">See all artists</a>.</p>`;
+  const tracks = ar.albums.flatMap(a => a.tracks);
+  const g = addList(tracks, ar.albums.length === 1 ? { type: 'album', key: ar.albums[0].key } : null);
+  const dur = tracks.reduce((n, t) => n + (t.duration || 0), 0);
+  const looking = settings.artistInfo && navigator.onLine;
+  return `<div class="hero artist" data-in>
+      <div class="hart" data-aphoto>${artistPhotoHTML(ar, null)}</div>
+      <div class="hinfo">
+        <a class="textlink back" href="#/artists">${icon.left(14)}Artists</a>
+        <h1 class="s title">${esc(ar.name)}</h1>
+        <div class="adesc" data-adesc>${looking ? '<span class="skel" style="width:16rem"></span>' : ''}</div>
+        <div class="m num">${plural(ar.albums.length, 'album')} · ${plural(tracks.length, 'song')} · ${mins(dur)} min in your library</div>
+        <div class="placts">
+          <button class="btn sm" data-playgroup="${g}">${icon.play(16)}Play</button>
+          <button class="btn ghost sm" data-shufflegroup="${g}">${icon.shuffle(16)}Shuffle</button>
+          <button class="btn ghost sm" data-aphotoset>${icon.image(16)}Photo</button>
+        </div>
+      </div>
+    </div>
+    <section class="about" data-about>${looking ? `<div class="skel-lines" aria-label="Looking up ${esc(ar.name)}"><span class="skel"></span><span class="skel"></span><span class="skel" style="width:62%"></span></div>` : settings.artistInfo ? '' : `<p class="m">Artist info is off. Turn it on in <a href="#/settings">Settings</a>.</p>`}</section>
+    <h2 class="sh2" data-in>Albums</h2>
+    <div class="grid">${ar.albums.map(albumCard).join('')}</div>
+    <h2 class="sh2" data-in>Songs</h2>
+    <div class="songs">${tracks.map((t, i) => rowHTML(t, g, i, { sub: t.album })).join('')}</div>`;
+}
+// Fill the artist page once Folio Engine has looked them up (from its own store first, then online)
+async function fillArtist(name) {
+  const ar = artistOf(name);
+  if (!ar) return;
+  const show = info => {
+    if (viewRoute !== 'artist' || viewId !== name) return;
+    const photo = $('[data-aphoto]'), desc = $('[data-adesc]'), about = $('[data-about]');
+    if (!photo || !desc || !about) return;
+    const swap = (el, html) => gsap.to(el, { autoAlpha: 0, duration: 0.2, ease: 'drift', onComplete: () => { el.innerHTML = html; hydrateCovers(el); gsap.to(el, { autoAlpha: 1, duration: 0.5, ease: 'power2.out' }); } });
+    if (info?.ownPhoto || info?.photo) swap(photo, artistPhotoHTML(ar, info));
+    swap(desc, info?.found && info.description ? `<span>${esc(info.description[0].toUpperCase() + info.description.slice(1))}</span>` : '');
+    if (info?.found) {
+      const paras = info.extract.split(/\n+/).slice(0, 2).map(p => `<p>${esc(p)}</p>`).join('');
+      swap(about, `<div class="atext">${paras}</div><div class="credit"><a href="${esc(info.url)}" target="_blank" rel="noopener noreferrer">${esc(info.credit || 'From Wikipedia, CC BY-SA')} ↗</a></div>`);
+    } else gsap.to(about, { autoAlpha: 0, height: 0, marginBottom: 0, duration: 0.4, ease: 'drift', onComplete: () => { about.innerHTML = ''; about.style.display = 'none'; } });
+  };
+  const cached = await cachedArtist(name).catch(() => null);
+  if (cached?.ownPhoto || cached?.photo) show(cached);
+  if (!settings.artistInfo) { if (cached) show(cached); return; }
+  try { show(await artistInfo(name)); } catch { show(cached); }
+}
+
 // Folders on the phone as an expandable tree. Leaving a folder out leaves out everything inside it.
 const openFolders = new Set();
 function folderRows() {
@@ -1011,6 +1112,7 @@ function viewSettings(sub) {
       <div class="set"><div class="grow"><div class="t">Hide duplicates</div><div class="m dup">${dupLine}</div></div>${toggleBtn('dedupe', settings.dedupe)}</div>`)}
     ${sgroup('Lyrics', `
       <div class="set"><div class="grow"><div class="t">Saved lyrics</div><div class="m" data-savedcount>Counting…</div></div><button class="btn ghost sm" data-set="import">Import</button><button class="btn ghost sm" data-set="export">Export</button></div>
+      <div class="set"><div class="grow"><div class="t">Artist info</div><div class="m">${settings.artistInfo ? 'On: an artist page looks up a photo and a short introduction (MusicBrainz and Wikipedia), kept on this device' : 'Off: artist pages show only your music'}</div></div>${toggleBtn('artistInfo', settings.artistInfo)}</div>
       <div class="set"><div class="grow"><div class="t">Find lyrics automatically</div><div class="m">${settings.autoLyrics ? 'On: songs without lyrics are looked up when you open Lyrics' : 'Off: search only when you tap Find lyrics'}</div></div>${toggleBtn('autoLyrics', settings.autoLyrics)}</div>
       <div class="set order"><div class="grow"><div class="t">Where lyrics come from</div>
         <ol><li>Tags inside the file</li><li>A .lrc file next to the song</li><li>Saved in Folio Engine</li><li>Find online, only when you ask</li></ol>
@@ -1018,6 +1120,8 @@ function viewSettings(sub) {
       NATIVE ? 'Kept by Folio Engine M, the phone side of Folio Engine. Move saved lyrics to and from your PC with Export and Import.' : 'Kept by Folio Engine on this device. Folio Engine M on Android uses the same lyrics: move them with Export and Import.')}
     ${sgroup('Language', `
       <div class="set"><div class="grow"><div class="t">Lyrics in Latin letters</div><div class="m">Lyrics in another script also shown in Latin letters, under each line. The button in Lyrics turns it on and off too</div></div>${toggleBtn('romaji', settings.romaji)}</div>
+      <div class="set"><div class="grow"><div class="t">Translate lyrics</div><div class="m">${translatorSupported() ? 'Shown under each line, made on this device by the browser. The button in Lyrics turns it on and off' : 'Needs Chrome 138 or Edge 148 or newer on a computer'}</div></div>
+        <div class="seg" role="group" aria-label="Translate lyrics into">${Object.entries(TARGETS).map(([k, n]) => `<button class="${settings.translateTo === k ? 'on' : ''}" data-trto="${k}" aria-pressed="${settings.translateTo === k}" ${translatorSupported() ? '' : 'disabled'}>${n}</button>`).join('')}</div></div>
       <a class="set link" href="#/settings/language"><div class="grow"><div class="t">Dictionaries</div><div class="m">${langCount} languages · ${waiting.length ? `${waiting.join(', ')} not downloaded` : 'all on this device'}</div></div><span class="go">Manage${icon.left(16)}</span></a>`,
       'Folio Engine works out the language of the lyrics and uses that language’s official system. Everything runs on this device.')}
     ${sgroup('Playback', `
@@ -1274,6 +1378,7 @@ document.addEventListener('click', async e => {
     if (k === 'replaygain' || k === 'gapless') setOption(k, settings[k]);
     if (k === 'dedupe') { lib.dedupe = settings.dedupe; rebuild(); renderMeta(); }
     if (k === 'autoLyrics') { saveSettings(); refreshView(); sfx('toggle'); return; }
+    if (k === 'artistInfo') { saveSettings(); refreshView(); sfx('toggle'); return; }
     if (k === 'romaji') { saveSettings(); romanButton(); if (stage) { if (settings.romaji) ensureRoman(); else redrawLyrics(); } }
     saveSettings();
     sfx('toggle');
@@ -1283,6 +1388,13 @@ document.addEventListener('click', async e => {
       .fromTo(tg, { autoAlpha: 0, y: 4 }, { autoAlpha: 1, y: 0, duration: 0.45 });
     return;
   }
+  const sg = t.closest('[data-shufflegroup]');
+  if (sg) { const l = lists[+sg.dataset.shufflegroup]; if (l) { press(sg); sfx('play'); playQueue(shuffled(l.ids), 0, l.context); } return; }
+  if (t.closest('[data-aphotoset]')) { openArtistPhoto(viewId); return; }
+  const et = t.closest('[data-edittags]');
+  if (et && viewRoute === 'album') { const a = lib.albumMap.get(viewId); if (a) openTagEditor(a.tracks.map(x => x.id)); return; }
+  const tto = t.closest('[data-trto]');
+  if (tto) { settings.translateTo = tto.dataset.trto; saveSettings(); sfx('toggle'); refreshView(); return; }
   const tp = t.closest('[data-tpick]');
   if (tp) { pickTheme(tp.dataset.tpick, null, e); return; }
   const ts = t.closest('[data-tslot]');
@@ -1518,6 +1630,7 @@ function openItemMenu(it, x, y, after) {
     items.push('-');
     if (a) items.push({ label: 'Go to album', icon: icon.albums(16), run: () => goToGroup('albums', a.key, t.id) });
     items.push({ label: 'Go to artist', icon: icon.artists(16), run: () => goToGroup('artists', a?.artist || t.artist, t.id) });
+    items.push({ label: 'Edit tags…', icon: icon.edit(16), run: () => openTagEditor([t.id]) });
     items.push({ label: 'Song info', icon: icon.info(16), run: () => openInfo(t) });
   } else {
     const isAlbum = it.kind === 'album';
@@ -1533,33 +1646,33 @@ function openItemMenu(it, x, y, after) {
   openMenu(x, y, items, after);
 }
 
-// Open Albums or Artists at one group (and one song in it), centred on screen and pointed out
+// Open an album's or an artist's page, and point out one song on it when one is given
 let pendingGroup = null;
 function goToGroup(view, key, songId = null) {
-  pendingGroup = { key, songId };
-  if (route() === view && viewRoute === view) { focusPendingGroup(); return; }
-  location.hash = '#/' + view;
+  const kind = view === 'albums' ? 'album' : 'artist';
+  pendingGroup = { songId };
+  if (viewRoute === kind && viewId === key) { focusPendingGroup(); return; }
+  location.hash = (kind === 'album' ? '#/album/' : '#/artist/') + encodeURIComponent(key);
 }
 function focusPendingGroup() {
   if (!pendingGroup) return;
-  const { key, songId } = pendingGroup;
+  const { songId } = pendingGroup;
   pendingGroup = null;
+  if (!songId) return;
   const main = $('.main');
-  const el = $$('.group[data-gkey]', main).find(g => g.dataset.gkey === key);
-  if (!el) return;
-  // groups off screen are only estimated (content-visibility), which is why the first jump used to miss:
-  // lay them all out for real before measuring
-  main.classList.add('measured');
   requestAnimationFrame(() => requestAnimationFrame(() => {
-    const row = songId ? $$('.trk', el).find(r => r.dataset.id === songId) : null;
-    const target = row || el;
-    const mr = main.getBoundingClientRect(), tr = target.getBoundingClientRect();
-    const h = Math.min(tr.height, main.clientHeight);
-    const top = main.scrollTop + (tr.top - mr.top) - (main.clientHeight - h) / 2;
-    main.scrollTo({ top: Math.max(0, top), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-    const flash = row ? row : $('.gh', el);
-    gsap.fromTo(flash, { backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'rgba(0,0,0,0)', duration: 1.8, delay: 0.45, ease: 'power2.out', clearProps: 'backgroundColor' });
+    const row = $$('.songs .trk', main).find(r => r.dataset.id === songId);
+    if (!row) return;
+    const mr = main.getBoundingClientRect(), tr = row.getBoundingClientRect();
+    main.scrollTo({ top: Math.max(0, main.scrollTop + (tr.top - mr.top) - (main.clientHeight - tr.height) / 2), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    gsap.fromTo(row, { backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'rgba(0,0,0,0)', duration: 1.8, delay: 0.45, ease: 'power2.out', clearProps: 'backgroundColor' });
   }));
+}
+// From Now Playing to a page: the stage (and anything open over it) closes first
+function leaveStageTo(hash) {
+  if (!layers.length) { location.hash = hash; return; }
+  addEventListener('popstate', () => setTimeout(() => { location.hash = hash; }), { once: true });
+  requestClose(layers.length);
 }
 
 // =====================================================================
@@ -1883,7 +1996,7 @@ function npHTML(t, a) {
     <div class="info">
       <div class="eyebrow">Now playing</div>
       <h1 class="s">${esc(t.title)}</h1>
-      <div class="sub">${esc(t.artist)} · ${esc(t.album)}</div>
+      <div class="sub"><button class="lnk" data-goartist="${esc(t.artist)}">${esc(t.artist)}</button> · <button class="lnk" data-goalbum="${esc(t.albumKey)}">${esc(t.album)}</button></div>
       <div class="tags">${tags.map(x => `<span class="tag">${esc(x)}</span>`).join('')}${t.sampleRate ? `<span class="tag on num">${khz(t.sampleRate)} kHz</span>` : ''}</div>
       ${waveHTML()}
       <div class="np-times mo"><span class="tcur">0:00</span><span>${fmt(t.duration)}</span></div>
@@ -1895,7 +2008,8 @@ function npHTML(t, a) {
 
 function lyricsCol(t, ly) {
   const rm = settings.romaji && ly ? romanCache.get(ly.lines.map(l => l.text).join('\n')) : null;
-  const line = (l, i) => `<span class="o">${esc(l.text)}</span>${rm?.[i] ? `<span class="rm">${esc(rm[i])}</span>` : ''}`;
+  const tr = settings.translate && ly ? trCache.get(trKey()) : null;
+  const line = (l, i) => `<span class="o">${esc(l.text)}</span>${rm?.[i] ? `<span class="rm">${esc(rm[i])}</span>` : ''}${tr?.[i] && tr[i] !== l.text ? `<span class="tl">${esc(tr[i])}</span>` : ''}`;
   let body;
   if (!ly) body = `<div class="none"><h2 class="s">There's no lyrics, I know you recognized the lyric :)</h2><p>Lyrics are read from the file's metadata. This one has none.</p><button class="btn ghost sm" data-s="find">${icon.search()}Find lyrics</button></div>`;
   else if (!ly.synced) body = `<div class="free">${ly.lines.map((l, i) => `<div class="s ln">${line(l, i)}</div>`).join('')}</div>`;
@@ -1905,7 +2019,7 @@ function lyricsCol(t, ly) {
   const find = `<button class="textlink lfind" data-s="find">${icon.search(14)}Find other lyrics</button>`;
   const src = ly && stage?.lsrc ? `<div class="lsrc"><span class="lsrc-t"><span>${esc(sourceText(stage.lsrc))}</span><span class="dot">·</span>${find}</span>${timing}</div>` : '';
   const a = lib.albumMap.get(t.albumKey);
-  return `<div class="lhead">${cover(a)}<div><div class="t">${esc(t.title)}</div><div class="m">${esc(t.artist)} · ${esc(t.album)}</div></div></div><div class="eyebrow">Lyrics · ${esc(t.title)}</div>${body}${src}`;
+  return `<div class="lhead">${cover(a)}<div><div class="t">${esc(t.title)}</div><div class="m"><button class="lnk" data-goartist="${esc(t.artist)}">${esc(t.artist)}</button> · <button class="lnk" data-goalbum="${esc(t.albumKey)}">${esc(t.album)}</button></div></div></div><div class="eyebrow">Lyrics · ${esc(t.title)} · <button class="lnk" data-goartist="${esc(t.artist)}">${esc(t.artist)}</button></div>${body}${src}`;
 }
 
 const offLabel = v => (v ? `Timing ${v > 0 ? '+' : ''}${v.toFixed(1)} s` : 'Timing 0.0 s');
@@ -1931,7 +2045,9 @@ async function refreshLyrics(autoFind = true) {
   stage.offset = await getOffset(t);
   stage.lang = r.lyrics ? lyricLang(r.lyrics.lines.map(l => l.text).join('\n')) : null;
   romanButton();
-  if (stage.mode === 'lyrics') { redrawLyrics(); ensureRoman(); }
+  stage.trInfo = null;
+  trButton();
+  if (stage.mode === 'lyrics') { redrawLyrics(); ensureRoman(); if (settings.translate) ensureTranslation(false); }
 }
 
 function lyricsHTML(t, a, ly) {
@@ -1961,9 +2077,12 @@ function openStage(mode = 'now') {
       <span class="mid">Now playing</span>
       <div class="right">
         <button class="ib" data-s="roman" hidden></button>
+        <button class="ib" data-s="tr" hidden></button>
         <button class="ib" data-s="pladd" aria-label="Add to playlist">${icon.pladd()}<span class="lbl">Add to playlist</span></button>
+        <button class="ib" data-s="tags" aria-label="Edit tags">${icon.edit()}<span class="lbl">Tags</span></button>
         <button class="ib" data-s="queue" aria-label="Up next">${icon.queue()}<span class="lbl">Up next</span></button>
         <button class="ib" data-s="info" aria-label="Song info">${icon.info()}<span class="lbl">Info</span></button>
+        <button class="ib" data-s="immersive" aria-label="Immersive" aria-pressed="false">${icon.immersive()}<span class="lbl">Immersive</span></button>
         <button class="ib${mode === 'lyrics' ? ' on' : ''}" data-s="mode" aria-label="Lyrics">${icon.lyrics()}<span class="lbl">Lyrics</span></button>
       </div>
     </div><div class="content"></div>`;
@@ -1971,6 +2090,7 @@ function openStage(mode = 'now') {
   el.classList.toggle('is-lyrics', mode === 'lyrics');
   stage = { el, mode, track: t, lyrics: parseLyrics(t.lyrics), lyricIdx: -2, lsrc: null, offset: 0 };
   stageGestures(el);
+  setImmersive(settings.immersive, true);
   stage.lang = stage.lyrics ? lyricLang(stage.lyrics.lines.map(l => l.text).join('\n')) : null;
   const pane = document.createElement('div');
   pane.className = 'pane';
@@ -2001,6 +2121,9 @@ function wireStage(grow = true) {
       if (a === 'mode') toggleLyrics();
       if (a === 'queue') openQueue();
       if (a === 'roman') toggleRoman();
+      if (a === 'tr') toggleTranslate();
+      if (a === 'tags') openTagEditor([stage.track.id]);
+      if (a === 'immersive') { sfx('toggle'); setImmersive(!stage.el.classList.contains('immersive')); }
       if (a === 'info') openInfo(stage.track);
       if (a === 'pladd') { sfx('tap'); openPlaylistPicker([stage.track.id]); }
       if (a === 'find') openFind(stage.track);
@@ -2010,6 +2133,8 @@ function wireStage(grow = true) {
       if (a === 'shuffle' || a === 'repeat') toggleMode(a);
       return;
     }
+    const ga = e.target.closest('[data-goartist]'), gl = e.target.closest('[data-goalbum]');
+    if (ga || gl) { sfx('nav'); leaveStageTo(ga ? '#/artist/' + encodeURIComponent(ga.dataset.goartist) : '#/album/' + encodeURIComponent(gl.dataset.goalbum)); return; }
     const off = e.target.closest('[data-off]');
     if (off) {
       const t = stage.track;
@@ -2090,6 +2215,176 @@ function redrawLyrics() {
   });
 }
 
+// ---------- tag editor ----------
+// By hand, or filled from MusicBrainz. Changes are kept by Folio Engine over the file's own tags;
+// the audio files are not rewritten.
+function openTagEditor(ids) {
+  ids = ids.filter(id => lib.tracks.has(id));
+  if (!ids.length) return;
+  const first = lib.tracks.get(ids[0]);
+  const album = lib.albumMap.get(first.albumKey);
+  const many = ids.length > 1;
+  const albumIds = album ? album.tracks.map(t => t.id) : ids;
+  let newCover = null; // a new cover Blob, when one is chosen
+  const f = (k, label, v, attrs = '') => `<label class="tfield${k === 'track' || k === 'disc' || k === 'year' ? ' short' : ''}"><span class="lbl">${label}</span><input class="field" data-tag="${k}" value="${esc(v ?? '')}" ${attrs} autocomplete="off" spellcheck="false"></label>`;
+  const { el, close } = panel(`
+    <div class="eyebrow">${many ? `Album · ${plural(ids.length, 'song')}` : 'Song'}</div>
+    <h2 class="s">Edit tags</h2>
+    <div class="tedit">
+      <button class="tcover" data-tcover aria-label="Choose a cover">${cover(album)}</button>
+      <div class="tfields">
+        ${many ? '' : f('title', 'Title', first.title, 'maxlength="200"') + f('artist', 'Artist', first.artist, 'maxlength="200"')}
+        ${f('album', 'Album', first.album, 'maxlength="200"')}${f('albumArtist', 'Album artist', first.albumArtist || '', 'maxlength="200"')}
+        <div class="trow">${f('year', 'Year', first.year || '', 'maxlength="4" inputmode="numeric"')}${many ? '' : f('track', 'Track', first.track || '', 'maxlength="3" inputmode="numeric"') + f('disc', 'Disc', first.disc || '', 'maxlength="2" inputmode="numeric"')}</div>
+        ${!many && album && album.tracks.length > 1 ? `<label class="tcheck"><input type="checkbox" data-whole checked><span>Use album, album artist, year and cover for all ${album.tracks.length} songs of this album</span></label>` : ''}
+      </div>
+    </div>
+    <div class="tfind"><button class="btn ghost sm" data-tfind>${icon.search(16)}Find tags online</button><span class="m">From MusicBrainz, by title, artist and length</span></div>
+    <div class="tresults" data-tresults></div>
+    <p class="tnote">Saved in Folio Engine on this device and shown everywhere in FolioPlayer. The music files themselves are not changed.</p>
+    <div class="foot">${ids.some(id => lib.edits.has(id)) ? '<button class="textlink" data-treset>Back to the file’s tags</button>' : ''}<span class="sp"></span><button class="textlink" data-close>Cancel</button><button class="btn sm" data-tsave>Save</button></div>`, 'plpanel tagpanel');
+  hydrateCovers(el);
+  const val = k => $(`[data-tag="${k}"]`, el)?.value;
+  const showCover = blob => { const u = URL.createObjectURL(blob); $('.tcover', el).innerHTML = `<div class="cover plc"><img src="${esc(u)}" alt="" class="ready now"></div>`; setTimeout(() => URL.revokeObjectURL(u), 60000); };
+  let found = [];
+  el.addEventListener('click', async e => {
+    if (e.target.closest('[data-tcover]')) {
+      const file = await pickOne('image/jpeg,image/png,image/webp');
+      if (!file) return;
+      if (file.size > 15 * 1024 * 1024) { toast('That picture is larger than 15 MB.'); return; }
+      newCover = file; showCover(file); sfx('tap');
+      return;
+    }
+    const fb = e.target.closest('[data-tfind]');
+    if (fb) {
+      if (!navigator.onLine) { toast('Finding tags needs the internet.'); return; }
+      const box = $('[data-tresults]', el);
+      fb.disabled = true;
+      box.innerHTML = `<div class="skel-lines"><span class="skel"></span><span class="skel"></span><span class="skel" style="width:70%"></span></div>`;
+      try {
+        found = await findRecordings({ title: many ? first.title : val('title'), artist: many ? first.artist : val('artist'), duration: first.duration });
+        box.innerHTML = found.length ? found.map((r, i) => `<button class="tres" data-tmb="${i}"><span class="tt"><span>${esc(r.album)}</span><small>${esc(r.title)} · ${esc(r.artist)}${r.year ? ' · ' + esc(r.year) : ''}${r.diff != null ? ` · ${r.diff < 2 ? 'same length' : Math.round(r.diff) + ' s apart'}` : ''}</small></span><span class="m">Use</span></button>`).join('')
+          : `<p class="m">MusicBrainz has nothing that matches. Check the title and artist, then try again.</p>`;
+      } catch { box.innerHTML = `<p class="m">MusicBrainz did not answer. It allows one request a second; try again in a moment.</p>`; }
+      fb.disabled = false;
+      return;
+    }
+    const pk = e.target.closest('[data-tmb]');
+    if (pk) {
+      const r = found[+pk.dataset.tmb];
+      const set = (k, v) => { const i = $(`[data-tag="${k}"]`, el); if (i && v !== undefined && v !== null && v !== '') i.value = v; };
+      if (!many) { set('title', r.title); set('artist', r.artist); set('track', r.track || ''); set('disc', r.disc || ''); }
+      set('album', r.album); set('albumArtist', r.albumArtist); set('year', r.year);
+      $$('.tres', el).forEach(b => b.classList.toggle('on', b === pk));
+      sfx('tap');
+      const c = await releaseCover(r.releaseId, r.groupId).catch(() => null);
+      if (c) { newCover = c; showCover(c); }
+      return;
+    }
+    if (e.target.closest('[data-treset]')) {
+      await resetTagEdit(many ? ids : [ids[0]]);
+      sfx('done'); toast('Back to the tags in the file'); close(); afterTagChange();
+      return;
+    }
+    if (e.target.closest('[data-tsave]')) {
+      const albumFields = { album: val('album'), albumArtist: val('albumArtist'), year: val('year') };
+      if (!albumFields.album?.trim()) { toast('An album needs a name.'); return; }
+      const whole = many || $('[data-whole]', el)?.checked;
+      try {
+        if (!many) await saveTagEdit([ids[0]], { title: val('title') || first.title, artist: val('artist') || first.artist, track: val('track'), disc: val('disc'), ...(whole ? {} : albumFields) }, whole ? null : newCover);
+        if (whole) await saveTagEdit(many ? ids : albumIds, albumFields, newCover);
+        sfx('done'); toast('Tags saved'); close(); afterTagChange();
+      } catch { sfx('error'); toast('The tags could not be saved.'); }
+    }
+  });
+}
+// Everything that shows a song picks up the change
+function afterTagChange() {
+  refreshView();
+  updateDock(true);
+  if (stage) { const t = player.current(); if (t) { stage.track = t; swapPane({ travel: false }); } }
+}
+
+// The artist page's photo: choose one, or go back to Wikipedia's
+async function openArtistPhoto(name) {
+  const b = $('[data-aphotoset]')?.getBoundingClientRect();
+  const has = (await cachedArtist(name).catch(() => null))?.ownPhoto;
+  const choose = async () => {
+    const file = await pickOne('image/jpeg,image/png,image/webp');
+    if (!file) return;
+    if (file.size > 15 * 1024 * 1024) { toast('That picture is larger than 15 MB.'); return; }
+    try { await setArtistPhoto(name, file); sfx('done'); fillArtist(name); } catch { toast('That picture could not be read.'); }
+  };
+  if (!has) { choose(); return; }
+  openMenu(b ? b.left : 200, b ? b.bottom + 6 : 200, [
+    { label: 'Choose a photo…', icon: icon.image(16), run: choose },
+    { label: 'Use the photo from Wikipedia', icon: icon.artists(16), run: async () => { await setArtistPhoto(name, null); refreshView(); } },
+  ]);
+}
+
+// ---------- translation (the browser's on-device translator; English or Indonesian) ----------
+const trCache = new Map();
+let trLoading = false;
+const trKey = () => (stage?.lyrics ? `${settings.translateTo}\n${romanKey()}` : '');
+async function trButton() {
+  const b = stage && $('[data-s="tr"]', stage.el);
+  if (!b) return;
+  if (stage.mode !== 'lyrics' || !stage.lyrics || !translatorSupported()) { b.hidden = true; return; }
+  if (!stage.trInfo) {
+    const t = stage.track;
+    const info = await translationState(romanKey(), stage.lang, settings.translateTo);
+    if (stage?.track.id !== t.id) return;
+    stage.trInfo = info;
+  }
+  const st = stage.trInfo.state;
+  b.hidden = st === 'same' || st === 'unsupported';
+  b.textContent = (settings.translateTo === 'id' ? 'Indonesian' : 'English') + (trLoading ? ' ·' : '');
+  b.title = `Translate the lyrics into ${TARGETS[settings.translateTo]}`;
+  b.classList.toggle('on', settings.translate);
+}
+// fromClick: a first use downloads the language pack, which the browser only allows after a click
+async function ensureTranslation(fromClick) {
+  if (!stage?.lyrics || !settings.translate || trCache.has(trKey())) return;
+  const t = stage.track, key = trKey();
+  if (!stage.trInfo) await trButton();
+  const info = stage?.trInfo;
+  if (!info || info.state === 'same' || info.state === 'unsupported') return;
+  if (info.state === 'download' && !fromClick) return; // waits for a click on the button
+  trLoading = true; trButton();
+  let note = info.state === 'download' ? setTimeout(() => toast(`Getting ${TARGETS[settings.translateTo]} translation ready. Only the first time, then it works offline.`), 400) : 0;
+  try {
+    trCache.set(key, await translateLines(stage.lyrics.lines.map(l => l.text), info.source, settings.translateTo));
+    if (stage) stage.trInfo = { ...info, state: 'ready' };
+  } catch { toast('This translation is not available in this browser.'); settings.translate = false; saveSettings(); }
+  clearTimeout(note);
+  trLoading = false;
+  trButton();
+  if (stage?.track.id === t.id) redrawLyrics();
+}
+function toggleTranslate() {
+  settings.translate = !settings.translate;
+  saveSettings();
+  sfx('toggle');
+  trButton();
+  if (settings.translate && !trCache.has(trKey())) ensureTranslation(true);
+  else redrawLyrics();
+}
+
+// ---------- immersive: only the artwork and the words (and in Now Playing, the waveform) ----------
+let idleTimer = 0;
+function setImmersive(on, quiet = false) {
+  if (!stage) return;
+  const el = stage.el;
+  el.classList.toggle('immersive', on);
+  $('[data-s="immersive"]', el)?.setAttribute('aria-pressed', String(on));
+  $('[data-s="immersive"]', el)?.classList.toggle('on', on);
+  if (!quiet) { settings.immersive = on; saveSettings(); }
+  // the pointer hides itself when still, so nothing is on the picture
+  el.onpointermove = on ? () => { el.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => stage?.el.classList.add('idle'), 2500); } : null;
+  if (!on) { el.classList.remove('idle'); clearTimeout(idleTimer); }
+  else el.onpointermove();
+}
+
 function toggleRoman() {
   settings.romaji = !settings.romaji;
   saveSettings();
@@ -2152,6 +2447,8 @@ function switchStage(mode) {
   stage.el.classList.toggle('is-lyrics', mode === 'lyrics');
   $('[data-s="mode"]', stage.el).classList.toggle('on', mode === 'lyrics');
   romanButton();
+  trButton();
+  if (mode === 'lyrics' && settings.translate) ensureTranslation(false);
   swapPane();
 }
 
@@ -2248,7 +2545,7 @@ window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
     if (stage) { $$('.wave', stage.pane).forEach(w => fillWave(w, stage.track, false)); stage.lyricIdx = -2; stage.snap = true; paint(); }
-    if (shellReady) movePill(route(), true);
+    if (shellReady) movePill(NAV_OF[route()] || route(), true);
   }, 200);
 });
 
@@ -2549,7 +2846,7 @@ player.addEventListener('error', e => {
 document.addEventListener('keydown', e => {
   const tag = e.target.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-  if (e.key === 'Escape') { requestClose(); return; }
+  if (e.key === 'Escape') { if (stage?.el.classList.contains('immersive') && !$('.modal')) { setImmersive(false); return; } requestClose(); return; }
   if (!shellReady) return;
   if ((e.key === '/' || (e.key.toLowerCase() === 'k' && (e.metaKey || e.ctrlKey))) && !stage) { e.preventDefault(); $('.search input')?.focus(); return; }
   if (e.key === ' ' && tag !== 'BUTTON') { e.preventDefault(); if (player.current()) { sfx(player.playing() ? 'pause' : 'play'); toggle(); } }

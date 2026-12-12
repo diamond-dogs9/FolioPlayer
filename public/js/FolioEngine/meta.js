@@ -1,9 +1,13 @@
 import { fileUrl, dropUrl } from '../FolioEngineM/music.js';
 // Reads tags from audio files without loading the whole file.
-// FLAC: STREAMINFO, VORBIS_COMMENT, PICTURE. MP3: ID3v2. Ogg: Vorbis/Opus comments.
+// FLAC: STREAMINFO, VORBIS_COMMENT, PICTURE. MP3: ID3v2.2/2.3/2.4 and ID3v1. Ogg: Vorbis/Opus comments.
+// M4A/MP4 (AAC and ALAC): the iTunes item list, length and sample format from the moov atom.
 // Anything else falls back to the file name and folder names.
 
 export const AUDIO_EXT = ['flac', 'mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'wav', 'aiff', 'aif', 'alac'];
+// Bumped when reading of a format improves: those files are read again on the next scan
+export const META_V = 2;
+export const REREAD = /\.(mp3|m4a|aac|alac|mp4)$/i;
 
 const ext = name => (name.split('.').pop() || '').toLowerCase();
 export const isAudio = name => AUDIO_EXT.includes(ext(name));
@@ -167,14 +171,19 @@ async function readId3(file, meta) {
   let b = await bytes(file, 10, 10 + size);
   if (flags & 0x80 && ver < 4) b = unsync(b);
   let o = 0;
-  if (flags & 0x40) o += ver === 4 ? syncsafe(b, 0) : u32be(b, 0) + 4;
-  while (o + 10 <= b.length) {
-    const id = latin1.decode(b.subarray(o, o + 4));
-    if (!/^[A-Z0-9]{4}$/.test(id)) break;
-    const fsize = ver === 4 ? syncsafe(b, o + 4) : u32be(b, o + 4);
-    const fflags = b[o + 9];
-    let f = b.subarray(o + 10, o + 10 + fsize);
-    o += 10 + fsize;
+  if (flags & 0x40 && ver > 2) o += ver === 4 ? syncsafe(b, 0) : u32be(b, 0) + 4;
+  // ID3v2.2 (old iTunes) has three-letter frame names and three-byte sizes
+  const V22 = { TT2: 'TIT2', TP1: 'TPE1', TP2: 'TPE2', TAL: 'TALB', TRK: 'TRCK', TPA: 'TPOS', TYE: 'TYER', TXX: 'TXXX', ULT: 'USLT', PIC: 'APIC' };
+  const hl = ver === 2 ? 6 : 10;
+  while (o + hl <= b.length) {
+    let id = latin1.decode(b.subarray(o, o + (ver === 2 ? 3 : 4)));
+    if (!(ver === 2 ? /^[A-Z0-9]{3}$/ : /^[A-Z0-9]{4}$/).test(id)) break;
+    const fsize = ver === 2 ? u24be(b, o + 3) : ver === 4 ? syncsafe(b, o + 4) : u32be(b, o + 4);
+    const fflags = ver === 2 ? 0 : b[o + 9];
+    let f = b.subarray(o + hl, o + hl + fsize);
+    o += hl + fsize;
+    const v22pic = ver === 2 && id === 'PIC';
+    if (ver === 2) id = V22[id] || id;
     if (ver === 4 && fflags & 0x02) f = unsync(f);
     if (!f.length) continue;
     const enc = f[0];
@@ -200,16 +209,131 @@ async function readId3(file, meta) {
       p += termLen(f, p, enc) + (enc === 1 || enc === 2 ? 2 : 1);
       const text = decodeText(enc, f.subarray(p)).replace(/\u0000/g, '').trim();
       if (text && (!meta.lyrics || /\[\d+:\d+/.test(text))) meta.lyrics = text;
-    } else if (id === 'APIC' && (!meta.picture || f[0] !== undefined)) {
-      let p = 1;
-      const ml = termLen(f, p, 0);
-      const mime = latin1.decode(f.subarray(p, p + ml)); p += ml + 1;
+    } else if (id === 'APIC') {
+      let p = 1, mime;
+      if (v22pic) { mime = 'image/' + (latin1.decode(f.subarray(1, 4)).toLowerCase() === 'png' ? 'png' : 'jpeg'); p = 4; }
+      else { const ml = termLen(f, p, 0); mime = latin1.decode(f.subarray(p, p + ml)); p += ml + 1; }
       const type = f[p]; p += 1;
       p += termLen(f, p, enc) + (enc === 1 || enc === 2 ? 2 : 1);
       if (!meta.picture || type === 3) meta.picture = { type, mime: mime.includes('/') ? mime : 'image/' + (mime || 'jpeg').toLowerCase(), data: f.slice(p) };
     }
   }
   return 10 + size;
+}
+
+// ID3v1: the last 128 bytes, used only for what ID3v2 did not give
+async function readId3v1(file, meta) {
+  if (file.size < 128) return;
+  const b = new Uint8Array(await file.slice(file.size - 128).arrayBuffer());
+  if (latin1.decode(b.subarray(0, 3)) !== 'TAG') return;
+  const txt = (a, z) => latin1.decode(b.subarray(a, z)).replace(/\u0000.*$/s, '').trim();
+  meta.title ||= txt(3, 33);
+  meta.artist ||= txt(33, 63);
+  meta.album ||= txt(63, 93);
+  meta.year ||= txt(93, 97);
+  if (!meta.track && b[125] === 0 && b[126]) meta.track = b[126];
+}
+
+// ---------- MP4 / M4A ----------
+// Walks the top-level atoms by their headers only, then reads the whole moov (tags, cover, lengths).
+async function readMp4(file, meta) {
+  let pos = 0, moov = null;
+  while (pos + 8 <= file.size) {
+    const h = await bytes(file, pos, pos + 16);
+    let size = u32be(h, 0);
+    const type = latin1.decode(h.subarray(4, 8));
+    let hdr = 8;
+    if (size === 1) { size = u32be(h, 8) * 2 ** 32 + u32be(h, 12); hdr = 16; }
+    else if (size === 0) size = file.size - pos;
+    if (size < hdr) break;
+    if (type === 'moov') { if (size > 64 * 1024 * 1024) return; moov = await bytes(file, pos + hdr, pos + size); break; }
+    pos += size;
+  }
+  if (!moov) return;
+  // children of a container atom: [type, start, end] within b
+  const kids = (b, start, end) => {
+    const out = [];
+    let o = start;
+    while (o + 8 <= end) {
+      let size = u32be(b, o), hdr = 8;
+      const type = latin1.decode(b.subarray(o + 4, o + 8));
+      if (size === 1) { size = u32be(b, o + 12); hdr = 16; } else if (size === 0) size = end - o;
+      if (size < hdr || o + size > end) break;
+      out.push([type, o + hdr, o + size]);
+      o += size;
+    }
+    return out;
+  };
+  const find = (b, s, e, path) => {
+    let cur = [[null, s, e]];
+    for (const name of path) {
+      const next = [];
+      for (const [, a, z] of cur) for (const k of kids(b, a, z)) if (k[0] === name) next.push(k);
+      if (!next.length) return [];
+      cur = next;
+    }
+    return cur;
+  };
+  const b = moov;
+  const mvhd = find(b, 0, b.length, ['mvhd'])[0];
+  if (mvhd) {
+    const v = b[mvhd[1]];
+    const ts = v === 1 ? u32be(b, mvhd[1] + 20) : u32be(b, mvhd[1] + 12);
+    const dur = v === 1 ? u32be(b, mvhd[1] + 24) * 2 ** 32 + u32be(b, mvhd[1] + 28) : u32be(b, mvhd[1] + 16);
+    if (ts) meta.duration = dur / ts;
+  }
+  // the sound track's sample entry: AAC (mp4a) or Apple Lossless (alac)
+  for (const stsd of find(b, 0, b.length, ['trak', 'mdia', 'minf', 'stbl', 'stsd'])) {
+    const e = stsd[1] + 8;                      // version/flags + entry count
+    if (e + 36 > stsd[2]) continue;
+    const fmt = latin1.decode(b.subarray(e + 4, e + 8));
+    if (fmt !== 'mp4a' && fmt !== 'alac') continue;
+    meta.format = fmt === 'alac' ? 'ALAC' : 'AAC';
+    meta.channels = (b[e + 24] << 8) | b[e + 25];
+    meta.bitDepth = (b[e + 26] << 8) | b[e + 27];
+    meta.sampleRate = u32be(b, e + 32) >>> 16;
+    if (fmt === 'alac') {                       // the ALAC cookie holds the true depth and rate
+      const ck = find(b, e + 36, stsd[2], ['alac'])[0];
+      if (ck && ck[2] - ck[1] >= 28) { meta.bitDepth = b[ck[1] + 9]; meta.sampleRate = u32be(b, ck[1] + 24) || meta.sampleRate; }
+    } else meta.bitDepth = 0;                   // AAC has no real bit depth
+    break;
+  }
+  const ilst = find(b, 0, b.length, ['udta', 'meta'])[0];
+  if (!ilst) return;
+  // meta is a full atom: four bytes of version and flags before its children
+  for (const [type, a, z] of kids(b, ilst[1] + 4, ilst[2])) {
+    if (type !== 'ilst') continue;
+    for (const [key, ia, iz] of kids(b, a, z)) {
+      let name = key;
+      const datas = [];
+      for (const [t, da, dz] of kids(b, ia, iz)) {
+        if (t === 'name') name = '----:' + utf8.decode(b.subarray(da + 4, dz));
+        if (t === 'data') datas.push([u32be(b, da) & 0xffffff, b.subarray(da + 8, dz)]);
+      }
+      const [dtype, d] = datas[0] || [];
+      if (!d) continue;
+      const text = () => utf8.decode(d).replace(/\u0000/g, '').trim();
+      switch (name) {
+        case '\u00a9nam': meta.title ||= text(); break;
+        case '\u00a9ART': meta.artist ||= text(); break;
+        case 'aART': meta.albumArtist ||= text(); break;
+        case '\u00a9alb': meta.album ||= text(); break;
+        case '\u00a9day': meta.year ||= text().slice(0, 4); break;
+        case '\u00a9lyr': { const l = text(); if (l) meta.lyrics = l; break; }
+        case 'trkn': if (d.length >= 6) { meta.track = (d[2] << 8) | d[3]; meta.trackTotal = (d[4] << 8) | d[5]; } break;
+        case 'disk': if (d.length >= 4) meta.disc = (d[2] << 8) | d[3]; break;
+        case 'covr': if (!meta.picture) meta.picture = { type: 3, mime: dtype === 14 ? 'image/png' : 'image/jpeg', data: d.slice() }; break;
+        default: {
+          const n = name.toUpperCase();
+          const v = parseFloat(text());
+          if (n.endsWith('REPLAYGAIN_TRACK_GAIN')) gain(meta).track = v;
+          else if (n.endsWith('REPLAYGAIN_ALBUM_GAIN')) gain(meta).album = v;
+          else if (n.endsWith('REPLAYGAIN_TRACK_PEAK')) gain(meta).trackPeak = v;
+          else if (n.endsWith('REPLAYGAIN_ALBUM_PEAK')) gain(meta).albumPeak = v;
+        }
+      }
+    }
+  }
 }
 
 // ---------- Ogg ----------
@@ -313,8 +437,10 @@ export async function readMeta(file, { probe = false } = {}) {
       if (latin1.decode(sig) === 'fLaC') await readFlac(file, meta, start);
     } else if (e === 'mp3' || e === 'aac') {
       const start = await readId3(file, meta);
-      if (e === 'mp3') await mp3Duration(file, meta, start || 0);
+      if (e === 'mp3') { await mp3Duration(file, meta, start || 0); await readId3v1(file, meta); }
       if (!meta.sampleRate) meta.sampleRate = 44100;
+    } else if (e === 'm4a' || e === 'alac' || e === 'mp4') {
+      await readMp4(file, meta);
     } else if (e === 'ogg' || e === 'oga' || e === 'opus') {
       await readOgg(file, meta);
       await oggDuration(file, meta, meta.__preSkip);
