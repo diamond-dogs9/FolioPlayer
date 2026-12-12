@@ -474,22 +474,25 @@ export function parseLyrics(raw) {
     if (off) { offset = parseInt(off[1]) / 1000; continue; }
     if (/^\[(ar|ti|al|by|length|re|ve|au|#):/i.test(line)) continue;
     const stamps = [...line.matchAll(/\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]/g)];
+    // enhanced LRC: <mm:ss.xx> before each word gives the time it is sung
+    const body = line.replace(/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/g, '');
+    const wt = [...body.matchAll(/<(\d+):(\d+(?:\.\d+)?)>([^<]*)/g)].map(m => ({ t: parseInt(m[1]) * 60 + parseFloat(m[2]), text: m[3] })).filter(w => w.text.trim());
     const text = line.replace(/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/g, '').replace(/<\d+:\d+(?:\.\d+)?>/g, '').trim();
     if (stamps.length) {
       synced = true;
       for (const m of stamps) {
         const frac = m[3] ? parseInt(m[3]) / 10 ** m[3].length : 0;
-        lines.push({ t: parseInt(m[1]) * 60 + parseInt(m[2]) + frac, text });
+        lines.push({ t: parseInt(m[1]) * 60 + parseInt(m[2]) + frac, text, ...(wt.length > 1 && stamps.length === 1 ? { words: wt } : {}) });
       }
     } else if (text) {
       lines.push({ t: -1, text });
     }
   }
   if (synced) {
-    const timed = lines.filter(l => l.t >= 0).map(l => ({ t: Math.max(0, l.t - offset), text: l.text }));
+    const timed = lines.filter(l => l.t >= 0).map(l => ({ t: Math.max(0, l.t - offset), text: l.text, ...(l.words ? { words: l.words.map(w => ({ t: Math.max(0, w.t - offset), text: w.text })) } : {}) }));
     timed.sort((a, b) => a.t - b.t);
     // drop empty spacer lines but keep their timing as a gap marker
-    return { synced: true, lines: timed.map(l => ({ t: l.t, text: l.text || '· · ·' })) };
+    return { synced: true, lines: timed.map(l => ({ t: l.t, text: l.text || '· · ·', ...(l.words ? { words: l.words } : {}) })) };
   }
   return lines.length ? { synced: false, lines } : null;
 }

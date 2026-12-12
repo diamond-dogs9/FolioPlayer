@@ -175,7 +175,11 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .8s var(--ease); }
 .cover img.ready { opacity: 1; }
 .cover img.now { transition: none; } /* artwork seen before appears at once */
-.flier { position: fixed; left: 0; top: 0; z-index: 50; margin: 0; pointer-events: none; will-change: transform; transform-origin: 0 0; contain: layout paint; } /* stand-in during a flight */
+.flier { position: fixed; left: 0; top: 0; z-index: 50; margin: 0; pointer-events: none; transform-origin: 0 0; contain: layout paint; } /* stand-in during a flight; no will-change, so its picture is drawn sharp at every size, like the real one */
+/* Text is drawn the same way in motion and at rest. On Windows, text on its own layer is smoothed in grey
+   and text at rest in colour (ClearType), so a fade looked lighter until it ended. Keeping these parts on a
+   clear layer of their own gives grey smoothing all the time, with nothing that changes at the end. */
+.shell, .stage .top, .stage .content { will-change: transform; }
 .cover::after { content: ''; position: absolute; inset: 0; background: #fff; opacity: 0; transition: opacity .4s var(--ease); pointer-events: none; }
 
 /* ---------- download page ---------- */
@@ -491,6 +495,10 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .lyrics .free { height: min(29rem, 62vh); overflow-y: auto; padding-right: 1rem; }
 .lyrics .free .ln { padding: 0.5rem 0; font-size: 1.75rem; opacity: .72; cursor: var(--cur, default); }
 .lyrics .ln .o, .lyrics .ln .rm, .lyrics .ln .tl { display: block; }
+.lyrics .ln .wd { display: inline-block; opacity: calc(.45 + .55 * var(--b, 1)); transform: translateY(calc(var(--l, 0) * -0.1em)); } /* ImLyrics: set per frame, so it moves without steps */
+.imb { height: 1.75rem; padding: 0 0.75rem; border: 1px solid var(--line-hi); border-radius: 999px; background: none; color: var(--muted); font: inherit; font-size: 0.75rem; transition: color .3s var(--ease), border-color .3s var(--ease), background-color .3s var(--ease); }
+.imb:hover { color: var(--text); }
+.imb.on { border-color: var(--sage); color: var(--sage); }
 .lyrics .ln .tl { margin-top: 0.25rem; font-size: .5em; font-weight: 400; letter-spacing: 0; line-height: 1.4; color: var(--muted); } /* the translation, below the romanised line */
 .lyrics .ln .rm { margin-top: 0.25rem; font-size: .5em; font-weight: 400; letter-spacing: 0; line-height: 1.4; opacity: .7; }
 .lyrics .none h2 { max-width: 37.5rem; font-size: clamp(2rem, 3.4vw, 2.5rem); line-height: 1.2; }
@@ -885,13 +893,66 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 /* ---------- immersive: the artwork and the words, nothing else ----------
    Fades with filter, never opacity: the stage's own animations move opacity and visibility on these
    same elements, and the two fighting over one property left buttons half-faded or gone. */
-.stage .top > *, .stage .top .right > *, .np .eyebrow, .np .tags, .np .ctrls, .np .np-actions, .np .np-times, .lyrics .col > .eyebrow, .lyrics .lsrc, .lyrics-foot { transition: filter .5s var(--ease); }
+.stage .top > *, .stage .top .right > *, .np .eyebrow, .np .tags, .np .ctrls, .np .np-actions, .np .np-times, .lyrics .col > .eyebrow, .lyrics .lsrc > *, .lyrics-foot { transition: filter .5s var(--ease); }
 .stage.immersive .top > :not(.right), .stage.immersive .top .right > :not([data-s="immersive"]):not([data-s="mode"]),
 .stage.immersive .np .eyebrow, .stage.immersive .np .tags, .stage.immersive .np .ctrls, .stage.immersive .np .np-actions, .stage.immersive .np .np-times,
-.stage.immersive .lyrics .col > .eyebrow, .stage.immersive .lyrics .lsrc, .stage.immersive .lyrics-foot { filter: opacity(0); pointer-events: none; visibility: hidden !important; transition: filter .5s var(--ease), visibility 0s .5s; }
+.stage.immersive .lyrics .col > .eyebrow, .stage.immersive .lyrics .lsrc > :not(.imb), .stage.immersive .lyrics-foot { filter: opacity(0); pointer-events: none; visibility: hidden !important; transition: filter .5s var(--ease), visibility 0s .5s; }
 /* the two that stay: quiet when the pointer rests, clear as soon as it moves, full under it */
-.stage.immersive .top [data-s="immersive"], .stage.immersive .top [data-s="mode"] { filter: opacity(.7); }
-.stage.immersive.idle .top [data-s="immersive"], .stage.immersive.idle .top [data-s="mode"] { filter: opacity(.3); }
-.stage.immersive .top [data-s="immersive"]:hover, .stage.immersive .top [data-s="mode"]:hover, .stage.immersive .top [data-s]:focus-visible { filter: none; }
+.stage.immersive .top [data-s="immersive"], .stage.immersive .top [data-s="mode"], .stage.immersive .imb { filter: opacity(.7); }
+.stage.immersive.idle .top [data-s="immersive"], .stage.immersive.idle .top [data-s="mode"], .stage.immersive.idle .imb { filter: opacity(.3); }
+.stage.immersive .top [data-s="immersive"]:hover, .stage.immersive .top [data-s="mode"]:hover, .stage.immersive .imb:hover, .stage.immersive .top [data-s]:focus-visible { filter: none; }
 .stage.immersive .top .ib.on { background: none; }
 .stage.immersive.idle, .stage.immersive.idle * { cursor: none; }
+
+/* ---------- Yourself ---------- */
+.youcard { display: flex; align-items: center; gap: 1.5rem; margin-top: 3rem; padding: 1.25rem 1.5rem; border: 1px solid var(--line); border-radius: var(--r); color: inherit; text-decoration: none; transition: border-color .3s var(--ease), background-color .3s var(--ease); }
+.youcard:hover { border-color: var(--line-hi); background: var(--panel); }
+.youcard .grow { flex: 1; min-width: 0; }
+.youcard .yt { margin: 0.25rem 0; font-size: 1.375rem; letter-spacing: -0.01em; }
+.youcard .m { font-size: 0.8125rem; color: var(--muted); }
+.youcard .go { display: inline-flex; align-items: center; gap: 0.375rem; font-size: 0.8125rem; color: var(--muted); }
+.youcard .go svg { transform: rotate(180deg); }
+.youbar { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; margin-bottom: 2.5rem; }
+.youbar .m { font-size: 0.75rem; color: var(--faint); }
+.yhero { margin-bottom: 2rem; }
+.ybig { font-size: 4.5rem; line-height: 1; letter-spacing: -0.03em; color: var(--sage); }
+.yhero .m { margin-top: 0.5rem; font-size: 0.9375rem; color: var(--muted); }
+.yline { margin-top: 1rem; font-size: 0.9375rem; color: var(--text); }
+.ystats { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1rem; margin-bottom: 1rem; }
+.ys { padding: 1rem 1.25rem; border-radius: var(--r); background: var(--panel); }
+.ys .m { font-size: 0.75rem; color: var(--muted); }
+.ys .v { margin: 0.25rem 0; font-size: 1.75rem; letter-spacing: -0.02em; }
+.ysec { max-width: 52rem; }
+.ysec > .m { margin: -0.5rem 0 1rem; font-size: 0.8125rem; color: var(--muted); }
+.yrank { margin: 0; padding: 0; list-style: none; counter-reset: r; }
+.yrank li { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) 8rem 9rem; align-items: center; gap: 1rem; min-height: 3rem; counter-increment: r; }
+.yrank li::before { content: counter(r); font-size: 0.8125rem; color: var(--faint); font-variant-numeric: tabular-nums; }
+.yrank .tt { min-width: 0; display: flex; flex-direction: column; color: inherit; text-decoration: none; }
+.yrank .tt > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.yrank a.tt:hover { color: var(--sage); }
+.yrank small { font-size: 0.75rem; color: var(--muted); }
+.yrank .m { font-size: 0.75rem; color: var(--muted); text-align: right; }
+.ybar { height: 4px; border-radius: 2px; background: var(--panel-hi); overflow: hidden; }
+.ybar i { display: block; height: 100%; background: var(--muted); transform-origin: left; }
+.yrank li:first-child .ybar i { background: var(--sage); }
+.ygrid { grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr)); gap: 1.5rem; }
+.ybars { display: grid; align-items: end; gap: 4px; height: 9rem; margin-bottom: 1.5rem; }
+.ybars.clock { grid-template-columns: repeat(24, 1fr); }
+.ybars.week { grid-template-columns: repeat(7, 1fr); height: 6rem; max-width: 26rem; }
+.yb { height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: stretch; gap: 0.375rem; }
+.yb i { display: block; flex: 1; border-radius: 3px 3px 0 0; background: var(--panel-hi); transform-origin: bottom; }
+.yb.top i { background: var(--sage); }
+.yb span { font-size: 0.625rem; color: var(--faint); text-align: center; white-space: nowrap; overflow: hidden; }
+.ybars.clock .yb:not(:nth-child(6n + 1)) span { visibility: hidden; } /* a label every six hours */
+@media (max-width: 760px) { .ybig { font-size: 3rem; } .yrank li { grid-template-columns: 1.25rem minmax(0, 1fr) 5rem; } .yrank .m { display: none; } }
+
+/* ---------- Folio Engine lists in Settings ---------- */
+.englist { max-height: 22rem; overflow-y: auto; margin: 1rem -0.5rem 0; }
+.englist > .m { padding: 0 0.5rem; }
+.engrow { display: flex; align-items: center; gap: 1rem; min-height: 3rem; padding: 0 0.5rem; border-radius: var(--r-s); }
+.engrow:hover { background: var(--panel-hi); }
+.engrow .tt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.engrow .tt > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.engrow small { font-size: 0.75rem; color: var(--muted); }
+
+a.card { color: inherit; text-decoration: none; }

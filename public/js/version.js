@@ -2,9 +2,25 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '2.0.0',
+    date: '2026-12-12',
+    tag: 'Latest nightly',
+    note: 'Windows only. Android stays a beta and is not updated in this version.',
+    new: [
+      'Yourself, on Home: how long you listened, your top songs, artists and albums, when you listen (hour and weekday), your day streak, what was new to you, your decades and how much was lossless or hi-res. By week, month, year or all time, counted only on this device',
+      'ImLyrics: in Lyrics, the button under the lines lights each word as it is sung, rising smoothly into place. Words follow the file\'s own word timing when it has one; otherwise Folio Engine spreads them over the line',
+      'Remove lyrics from any song, wherever they came from: found, pasted, imported or inside the file. Lyrics inside the file are hidden, never deleted from it, and removed lyrics are not looked up again on their own. Undo is right there',
+      'Settings › Folio Engine: saved lyrics, removed lyrics, the tag editor\'s changes and your listening history in one place, each with its own list',
+    ],
+    fixed: [
+      'Animations end where they are: no small nudge in the last frame, and text no longer looks a shade lighter while it moves than when it stops',
+      'Artwork carried between screens lands on the same pixels as the real picture, so it no longer sharpens or shifts slightly as it lands',
+    ],
+  },
+  {
     version: '1.9.1',
     date: '2026-12-12',
-    tag: 'Patch · latest nightly',
+    tag: 'Patch',
     note: 'A patch update for Windows. Android is not updated.',
     new: [
       'A right click in the lyrics box pastes what you copied, with no menu in between',
