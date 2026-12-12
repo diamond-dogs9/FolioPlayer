@@ -2,9 +2,28 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '1.9.0',
+    date: '2026-12-12',
+    tag: 'Latest nightly',
+    note: 'Windows only. Android stays a beta and is not updated in this version.',
+    new: [
+      'Every album has its own page: the cover, Play, Shuffle, Add to playlist, Edit tags, the songs and more by the same artist',
+      'Every artist has a page with a photo and a short introduction, looked up from MusicBrainz and Wikipedia and kept on this device. You can choose your own photo, or turn this off in Settings › Lyrics',
+      'In Now Playing and Lyrics, the artist and album names open their pages. Search still plays a song when you choose it',
+      'Translate lyrics into English or Indonesian with the browser\'s own translator (Chrome 138 or Edge 148 and newer). It works on this device; the first use downloads the language once',
+      'Edit tags: fix the title, artist, album, year, track and cover by hand, or find them on MusicBrainz. The music files are not changed',
+      'Immersive: one button leaves only the artwork and the words. In Now Playing the waveform and the song stay; the buttons fade until you need them, and the pointer hides when still',
+    ],
+    fixed: [
+      'M4A and ALAC songs now show their own title, artist, album, cover and lyrics instead of the file and folder name',
+      'Older MP3 tags (ID3v2.2 and ID3v1) are read, so those songs get the right cover and lyrics',
+      'Songs that showed another album\'s cover get their own the next time the library is scanned',
+    ],
+  },
+  {
     version: '1.8.1',
     date: '2026-12-09',
-    tag: 'Patch · latest nightly',
+    tag: 'Patch',
     note: 'A patch update for Windows. Android is not updated.',
     new: [],
     fixed: [

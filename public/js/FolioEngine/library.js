@@ -1,13 +1,14 @@
 // Library: music sources, scanning, album grouping and file access.
 import { NATIVE, nativeRoot, NATIVE_ROOT_MARK } from '../FolioEngineM/music.js';
 import { db } from './db.js';
-import { readMeta, isAudio } from './meta.js';
+import { readMeta, isAudio, META_V, REREAD } from './meta.js';
 
 const TONES = ['#38383C', '#2D2D30', '#45454A', '#34343A', '#3E3E42', '#2A2A2D', '#4A4A4F', '#323236', '#404044', '#2F2F33'];
 const COVER_NAMES = ['cover', 'folder', 'front', 'album', 'artwork'];
 
 export const lib = {
   tracks: new Map(),   // id -> track
+  edits: new Map(),    // id -> tag changes made in the tag editor
   albums: [],          // sorted list
   albumMap: new Map(), // key -> album
   artists: [],         // [{name, albums}]
@@ -39,7 +40,8 @@ export async function permission(handle, request = false) {
 
 // ---------- load cached library ----------
 export async function loadCached() {
-  const [tracks, root] = await Promise.all([db.all('tracks'), db.get('kv', 'root')]);
+  const [tracks, root, edits] = await Promise.all([db.all('tracks'), db.get('kv', 'root'), db.get('kv', 'tagedits').catch(() => null)]);
+  lib.edits = new Map(Object.entries(edits || {}));
   lib.root = root?.native ? (NATIVE ? nativeRoot() : null) : root || null;
   lib.rootName = root?.name || '';
   lib.tracks = new Map(tracks.map(t => [t.id, t]));
@@ -121,7 +123,7 @@ async function buildTrack(file, id, src, segs, extra = {}) {
     format: m.format, title: m.title, artist: m.artist, albumArtist: m.albumArtist, album: m.album,
     year: m.year, track: m.track, disc: m.disc, duration: m.duration,
     sampleRate: m.sampleRate, bitDepth: m.bitDepth, channels: m.channels,
-    lyrics: m.lyrics || '', lyricsSrc: m.lyrics ? 'tags' : '', md5: m.md5, addedAt: Date.now(), v: SCHEMA,
+    lyrics: m.lyrics || '', lyricsSrc: m.lyrics ? 'tags' : '', md5: m.md5, addedAt: Date.now(), v: SCHEMA, mv: META_V,
   };
   fallbackFromPath(t, segs);
   if (extra.lrc) {
@@ -177,7 +179,9 @@ export async function scanRoot(onProgress) {
         const cached = lib.tracks.get(id);
         // On Android, folder images are hidden from apps; the system thumbnail covers both embedded art and cover.jpg
         const phoneArt = file.artUrl ? { getFile: () => fetch(file.artUrl).then(r => (r.ok ? r.blob() : Promise.reject(new Error('no art')))) } : null;
-        if (cached && cached.v === SCHEMA && cached.size === file.size && cached.mtime === file.lastModified) {
+        // files of a format Folio now reads better are read again once (MP3 and M4A tags and covers)
+        const stale = REREAD.test(item.path[item.path.length - 1]) && cached?.mv !== META_V;
+        if (cached && !stale && cached.v === SCHEMA && cached.size === file.size && cached.mtime === file.lastModified) {
           const art = item.cover || phoneArt;
           if (!haveCovers.has(cached.albumKey) && art && !covers.has(cached.albumKey)) covers.set(cached.albumKey, art);
         } else {
@@ -185,7 +189,9 @@ export async function scanRoot(onProgress) {
           if (cached) track.addedAt = cached.addedAt;
           lib.tracks.set(id, track);
           changed.push([id, track]);
-          if (!haveCovers.has(track.albumKey) && !covers.has(track.albumKey)) {
+          // a re-read file with its own picture replaces a cover that was guessed before
+          if (stale && picture && !covers.has(track.albumKey)) covers.set(track.albumKey, picture);
+          else if (!haveCovers.has(track.albumKey) && !covers.has(track.albumKey)) {
             if (picture) covers.set(track.albumKey, picture);
             else if (item.cover) covers.set(track.albumKey, item.cover);
             else if (phoneArt) covers.set(track.albumKey, phoneArt);
@@ -303,9 +309,49 @@ function tidyTrack(t) {
   Object.defineProperty(t, '__tidy', { value: true, enumerable: false });
 }
 
+// ---------- tag edits ----------
+// Changes made in the tag editor are kept by Folio Engine and laid over the file's own tags.
+// The audio files themselves are never rewritten.
+export const EDITABLE = ['title', 'artist', 'album', 'albumArtist', 'year', 'track', 'disc'];
+function applyEdit(t) {
+  const e = lib.edits?.get(t.id);
+  if (!e || t.__edited) return;
+  if (!t.__file) Object.defineProperty(t, '__file', { value: Object.fromEntries(EDITABLE.map(k => [k, t[k]])), enumerable: false });
+  Object.assign(t, e);
+  t.albumKey = albumKeyOf(t);
+  Object.defineProperty(t, '__edited', { value: true, enumerable: false, configurable: true });
+}
+const saveEdits = () => db.set('kv', 'tagedits', Object.fromEntries(lib.edits));
+// fields: some of EDITABLE; cover: a Blob for the song's album, or null to keep it
+export async function saveTagEdit(ids, fields, cover = null) {
+  for (const id of ids) {
+    const t = lib.tracks.get(id);
+    if (!t) continue;
+    const clean = {};
+    for (const k of EDITABLE) if (k in fields) clean[k] = k === 'track' || k === 'disc' ? (parseInt(fields[k]) || 0) : String(fields[k] ?? '').replace(/[\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (!t.__file) Object.defineProperty(t, '__file', { value: Object.fromEntries(EDITABLE.map(k => [k, t[k]])), enumerable: false });
+    lib.edits.set(id, { ...(lib.edits.get(id) || {}), ...clean });
+    Object.assign(t, clean);
+    t.albumKey = albumKeyOf(t);
+    Object.defineProperty(t, '__edited', { value: true, enumerable: false, configurable: true });
+  }
+  await saveEdits();
+  if (cover && ids.length) await saveCovers(new Map([[lib.tracks.get(ids[0]).albumKey, cover]]));
+  rebuild();
+}
+export async function resetTagEdit(ids) {
+  for (const id of ids) {
+    const t = lib.tracks.get(id);
+    lib.edits.delete(id);
+    if (t?.__file) { Object.assign(t, t.__file); t.albumKey = albumKeyOf(t); delete t.__edited; }
+  }
+  await saveEdits();
+  rebuild();
+}
+
 export function rebuild() {
   const all = [...lib.tracks.values()];
-  for (const t of all) tidyTrack(t);
+  for (const t of all) { applyEdit(t); tidyTrack(t); }
   if (!lib.dedupe) lib.copies = new Map();
   const visible = lib.dedupe ? dedupe(all) : all;
   lib.hidden = all.length - visible.length;
