@@ -2,9 +2,24 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '2.0.1',
+    date: '2026-12-12',
+    tag: 'Patch · latest nightly',
+    note: 'A patch update for Windows. Android is not updated.',
+    new: [
+      'Lyric editor sits in the top bar next to Tag editor: find, paste, load a .lrc file or remove lyrics, all in one place',
+      'ImLyrics hangs right under the Lyrics button, shows only in Lyrics, and stays faintly in Immersive',
+      'Section marks like "v1:", "[Chorus]", "Verse 2" and "(x2)" are left out of lyrics. Your saved lyrics are not changed',
+    ],
+    fixed: [
+      'ImLyrics runs smoothly: words follow a steady clock instead of the audio\'s uneven steps, and move on their own layer in fractions of a pixel',
+      'Up next opens at once with a long queue: the next 40 songs are shown, with Show more below',
+      'In the Tag editor, the MusicBrainz note sits level with Find tags online',
+    ],
+  },
+  {
     version: '2.0.0',
     date: '2026-12-12',
-    tag: 'Latest nightly',
     note: 'Windows only. Android stays a beta and is not updated in this version.',
     new: [
       'Yourself, on Home: how long you listened, your top songs, artists and albums, when you listen (hour and weekday), your day streak, what was new to you, your decades and how much was lossless or hi-res. By week, month, year or all time, counted only on this device',

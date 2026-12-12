@@ -2,7 +2,7 @@
 // Order of sources: tags in the file, a .lrc next to it, lyrics saved here, then online when asked.
 // When more than one exists, synced lyrics win over plain ones.
 import { db } from './db.js';
-import { parseLyrics } from './meta.js';
+import { parseLyrics, cleanLyricLine } from './meta.js';
 
 const LRCLIB = 'https://lrclib.net/api';
 const fold = s => (s || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -122,7 +122,7 @@ export async function getExact(t) {
   } catch { return null; }
 }
 
-export const preview = raw => (raw || '').replace(/\[[^\]]*\]/g, '').split('\n').map(l => l.trim()).filter(Boolean).slice(0, 2);
+export const preview = raw => (raw || '').split('\n').map(l => cleanLyricLine(l.replace(/\[\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?\]/g, '').replace(/<\d+:\d+(?:\.\d+)?>/g, '').replace(/^\[[a-z#]+:.*\]$/i, '').trim())).filter(Boolean).slice(0, 2);
 
 // ---------- move saved lyrics between devices ----------
 export async function exportLyrics() {
