@@ -28,7 +28,7 @@ sendiri, biasanya dalam satu sampai dua hari.
 **Android (APK):** update dipasang dari APK baru di GitHub Releases. APK tidak memakai service worker, supaya
 versi lama tidak tertinggal di cache.
 
-**Web:** hanya halaman unduhan (Windows lewat Chrome/Edge, Android lewat GitHub). Alamat lain apa pun kembali ke `/`.
+**Web:** halaman unduhan (Windows lewat Edge/Chrome, Android lewat GitHub). Di Firefox (desktop) tombolnya "Open in Firefox": aplikasi jalan di tab atau jendela web app Firefox, dengan batasan: folder dipilih ulang tiap kali dibuka (Firefox tidak punya File System Access API) dan terjemahan lirik tidak tersedia. Alamat lain apa pun kembali ke `/`.
 Di ponsel tidak ada versi web.
 
 Deploy manual dari PC masih bisa (`firebase deploy --only hosting`), tapi jalur utama sekarang lewat GitHub.
@@ -40,7 +40,7 @@ Deploy manual dari PC masih bisa (`firebase deploy --only hosting`), tapi jalur 
 - Search: tekan `/` atau Ctrl/Cmd+K, ketik, lalu Enter langsung memutar.
 - Player hanya berjalan sebagai app yang ter-install. Di tab browser selalu muncul halaman install.
 - Untuk pengembangan saja: di `localhost` atau `127.0.0.1`, `?app` membuka player tanpa install (`?web` kembali). Di alamat publik ini tidak berlaku.
-- Format: FLAC (tag, cover, 16/24-bit, sample rate), MP3 (ID3v2), Ogg/Opus, WAV. M4A diputar dengan nama file sebagai judul.
+- Format: FLAC, MP3 (ID3v2.2–2.4, ID3v1), M4A/AAC/ALAC, Opus dan Ogg Vorbis (tag dan cover lintas halaman Ogg), WAV (LIST/INFO dan chunk id3), WebM audio (.weba). Format yang tidak bisa diputar browser (mis. AIFF) tidak dimasukkan.
 - Lirik: tag LYRICS/UNSYNCEDLYRICS (FLAC/Ogg), USLT (MP3), atau file `.lrc` dengan nama sama di folder yang sama. Format LRC bertimestamp tampil tersinkron.
 - Cover: gambar di dalam file, atau `cover.jpg` / `folder.jpg` / `front.jpg` di folder album.
 - Lokal untuk tes: `cd public && python3 -m http.server 8765` lalu buka `http://localhost:8765/?app`.

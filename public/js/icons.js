@@ -16,6 +16,7 @@ export const icon = {
   down: (w = 18) => svg(w, '<path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>'),
   immersive: (w = 20) => svg(w, '<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V5.5A1.5 1.5 0 0 1 5.5 4H9M15 4h3.5A1.5 1.5 0 0 1 20 5.5V9M20 15v3.5a1.5 1.5 0 0 1-1.5 1.5H15M9 20H5.5A1.5 1.5 0 0 1 4 18.5V15"/></g>'),
   left: (w = 16) => svg(w, '<path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>'),
+  refresh: (w = 18) => svg(w, '<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12a7 7 0 1 1-2.05-4.95"/><path d="M19 4.5V8h-3.5"/></g>'),
   lyred: (w = 18) => svg(w, '<g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h12M4 12h8M4 17h5"/><path d="M13 19h2.5L21 13.5 18.5 11 13 16.5z"/></g>'),
   lyrics: (w = 18) => svg(w, '<path d="M4 7h16M4 12h11M4 17h7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>'),
   search: (w = 16) => svg(w, '<circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M16 16l4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>'),

@@ -2,9 +2,28 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '2.1.0',
+    date: '2026-12-12',
+    tag: 'Latest nightly',
+    note: 'Firefox joins Edge and Chrome on computers. Android is not updated in this version.',
+    new: [
+      'Firefox: FolioPlayer now runs in Firefox, with a few limits. Firefox does not let websites keep a folder, so you choose your music folder each time you open it, and lyric translation is not available there',
+      'More formats: Opus, Ogg Vorbis and WAV are read properly, cover art and lyrics included, plus audio-only WebM (.weba). Files a browser cannot play, like AIFF, are left out instead of failing',
+      'New songs show up on their own in Edge and Chrome when they land in your folder, and Folio looks again when you come back to the window. Refresh in Settings does it now',
+      'Settings, tidied: Music, Playback, Lyrics, Looks and sound, Folio Engine and About, with shorter descriptions',
+      'A Browsers page in Settings and on the download page says what works where',
+      'New Terms of Service, written as plain terms, and honest about how FolioPlayer was made',
+    ],
+    fixed: [
+      'ImLyrics: question marks, commas, brackets and other marks light with the word they belong to, instead of always looking sung',
+      'Opus and Ogg files with a cover picture lost all their tags. They are read again once',
+      'Translation into Indonesian no longer needs several tries: a click while it downloads no longer turns it off, and if the browser holds the download back, the button says so and one more click starts it',
+    ],
+  },
+  {
     version: '2.0.1',
     date: '2026-12-12',
-    tag: 'Patch · latest nightly',
+    tag: 'Patch',
     note: 'A patch update for Windows. Android is not updated.',
     new: [
       'Lyric editor sits in the top bar next to Tag editor: find, paste, load a .lrc file or remove lyrics, all in one place',

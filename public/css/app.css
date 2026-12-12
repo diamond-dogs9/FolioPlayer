@@ -416,11 +416,12 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .terms { height: 100%; overflow: auto; display: flex; flex-direction: column; padding: 2rem 4rem; }
 .terms .brand { margin-bottom: 3rem; font-size: 1.5rem; line-height: 2rem; }
 .terms h1 { margin-bottom: 2rem; font-size: clamp(2.5rem, 4.8vw, 3.5rem); line-height: 1; }
-.terms .cols { display: grid; grid-template-columns: 1fr 1fr; column-gap: 4rem; }
-.terms .item { padding: 1rem 0 1.5rem; border-top: 1px solid var(--line); }
-.terms .item .h { margin-bottom: 0.5rem; font-size: 0.9375rem; }
+.terms .tos { max-width: 42rem; }
+.terms .updated { margin-top: 1.5rem; font-size: 0.75rem; color: var(--faint); }
+.terms .item { padding: 0 0 1.75rem; }
+.terms .item .h { margin: 0 0 0.5rem; font-size: 1rem; font-weight: 500; letter-spacing: 0; }
 .terms .item .h .mo { margin-right: 0.5rem; font-size: 0.8125rem; color: var(--sage); }
-.terms .item p { font-size: 0.8125rem; line-height: 1.6; color: var(--muted); }
+.terms .item p { margin: 0; font-size: 0.9375rem; line-height: 1.7; color: var(--muted); }
 .terms .actions { display: flex; gap: 1rem; margin-top: auto; padding-top: 2.5rem; }
 
 /* ---------- player bar ---------- */
@@ -962,3 +963,8 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 a.card { color: inherit; text-decoration: none; }
 
 .qmore { display: block; margin: 0.75rem auto 0.25rem; font-size: 0.8125rem; }
+
+.browsers p { margin: 0 0 0.5rem; }
+.panel .browsers p, .plpanel .browsers p { font-size: 0.875rem; line-height: 1.6; color: var(--muted); }
+.plpanel .browsers p b { color: var(--text); font-weight: 500; }
+.plpanel .browsers > p:first-child { display: none; } /* the panel's own title already says it */

@@ -15,18 +15,33 @@ function weight(w) {
   return Math.max(1, Math.round([...w].length / 3));
 }
 
-// A line as words, each with the spaces and marks that follow it. Joined back, they are the line exactly.
+// A line as words, each with the spaces that follow it. Joined back, they are the line exactly.
+// Marks belong to the word they touch, so they light with it: "(oh," lights with "oh", and "?" with the
+// word before it. A mark after a space opens the next word, like "(" or "¿"; at the very end it closes the last one.
 let seg = null, segLang = '';
+function pieces(text, lang) {
+  if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+    if (!seg || segLang !== lang) { try { seg = new Intl.Segmenter(lang || undefined, { granularity: 'word' }); } catch { seg = new Intl.Segmenter(undefined, { granularity: 'word' }); } segLang = lang; }
+    return [...seg.segment(text)].map(s => ({ s: s.segment, word: !!s.isWordLike }));
+  }
+  return [...text.matchAll(/[\p{L}\p{N}'’]+|[^\p{L}\p{N}'’]+/gu)].map(m => ({ s: m[0], word: /[\p{L}\p{N}]/u.test(m[0]) }));
+}
 export function tokenize(text, lang) {
   const out = [];
-  if (typeof Intl !== 'undefined' && Intl.Segmenter) {
-    if (!seg || segLang !== lang) { try { seg = new Intl.Segmenter(lang || undefined, { granularity: 'word' }); segLang = lang; } catch { seg = new Intl.Segmenter(undefined, { granularity: 'word' }); } }
-    for (const s of seg.segment(text)) {
-      if (s.isWordLike || !out.length) out.push({ text: s.segment, tail: '' });
-      else out[out.length - 1].tail += s.segment;
+  let lead = '';
+  for (const p of pieces(text, lang)) {
+    if (p.word) { out.push({ text: lead + p.s, tail: '' }); lead = ''; continue; }
+    for (const part of p.s.split(/(\s+)/).filter(Boolean)) {
+      const last = out[out.length - 1];
+      if (/^\s+$/.test(part)) { if (lead) lead += part; else if (last) last.tail += part; else lead += part; }
+      else if (last && !last.tail && !lead) last.text += part; // touching the word before: it closes that word
+      else lead += part; // after a space: it opens the next word
     }
-  } else {
-    for (const m of text.matchAll(/(\S+)(\s*)/g)) out.push({ text: m[1], tail: m[2] });
+  }
+  if (lead) {
+    const last = out[out.length - 1];
+    if (last) { last.text += last.tail + lead.trimEnd(); last.tail = lead.slice(lead.trimEnd().length); }
+    else out.push({ text: lead, tail: '' });
   }
   return out;
 }
