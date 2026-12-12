@@ -131,9 +131,11 @@ async function load(d, t, request) {
   d.el.src = d.url;
   await loadGain(t, file);
   if (!t.rg || (t.rg.track == null && t.rg.album == null)) await autoLevel(d, t);
-  await new Promise(res => {
-    const ok = () => { d.el.removeEventListener('loadedmetadata', ok); res(); };
+  // the file may have finished loading while the gain was read: then there is nothing to wait for
+  if (d.el.readyState < 1) await new Promise(res => {
+    const ok = () => { d.el.removeEventListener('loadedmetadata', ok); d.el.removeEventListener('error', ok); res(); };
     d.el.addEventListener('loadedmetadata', ok);
+    d.el.addEventListener('error', ok);
     setTimeout(ok, 4000);
   });
   // durations not known at scan time (some formats) are filled in on first play
@@ -186,7 +188,8 @@ export async function play(fadeIn = 0.7) {
   const d = deck();
   wire(d);
   const c = audioCtx();
-  if (c.state === 'suspended') await c.resume();
+  // Firefox can leave resume() pending when it blocks sound; the song still starts and the sound follows when allowed
+  if (c.state === 'suspended') await Promise.race([c.resume(), new Promise(r => setTimeout(r, 800))]);
   if (!player.loaded) {
     const ok = await attach(t, true);
     if (!ok) { emit('error', { reason: 'permission' }); return; }

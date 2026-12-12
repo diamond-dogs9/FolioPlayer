@@ -27,7 +27,34 @@ const SCHEMA = 2; // bump when the cached track shape changes, forces a re-read
 
 const dirCache = new Map();
 
-export const supportsFolders = NATIVE || 'showDirectoryPicker' in window;
+// How a folder is reached: Android's music store, a folder handle the browser keeps (Chrome, Edge), or the
+// files of a folder chosen for this session only (Firefox: it does not let sites keep folder access).
+export const folderMode = NATIVE ? 'native' : 'showDirectoryPicker' in window ? 'handle' : 'session';
+export const supportsFolders = true;
+
+// A folder chosen through a plain file input, shaped like a directory handle so the scan works the same.
+// It lives in memory: when the app closes, the browser forgets the files and the folder is chosen again.
+export function sessionRoot(files) {
+  const mk = name => ({ kind: 'directory', name, session: true, dirs: new Map(), files: new Map(),
+    async *values() { yield* this.dirs.values(); yield* this.files.values(); },
+    async getDirectoryHandle(n) { const d = this.dirs.get(n); if (!d) throw new DOMException('Not found', 'NotFoundError'); return d; },
+    async getFileHandle(n) { const f = this.files.get(n); if (!f) throw new DOMException('Not found', 'NotFoundError'); return f; },
+  });
+  let root = null;
+  for (const it of files) {
+    // a File from the folder picker knows its path; one read from a dropped folder comes as { file, path }
+    const file = it.file || it;
+    const segs = (it.path || file.webkitRelativePath || file.name).split('/');
+    root ||= mk(segs.length > 1 ? segs[0] : 'Music');
+    let dir = root;
+    for (const name of segs.slice(1, -1)) {
+      if (!dir.dirs.has(name)) dir.dirs.set(name, mk(name));
+      dir = dir.dirs.get(name);
+    }
+    dir.files.set(file.name, { kind: 'file', name: file.name, getFile: async () => file });
+  }
+  return root;
+}
 
 // ---------- permissions ----------
 export async function permission(handle, request = false) {
@@ -42,8 +69,9 @@ export async function permission(handle, request = false) {
 export async function loadCached() {
   const [tracks, root, edits] = await Promise.all([db.all('tracks'), db.get('kv', 'root'), db.get('kv', 'tagedits').catch(() => null)]);
   lib.edits = new Map(Object.entries(edits || {}));
-  lib.root = root?.native ? (NATIVE ? nativeRoot() : null) : root || null;
+  lib.root = root?.native ? (NATIVE ? nativeRoot() : null) : root?.session ? null : root || null;
   lib.rootName = root?.name || '';
+  lib.needsFolder = !!root?.session; // chosen last session: Firefox needs it chosen again to play
   lib.tracks = new Map(tracks.map(t => [t.id, t]));
   rebuild();
 }
@@ -53,8 +81,12 @@ export async function setRoot(handle) {
   lib.root = handle;
   lib.rootName = handle.name;
   dirCache.clear();
-  await db.set('kv', 'root', handle.native ? NATIVE_ROOT_MARK : handle);
-  if (prev && !(await prev.isSameEntry?.(handle))) {
+  lib.needsFolder = false;
+  const stored = await db.get('kv', 'root');
+  await db.set('kv', 'root', handle.native ? NATIVE_ROOT_MARK : handle.session ? { session: true, name: handle.name } : handle);
+  // the same folder chosen again (by name, as Firefox gives no handle to compare) keeps its songs and play history
+  const same = handle.session ? stored?.session && stored.name === handle.name : prev && (await prev.isSameEntry?.(handle));
+  if ((prev || stored?.session) && !same) {
     const old = [...lib.tracks.values()].filter(t => t.src === 'root').map(t => t.id);
     old.forEach(id => lib.tracks.delete(id));
     await db.delMany('tracks', old);

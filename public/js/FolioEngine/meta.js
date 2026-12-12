@@ -4,10 +4,13 @@ import { fileUrl, dropUrl } from '../FolioEngineM/music.js';
 // M4A/MP4 (AAC and ALAC): the iTunes item list, length and sample format from the moov atom.
 // Anything else falls back to the file name and folder names.
 
-export const AUDIO_EXT = ['flac', 'mp3', 'm4a', 'aac', 'ogg', 'oga', 'opus', 'wav', 'aiff', 'aif', 'alac'];
+const ALL_EXT = { flac: 'audio/flac', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 'audio/aac', alac: 'audio/mp4', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg; codecs="opus"', wav: 'audio/wav', wave: 'audio/wav', weba: 'audio/webm', aiff: 'audio/aiff', aif: 'audio/aiff' };
+// Only what this browser can play is added: AIFF, for one, plays in Safari but not in Edge, Chrome or Firefox
+const probe = typeof Audio !== 'undefined' ? new Audio() : null;
+export const AUDIO_EXT = Object.keys(ALL_EXT).filter(e => !probe || e === 'm4a' || e === 'alac' || probe.canPlayType(ALL_EXT[e]) !== '');
 // Bumped when reading of a format improves: those files are read again on the next scan
-export const META_V = 2;
-export const REREAD = /\.(mp3|m4a|aac|alac|mp4)$/i;
+export const META_V = 3; // 3: Opus and Ogg tags over many pages, WAV tags
+export const REREAD = /\.(mp3|m4a|aac|alac|mp4|ogg|oga|opus|wav|wave)$/i;
 
 const ext = name => (name.split('.').pop() || '').toLowerCase();
 export const isAudio = name => AUDIO_EXT.includes(ext(name));
@@ -337,33 +340,91 @@ async function readMp4(file, meta) {
 }
 
 // ---------- Ogg ----------
+// Ogg (Opus, Vorbis): the first two packets are the stream header and the tags. The tag packet can run
+// over many pages when it carries a cover picture, so pages are joined back into packets before reading.
+async function oggPackets(file, want = 2, limit = 24 * 1024 * 1024) {
+  const packets = [];
+  let parts = [], at = 0;
+  const end = Math.min(file.size, limit);
+  while (packets.length < want && at + 27 <= end) {
+    const h = await bytes(file, at, Math.min(end, at + 27 + 255));
+    if (h[0] !== 0x4f || h[1] !== 0x67 || h[2] !== 0x67 || h[3] !== 0x53) break; // "OggS"
+    const lacing = h.subarray(27, 27 + h[26]);
+    const start = at + 27 + h[26];
+    const len = lacing.reduce((n, x) => n + x, 0);
+    const body = await bytes(file, start, start + len); // one read per page, never per segment
+    let o = 0;
+    for (const n of lacing) {
+      parts.push(body.subarray(o, o + n));
+      o += n;
+      if (n < 255) { // a packet ends here
+        const buf = new Uint8Array(parts.reduce((k, p) => k + p.length, 0));
+        let w = 0;
+        for (const p of parts) { buf.set(p, w); w += p.length; }
+        packets.push(buf);
+        parts = [];
+        if (packets.length >= want) break;
+      }
+    }
+    at = start + len;
+  }
+  return packets;
+}
 async function readOgg(file, meta) {
-  const b = await bytes(file, 0, Math.min(file.size, 512 * 1024));
-  const s = latin1.decode(b);
-  let i = s.indexOf('\x01vorbis');
-  if (i >= 0) { meta.channels = b[i + 11]; meta.sampleRate = u32le(b, i + 12); }
+  const [head, tags] = await oggPackets(file, 2);
+  if (!head) return;
+  const id = latin1.decode(head.subarray(0, 8));
   let preSkip = 0;
-  i = s.indexOf('OpusHead');
-  if (i >= 0) { meta.channels = b[i + 9]; meta.sampleRate = 48000; meta.format = 'OPUS'; preSkip = b[i + 10] | (b[i + 11] << 8); }
+  if (id === 'OpusHead') { meta.channels = head[9]; meta.sampleRate = 48000; meta.format = 'OPUS'; preSkip = head[10] | (head[11] << 8); }
+  else if (id.slice(1, 7) === 'vorbis') { meta.channels = head[11]; meta.sampleRate = u32le(head, 12); meta.format = 'VORBIS'; }
   meta.__preSkip = preSkip;
-  let c = s.indexOf('\x03vorbis');
-  if (c >= 0) { try { applyVorbis(meta, b, c + 7); } catch { /* split across pages */ } return; }
-  c = s.indexOf('OpusTags');
-  if (c >= 0) { try { applyVorbis(meta, b, c + 8); } catch { /* ignore */ } }
+  if (!tags) return;
+  const tid = latin1.decode(tags.subarray(0, 8));
+  try {
+    if (tid === 'OpusTags') applyVorbis(meta, tags, 8);
+    else if (tid.slice(1, 7) === 'vorbis') applyVorbis(meta, tags, 7);
+  } catch (err) { console.warn('[meta] ogg tags', file.name, err); }
 }
 
-// ---------- WAV ----------
+// ---------- WAV: fmt for the sound, data for the length, LIST/INFO or an id3 chunk for the tags ----------
+const INFO = { INAM: 'title', IART: 'artist', IPRD: 'album', ICRD: 'year', ITRK: 'track', IPRT: 'track', IGNR: null };
 async function readWav(file, meta) {
-  const b = await bytes(file, 0, 64);
-  if (latin1.decode(b.subarray(0, 4)) !== 'RIFF') return;
-  const s = latin1.decode(b);
-  const f = s.indexOf('fmt ');
-  if (f < 0) return;
-  meta.channels = b[f + 10] | (b[f + 11] << 8);
-  meta.sampleRate = u32le(b, f + 12);
-  meta.bitDepth = b[f + 22] | (b[f + 23] << 8);
-  const byteRate = u32le(b, f + 16);
-  if (byteRate) meta.duration = (file.size - 44) / byteRate;
+  const h = await bytes(file, 0, 12);
+  if (latin1.decode(h.subarray(0, 4)) !== 'RIFF' || latin1.decode(h.subarray(8, 12)) !== 'WAVE') return;
+  let at = 12, byteRate = 0, dataSize = 0;
+  while (at + 8 <= file.size) {
+    const c = await bytes(file, at, at + 8);
+    const id = latin1.decode(c.subarray(0, 4)), size = u32le(c, 4);
+    const body = at + 8;
+    if (id === 'fmt ') {
+      const f = await bytes(file, body, body + Math.min(size, 40));
+      meta.channels = f[2] | (f[3] << 8);
+      meta.sampleRate = u32le(f, 4);
+      byteRate = u32le(f, 8);
+      meta.bitDepth = f[14] | (f[15] << 8);
+    } else if (id === 'data') {
+      dataSize = size && size !== 0xffffffff ? Math.min(size, file.size - body) : file.size - body;
+    } else if (id === 'LIST' && size < 1 << 20) {
+      const l = await bytes(file, body, body + size);
+      if (latin1.decode(l.subarray(0, 4)) === 'INFO') {
+        for (let o = 4; o + 8 <= l.length;) {
+          const k = latin1.decode(l.subarray(o, o + 4)), n = u32le(l, o + 4);
+          const v = utf8.decode(l.subarray(o + 8, o + 8 + n)).replace(/\0+$/, '').trim();
+          const f = INFO[k];
+          if (f === 'track') meta.track ||= parseInt(v) || 0;
+          else if (f === 'year') meta.year ||= v.slice(0, 4);
+          else if (f && v) meta[f] ||= v;
+          o += 8 + n + (n & 1);
+        }
+      }
+    } else if ((id === 'id3 ' || id === 'ID3 ') && size < 64 << 20) {
+      const tag = await bytes(file, body, body + size);
+      try { await readId3(new Blob([tag]), meta); } catch { /* ignore */ }
+    }
+    at = body + size + (size & 1);
+  }
+  if (byteRate && dataSize) meta.duration = dataSize / byteRate;
+  meta.format ||= 'WAV';
 }
 
 // ---------- MP3 length from the first frame: Xing/Info or VBRI, else constant bitrate ----------
@@ -444,8 +505,10 @@ export async function readMeta(file, { probe = false } = {}) {
     } else if (e === 'ogg' || e === 'oga' || e === 'opus') {
       await readOgg(file, meta);
       await oggDuration(file, meta, meta.__preSkip);
-    } else if (e === 'wav') {
+    } else if (e === 'wav' || e === 'wave') {
       await readWav(file, meta);
+    } else if (e === 'weba') {
+      meta.format = 'WEBM'; // no tags to read here; the length is filled in on first play
     }
   } catch (err) {
     console.warn('[meta] could not read tags', file.name, err);

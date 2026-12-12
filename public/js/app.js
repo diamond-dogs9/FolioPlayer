@@ -1,6 +1,6 @@
 import { loadTheme, switchTheme, applyTheme, colorsOf, contrast, fromAccent, MAX_CUSTOM, BASE } from './theme.js'; // first: the theme is set before anything is drawn
 import { db } from './FolioEngine/db.js';
-import { lib, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, rebuild, search, searchAll, setSearchRomanizer, saveTagEdit, resetTagEdit, EDITABLE } from './FolioEngine/library.js';
+import { lib, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, folderMode, sessionRoot, rebuild, search, searchAll, setSearchRomanizer, saveTagEdit, resetTagEdit, EDITABLE } from './FolioEngine/library.js';
 import { artistInfo, cachedArtist, setArtistPhoto, findRecordings, releaseCover } from './FolioEngine/online.js';
 import { tokenize, wordTimes, wordState } from './FolioEngine/karaoke.js';
 import * as listens from './FolioEngine/history.js';
@@ -71,7 +71,10 @@ else if (qs.has('web')) localStorage.removeItem('folio.preview');
 const PHONE = navigator.userAgentData?.mobile ?? /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
 const IOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
 const RELEASES_URL = 'https://github.com/diamond-dogs9/FolioPlayer/releases/latest';
-const installed = () => NATIVE || (isStandalone() && !PHONE) || (LOCAL && localStorage.getItem('folio.preview') === '1');
+// Firefox has no install event and its web apps do not report a display mode, so there the player runs in
+// the tab (or a Firefox web app window) once you choose to open it
+const FIREFOX = /firefox\//i.test(navigator.userAgent);
+const installed = () => NATIVE || (isStandalone() && !PHONE) || (FIREFOX && !PHONE && localStorage.getItem('folio.ffapp') === '1') || (LOCAL && localStorage.getItem('folio.preview') === '1');
 
 // ---------- versions ----------
 const RELEASES = self.FOLIO_RELEASES || [];
@@ -287,6 +290,14 @@ function showAndroidBeta() {
     <button class="btn" data-close>Got it</button>`, 'beta');
 }
 
+// Where FolioPlayer runs, said plainly. Shown on the download page and in Settings › About.
+const BROWSERS = [
+  ['Microsoft Edge', 'Recommended. Everything works: installs as an app, keeps your folder, sees new songs on its own, translates lyrics (Edge 148 or newer).'],
+  ['Google Chrome', 'Everything works, the same as Edge. Lyric translation needs Chrome 138 or newer.'],
+  ['Firefox', 'Works, with limits. Firefox does not let websites keep a folder, so you choose your music folder each time you open FolioPlayer, and new songs show up when you choose it again. Lyric translation is not available. On Windows you can still give it its own window with Firefox’s “Add to taskbar” button in the address bar.'],
+];
+const browsersHTML = () => `<div class="browsers"><p><b>Browsers</b></p>${BROWSERS.map(([n, d]) => `<p><b>${n}:</b> ${d}</p>`).join('')}<p>Safari is not supported. Other browsers built on Chrome (Brave, Opera, Vivaldi) will probably work but are not tested.</p></div>`;
+
 let landingClean = null; // the landing's address cleaner; removed once the app takes over the same page
 function renderLanding() {
   // The web only offers the download: any other address or hash lands here, cleaned up
@@ -294,7 +305,7 @@ function renderLanding() {
   clean();
   landingClean = clean;
   window.addEventListener('hashchange', clean);
-  const win = `<button class="get" data-act="install">${icon.desktop(22)}<span class="gt"><span class="gn">Windows</span><span class="gs">Install from Chrome or Edge</span></span></button>`;
+  const win = `<button class="get" data-act="install">${icon.desktop(22)}<span class="gt"><span class="gn">${FIREFOX ? 'Open in Firefox' : 'Windows'}</span><span class="gs">${FIREFOX ? 'Runs here, with a few limits' : 'Install from Edge or Chrome'}</span></span></button>`;
   const droid = `<a class="get" data-act="android" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">${icon.phone(22)}<span class="gt"><span class="gn">Android</span><span class="gs">Beta · download from GitHub</span></span></a>`;
   app.innerHTML = `
   <div class="landing">
@@ -321,7 +332,8 @@ function renderLanding() {
     ${RELEASES.length ? `<section class="updates"><div class="eyebrow">Updates</div>${RELEASES.map(releaseHTML).join('')}
       ${ANDROID_KNOWN.length ? `<div class="rel"><div class="rv"><span class="mo">Android</span><span>Beta · known issues</span></div><div class="rl"><ul>${ANDROID_KNOWN.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div></div>` : ''}</section>` : ''}
     <footer>
-      <p><b>Windows:</b> installs from Chrome or Edge, which are the only browsers that can open a music folder. <b>Android:</b> an app you install from GitHub. iPhone is not supported yet.</p>
+      ${browsersHTML()}
+      <p><b>Android:</b> an app you install from GitHub. iPhone is not supported yet.</p>
       <p><b>Non-commercial.</b> FolioPlayer is a personal project, free, with no ads or tracking, and it will not become a paid product unless something outside our control changes.</p>
       <p>Your files never leave your device. There is no web version: download it to use it.</p>
     </footer>
@@ -351,12 +363,15 @@ function renderLanding() {
         const { outcome } = await deferredInstall.userChoice;
         deferredInstall = null;
         setNote(outcome === 'accepted' ? 'Installing. FolioPlayer opens in its own window.' : '');
+      } else if (FIREFOX) {
+        localStorage.setItem('folio.ffapp', '1');
+        enterFromLanding();
       } else if (knownInstalled()) {
         setNote('FolioPlayer is already installed on this computer. Open it from the Start menu or the desktop.');
       } else if (/chrome|edg/i.test(navigator.userAgent)) {
         setNote('Use the install icon at the right of the address bar, or the browser menu → Install FolioPlayer. Already installed? Open it from the Start menu.');
       } else {
-        setNote('Firefox and Safari cannot install apps like this one. Open folioplayer.web.app in Chrome or Edge.');
+        setNote('This browser cannot run FolioPlayer. Open folioplayer.web.app in Edge, Chrome or Firefox.');
       }
     } else if (b.dataset.act === 'how') {
       const steps = $$('.step', L);
@@ -378,15 +393,16 @@ function renderLanding() {
 // =====================================================================
 // Terms of Service (full-screen layer)
 // =====================================================================
+// Written as ordinary terms, in plain sentences. Last changed with v2.1.0.
+const TERMS_UPDATED = '12 December 2026';
 const TERMS = [
-  ['What this is', 'FolioPlayer is a personal, non-commercial music player. Free, no ads, no tracking, no accounts.'],
-  ['Yes, it was vibe coded', 'Built with an AI assistant. A human had the ideas and pressed the buttons; the AI wrote most of the code. If something feels odd, now you know why.'],
-  ['Your music stays yours', 'Files never leave your device. There is no server to send them to, and we could not upload them if we tried.'],
-  ['Things may break', 'Works on the maker’s laptop. Yours may differ. Back up your FLACs, always.'],
-  ['Browsers', 'Chrome and Edge are the happy path. Anywhere else, good luck and kind thoughts.'],
-  ['Not a company', 'It will not become a paid product unless something outside our control forces a change. If so, you will hear it from us first.'],
-  ['Bugs', 'Bugs are features still waiting for a better name. Report them kindly.'],
-  ['Changes', 'These terms may change. We will keep it casual about it, and short.'],
+  ['Why this exists', 'FolioPlayer started because I did not like how Windows Media Player looks on Windows 10 and 11. My music deserved a calmer place than that, so I made one. It is a personal project: free, with no ads, no accounts and no tracking, and it is not a company or a product for sale. It will stay that way unless something outside my control forces a change, and if that ever happens you will hear it here first.'],
+  ['How it was made', 'To be honest about it: FolioPlayer is vibe coded. An AI, Claude, wrote nearly all of the code. I decided what it should do, how it should look and feel, and what to leave out, and I tried every version before it went out. So the taste and the decisions are a person’s, and most of the typing was done by a machine. If something behaves oddly, that is part of the story, and reports are welcome.'],
+  ['Your music and your data', 'Your files never leave your device. FolioPlayer has no server to send them to. Your library, lyrics, tag changes and listening history are kept in your browser on this computer, and you can clear them in Settings at any time. The only things that go over the internet are the ones you can see happening: a song’s title, artist and length when lyrics are looked up, and an artist’s name when their page fetches a photo and introduction. You can turn both off.'],
+  ['Your files stay as they are', 'FolioPlayer reads your music and never writes to it. Tags you edit and lyrics you remove are remembered by FolioPlayer, not written into the files. Still, keep a backup of music you care about. That is good advice for any software, including this one.'],
+  ['No promises', 'FolioPlayer is offered as it is, with no warranty of any kind. It works well on the computers I tested it on, and yours may surprise us both. Things can break, features can change, and an update can arrive without much warning. Use it because you enjoy it, not because you depend on it.'],
+  ['Browsers', 'It runs best in Microsoft Edge and Google Chrome, and it also runs in Firefox with a few limits, listed on the download page and in Settings. Other browsers are on their own.'],
+  ['Changes to these terms', 'These terms may change as FolioPlayer does. When they do, the date below changes too, and they will stay this short and this plain.'],
 ];
 
 function openTerms() {
@@ -396,9 +412,10 @@ function openTerms() {
   el.innerHTML = `
     <div class="terms">
       <div class="s brand">FolioPlayer</div>
-      <h1 class="s">Terms of Service, the honest version.</h1>
-      <div class="cols">
-        ${TERMS.map(([h, p], i) => `<div class="item"><div class="h"><span class="mo">${pad2(i + 1)}</span>${esc(h)}</div><p>${esc(p)}</p></div>`).join('')}
+      <h1 class="s">Terms of Service</h1>
+      <div class="tos">
+        ${TERMS.map(([h, p], i) => `<section class="item"><h2 class="h">${i + 1}. ${esc(h)}</h2><p>${esc(p)}</p></section>`).join('')}
+        <p class="updated">Last updated ${TERMS_UPDATED}</p>
       </div>
       <div class="actions">
         <button class="btn" data-t="ok">I understand</button>
@@ -435,7 +452,7 @@ function renderOnboard() {
     <h1 class="s">Where is your music?</h1>
     <p class="sub">One choice. You can change it later.</p>
     <button class="btn" data-act="pick">${NATIVE ? 'Find music on this phone' : supportsFolders ? 'Choose music folder' : 'Choose files'}</button>
-    <p class="hint">${NATIVE ? 'Folio reads the music already on your phone. Nothing is uploaded.' : supportsFolders ? 'Other ways to add music live in Settings.' : 'This browser cannot open folders. Chrome or Edge can.'}</p>
+    <p class="hint">${NATIVE ? 'Folio reads the music already on your phone. Nothing is uploaded.' : folderMode === 'session' ? 'Firefox asks for the folder each time you open FolioPlayer. Nothing is uploaded.' : 'Other ways to add music live in Settings.'}</p>
     <div class="scan" hidden><div class="bar"><i></i></div><div class="scan-label num">Looking for music</div></div>
   </div>`;
   const root = $('.onboard');
@@ -460,7 +477,28 @@ async function chooseFolder() {
     toast('Folio needs permission to read your music. You can allow it in Android Settings → Apps → Folio.');
     return null;
   }
+  if (folderMode === 'session') return pickSessionFolder();
   try { return await window.showDirectoryPicker({ id: 'music', mode: 'read', startIn: 'music' }); } catch { return null; }
+}
+// Firefox: the browser's own folder picker hands over the files once; they are read like a linked folder
+function pickSessionFolder() {
+  return new Promise(res => {
+    const input = Object.assign(document.createElement('input'), { type: 'file', multiple: true, webkitdirectory: true });
+    input.onchange = () => res(input.files.length ? sessionRoot([...input.files]) : null);
+    input.addEventListener('cancel', () => res(null));
+    input.click();
+  });
+}
+// Firefox, a new session: the songs are known, the folder has to be chosen again before they play
+async function chooseAgain() {
+  sfx('tap');
+  const handle = await chooseFolder();
+  if (!handle) return;
+  if (handle.name !== lib.rootName) toast(`That is ${handle.name}, not ${lib.rootName}. Folio switched to it.`);
+  await setRoot(handle);
+  folderState = 'granted';
+  renderMeta();
+  backgroundScan();
 }
 
 // The player opens straight away; the library fills in while the scan runs.
@@ -546,10 +584,12 @@ function renderMeta() {
   if (folderState === 'scanning') status = 'Checking for new music';
   else if (folderState === 'granted') status = 'Folder linked';
   else if (folderState === 'prompt') status = '<button data-reconnect>Reconnect folder</button>';
+  else if (folderState === 'session') status = `<button data-reconnect>Choose ${esc(lib.rootName)} again</button>`;
   el.innerHTML = `<span class="num">${s.tracks} tracks · ${size(s.size)}</span><br>${status}`;
 }
 
 async function reconnect() {
+  if (lib.needsFolder) return chooseAgain();
   if (!lib.root) return;
   sfx('tap');
   if ((await permission(lib.root, true)) === 'granted') { folderState = 'granted'; renderMeta(); backgroundScan(); }
@@ -557,7 +597,31 @@ async function reconnect() {
 
 let scanning = false;
 let lastRefresh = 0;
-async function backgroundScan(first = false) {
+// New songs in the folder. Edge and Chrome tell Folio when the folder changes (FileSystemObserver); it also
+// looks again when you come back to the window. Refresh in Settings does it now. Firefox cannot look into a
+// folder again, so there the folder is chosen again.
+let lastScanAt = 0, observer = null, observeTimer = 0, observedRoot = null;
+async function refreshFolder(manual = false) {
+  if (folderMode === 'session') { if (manual) chooseAgain(); return; }
+  if (!lib.root || scanning || folderState !== 'granted') { if (manual && scanning) toast('Already looking for new music'); return; }
+  const before = new Set(lib.songs.map(t => t.id));
+  lastScanAt = Date.now();
+  await backgroundScan(false, !manual);
+  const added = lib.songs.filter(t => !before.has(t.id)).length;
+  if (added) { sfx('done'); toast(`${plural(added, 'new song')} in ${lib.rootName}`); }
+  else if (manual) toast(`${lib.rootName} is up to date`);
+}
+function watchFolder() {
+  observer?.disconnect?.(); observer = null; observedRoot = lib.root;
+  if (!lib.root || folderMode !== 'handle' || !('FileSystemObserver' in self)) return;
+  try {
+    observer = new self.FileSystemObserver(() => { clearTimeout(observeTimer); observeTimer = setTimeout(() => refreshFolder(false), 4000); });
+    observer.observe(lib.root, { recursive: true }).catch(() => { observer = null; });
+  } catch { observer = null; }
+}
+addEventListener('focus', () => { if (Date.now() - lastScanAt > 60000) refreshFolder(false); });
+
+async function backgroundScan(first = false, quiet = false) {
   if (!lib.root || scanning) return;
   scanning = true;
   folderState = 'scanning';
@@ -567,9 +631,9 @@ async function backgroundScan(first = false) {
   try {
     await scanRoot(p => {
       if (!bar) return;
-      if (p.phase === 'finding' && (first || p.done > 25)) { show(true); $('.sl', bar).textContent = p.done ? `Finding music · ${p.done}` : 'Finding music'; }
+      if (p.phase === 'finding' && (first || (!quiet && p.done > 25))) { show(true); $('.sl', bar).textContent = p.done ? `Finding music · ${p.done}` : 'Finding music'; }
       if (p.phase === 'reading' || p.phase === 'batch') {
-        if (p.total > 25 || first) show(true);
+        if (first || (!quiet && p.total > 25)) show(true);
         $('.sl', bar).textContent = `Reading your library · ${p.done} of ${p.total}`;
         gsap.to($('.bar i', bar), { scaleX: p.total ? p.done / p.total : 0, duration: 0.6, overwrite: true });
       }
@@ -578,7 +642,9 @@ async function backgroundScan(first = false) {
     });
   } catch (err) { console.warn(err); }
   scanning = false;
+  lastScanAt = Date.now();
   folderState = 'granted';
+  if (observedRoot !== lib.root) watchFolder();
   show(false);
   renderMeta();
   refreshView();
@@ -1199,45 +1265,47 @@ function viewSettings(sub) {
     : 'Every file is shown, copies included';
   const langCount = Object.values(LANGS).flatMap(l => l.name.split(', ')).length; // Hindi, Marathi, Nepali share one entry
   const waiting = PACKS.filter(p => !p.auto && !packState[p.id]).map(p => p.title);
+  const folderBtns = NATIVE
+    ? `<button class="btn ghost sm" data-set="folder">${lib.root ? 'Scan again' : 'Find music'}</button>`
+    : lib.needsFolder || (folderMode === 'session' && lib.root)
+      ? `<button class="btn ${lib.needsFolder ? '' : 'ghost '}sm" data-set="again">${icon.refresh(16)}Choose again</button>`
+      : lib.root ? `<button class="btn ghost sm" data-set="refresh">${icon.refresh(16)}Refresh</button><button class="btn ghost sm" data-set="folder">Change</button>` : `<button class="btn ghost sm" data-set="folder">Choose folder</button>`;
+  const folderNote = lib.needsFolder ? `${esc(lib.rootName)} · Firefox needs it chosen again to play`
+    : lib.root ? `${esc(lib.rootName)} · ${plural(rootCount, 'track')}${folderMode === 'handle' ? ' · new songs show up on their own' : folderMode === 'session' ? ' · choose it again to see new songs, or pick another folder' : ''}` : 'No folder yet';
   return `${head('Settings')}
   <div class="settings">
-    ${sgroup('Library', `
-      <div class="set"><div class="grow"><div class="t">${NATIVE ? 'Phone music' : 'Music folder'}</div><div class="m">${folderLine}</div></div><button class="btn ghost sm" data-set="folder" ${supportsFolders ? '' : 'disabled'}>${NATIVE ? (lib.root ? 'Scan again' : 'Find music') : lib.root ? 'Change folder' : 'Choose folder'}</button></div>
-      ${NATIVE && lib.root ? `<div class="set folders"><div class="grow"><div class="t">Folders on this phone</div><div class="m">Leave out folders you do not want, like voice notes or downloads</div><div class="flist" data-flist>${folderRows()}</div></div></div>` : ''}
-      <div class="set"><div class="grow"><div class="t">Add single files</div><div class="m">For a few songs outside your folder</div></div><button class="btn ghost sm" data-set="files">Choose files</button></div>
-      <div class="set"><div class="grow"><div class="t">Drag and drop</div><div class="m">Drop FLAC files onto the window to add them</div></div>${toggleBtn('drop', settings.drop)}</div>
+    ${sgroup('Music', `
+      <div class="set"><div class="grow"><div class="t">${NATIVE ? 'Phone music' : 'Music folder'}</div><div class="m" data-foldernote>${folderState === 'prompt' ? `${esc(lib.rootName)} · needs permission` : folderNote}</div></div>${folderBtns}</div>
+      ${NATIVE && lib.root ? `<div class="set folders"><div class="grow"><div class="t">Folders on this phone</div><div class="m">Leave out voice notes, downloads and the like</div><div class="flist" data-flist>${folderRows()}</div></div></div>` : ''}
+      <div class="set"><div class="grow"><div class="t">Add songs from elsewhere</div><div class="m">Choose files, or drop files${folderMode === 'native' ? '' : ' and folders'} on the window</div></div>${toggleBtn('drop', settings.drop)}<button class="btn ghost sm" data-set="files">Choose files</button></div>
       <div class="set"><div class="grow"><div class="t">Hide duplicates</div><div class="m dup">${dupLine}</div></div>${toggleBtn('dedupe', settings.dedupe)}</div>`)}
+    ${sgroup('Playback', `
+      <div class="set"><div class="grow"><div class="t">Volume levelling</div><div class="m">Songs play at a similar loudness</div></div>${toggleBtn('replaygain', settings.replaygain)}</div>
+      <div class="set"><div class="grow"><div class="t">Gapless</div><div class="m">No silence between songs</div></div>${toggleBtn('gapless', settings.gapless)}</div>
+      <div class="set"><div class="grow"><div class="t">Gentle fades</div><div class="m">Music eases in and out on play and pause</div></div>${toggleBtn('fades', settings.fades)}</div>`)}
     ${sgroup('Lyrics', `
-      <div class="set"><div class="grow"><div class="t">Artist info</div><div class="m">${settings.artistInfo ? 'On: an artist page looks up a photo and a short introduction (MusicBrainz and Wikipedia), kept on this device' : 'Off: artist pages show only your music'}</div></div>${toggleBtn('artistInfo', settings.artistInfo)}</div>
-      <div class="set"><div class="grow"><div class="t">Find lyrics automatically</div><div class="m">${settings.autoLyrics ? 'On: songs without lyrics are looked up when you open Lyrics' : 'Off: search only when you tap Find lyrics'}</div></div>${toggleBtn('autoLyrics', settings.autoLyrics)}</div>
-      <div class="set order"><div class="grow"><div class="t">Where lyrics come from</div>
-        <ol><li>Tags inside the file</li><li>A .lrc file next to the song</li><li>Saved in Folio Engine</li><li>Find online, only when you ask</li></ol>
-        <div class="m">When two exist, synced lyrics win over plain ones.</div></div></div>`,
-      NATIVE ? 'Kept by Folio Engine M, the phone side of Folio Engine. Move saved lyrics to and from your PC with Export and Import.' : 'Kept by Folio Engine on this device. Folio Engine M on Android uses the same lyrics: move them with Export and Import.')}
-    ${sgroup('Folio Engine', `
-      <div class="set"><div class="grow"><div class="t">Saved lyrics</div><div class="m" data-savedcount>Counting…</div></div><button class="btn ghost sm" data-set="import">Import</button><button class="btn ghost sm" data-set="export">Export</button><button class="btn ghost sm" data-eng="lyrics">Manage</button></div>
-      <div class="set"><div class="grow"><div class="t">Removed lyrics</div><div class="m" data-hiddencount>Counting…</div></div><button class="btn ghost sm" data-eng="hidden">Manage</button></div>
-      <div class="set"><div class="grow"><div class="t">Tag editor</div><div class="m" data-tagcount>${lib.edits?.size ? `${plural(lib.edits.size, 'song')} with your own tags` : 'No changes yet. Edit tags from a song, an album or Now Playing'}</div></div><button class="btn ghost sm" data-eng="tags">Manage</button></div>
-      <div class="set"><div class="grow"><div class="t">Listening history</div><div class="m" data-playcount>Counting…</div></div><a class="btn ghost sm" href="#/yourself">Yourself</a><button class="btn ghost sm" data-eng="history">Clear</button></div>`,
-      'Folio Engine keeps your lyrics, tag changes and listening history on this device. Your music files are never changed.')}
-    ${sgroup('Language', `
-      <div class="set"><div class="grow"><div class="t">Lyrics in Latin letters</div><div class="m">Lyrics in another script also shown in Latin letters, under each line. The button in Lyrics turns it on and off too</div></div>${toggleBtn('romaji', settings.romaji)}</div>
-      <div class="set"><div class="grow"><div class="t">Translate lyrics</div><div class="m">${translatorSupported() ? 'Shown under each line, made on this device by the browser. The button in Lyrics turns it on and off' : 'Needs Chrome 138 or Edge 148 or newer on a computer'}</div></div>
+      <div class="set"><div class="grow"><div class="t">Find lyrics automatically</div><div class="m">Songs without lyrics are looked up when you open Lyrics</div></div>${toggleBtn('autoLyrics', settings.autoLyrics)}</div>
+      <div class="set"><div class="grow"><div class="t">Latin letters</div><div class="m">Lyrics in other scripts also shown in Latin letters</div></div>${toggleBtn('romaji', settings.romaji)}</div>
+      <div class="set"><div class="grow"><div class="t">Translate into</div><div class="m">${translatorSupported() ? 'Made on this device. Turn it on with the button in Lyrics' : FIREFOX ? 'Not available in Firefox. Use Edge or Chrome for this' : 'Needs Edge 148 or Chrome 138 or newer'}</div></div>
         <div class="seg" role="group" aria-label="Translate lyrics into">${Object.entries(TARGETS).map(([k, n]) => `<button class="${settings.translateTo === k ? 'on' : ''}" data-trto="${k}" aria-pressed="${settings.translateTo === k}" ${translatorSupported() ? '' : 'disabled'}>${n}</button>`).join('')}</div></div>
       <a class="set link" href="#/settings/language"><div class="grow"><div class="t">Dictionaries</div><div class="m">${langCount} languages · ${waiting.length ? `${waiting.join(', ')} not downloaded` : 'all on this device'}</div></div><span class="go">Manage${icon.left(16)}</span></a>`,
-      'Folio Engine works out the language of the lyrics and uses that language’s official system. Everything runs on this device.')}
-    ${sgroup('Playback', `
-      <div class="set"><div class="grow"><div class="t">Volume levelling</div><div class="m">ReplayGain tags when a song has them, otherwise Folio measures the song and evens it out</div></div>${toggleBtn('replaygain', settings.replaygain)}</div>
-      <div class="set"><div class="grow"><div class="t">Gapless playback</div><div class="m">The next song waits, loaded, and starts as this one ends</div></div>${toggleBtn('gapless', settings.gapless)}</div>
-      <div class="set"><div class="grow"><div class="t">Gentle fades</div><div class="m">Music eases in and out when you play or pause</div></div>${toggleBtn('fades', settings.fades)}</div>`)}
-    ${sgroup('Display and sound', `
+      'Lyrics come from the file first, then a .lrc file beside it, then Folio Engine, then the internet when allowed. Synced lyrics win over plain ones.')}
+    ${sgroup('Looks and sound', `
       ${themeRow()}
-      <div class="set"><div class="grow"><div class="t">Interface size</div><div class="m">Everything scales together, text and controls</div></div>
+      <div class="set"><div class="grow"><div class="t">Size</div><div class="m">Text and controls scale together</div></div>
         <div class="seg" role="group" aria-label="Interface size">${Object.keys(UI_SIZES).map(k => `<button class="${uiSize() === k ? 'on' : ''}" data-size="${k}" aria-pressed="${uiSize() === k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div></div>
-      <div class="set"><div class="grow"><div class="t">Interface sounds</div><div class="m">Soft taps and chimes, kept quiet</div></div>${toggleBtn('sounds', settings.sounds)}</div>`)}
+      <div class="set"><div class="grow"><div class="t">Interface sounds</div><div class="m">Soft taps and chimes</div></div>${toggleBtn('sounds', settings.sounds)}</div>`)}
+    ${sgroup('Folio Engine', `
+      <div class="set"><div class="grow"><div class="t">Saved lyrics</div><div class="m" data-savedcount>Counting…</div></div><button class="btn ghost sm" data-eng="lyrics">Manage</button><button class="btn ghost sm" data-set="import">Import</button><button class="btn ghost sm" data-set="export">Export</button></div>
+      <div class="set"><div class="grow"><div class="t">Removed lyrics</div><div class="m" data-hiddencount>Counting…</div></div><button class="btn ghost sm" data-eng="hidden">Manage</button></div>
+      <div class="set"><div class="grow"><div class="t">Tag editor</div><div class="m" data-tagcount>${lib.edits?.size ? `${plural(lib.edits.size, 'song')} with your own tags` : 'No changes yet'}</div></div><button class="btn ghost sm" data-eng="tags">Manage</button></div>
+      <div class="set"><div class="grow"><div class="t">Listening history</div><div class="m" data-playcount>Counting…</div></div><a class="btn ghost sm" href="#/yourself">Yourself</a><button class="btn ghost sm" data-eng="history">Clear</button></div>
+      <div class="set"><div class="grow"><div class="t">Artist info</div><div class="m">Photo and introduction from MusicBrainz and Wikipedia</div></div>${toggleBtn('artistInfo', settings.artistInfo)}</div>`,
+      'Everything here stays on this device. Your music files are never changed.')}
     ${sgroup('About', `
       <div class="set"><div class="grow"><div class="t">Version ${esc(VERSION)}</div><div class="m">${NATIVE ? 'New versions come as an APK on GitHub' : 'Updates arrive on their own'} · <span class="mo">${esc(String(self.FOLIO_BUILD || 'dev'))}</span></div></div><button class="btn ghost sm" data-set="whatsnew">What's new</button></div>
-      <div class="set"><div class="grow"><div class="t">Terms of Service</div><div class="m">The short, honest one</div></div><button class="btn ghost sm" data-set="terms">Read</button></div>`)}
+      <div class="set"><div class="grow"><div class="t">Browsers</div><div class="m">${FIREFOX ? 'You are on Firefox: a few things work differently' : 'Edge, Chrome and Firefox, and what each can do'}</div></div><button class="btn ghost sm" data-set="browsers">See</button></div>
+      <div class="set"><div class="grow"><div class="t">Terms of Service</div><div class="m">Short, and honest</div></div><button class="btn ghost sm" data-set="terms">Read</button></div>`)}
   </div>`;
 }
 
@@ -1523,6 +1591,9 @@ document.addEventListener('click', async e => {
   if (st) {
     sfx('tap');
     if (st.dataset.set === 'terms') openTerms();
+    if (st.dataset.set === 'refresh') { refreshFolder(true); return; }
+    if (st.dataset.set === 'again') { chooseAgain(); return; }
+    if (st.dataset.set === 'browsers') { panel(`<div class="eyebrow">About</div><h2 class="s">Where FolioPlayer runs</h2>${browsersHTML()}<div class="foot"><span class="sp"></span><button class="btn sm" data-close>Got it</button></div>`, 'plpanel'); return; }
     if (st.dataset.set === 'export') { const n = await exportLyrics(); toast(n ? `Exported ${plural(n, 'song')}` : 'No saved lyrics yet'); }
     if (st.dataset.set === 'import') {
       const f = await pickOne('.json,application/json');
@@ -2570,7 +2641,7 @@ async function trButton() {
   const st = stage.trInfo.state;
   b.hidden = st === 'same' || st === 'unsupported';
   // while a language downloads, the button counts it up
-  b.textContent = (settings.translateTo === 'id' ? 'Indonesian' : 'English') + (trLoading ? (trPct > 0 && trPct < 1 ? ` ${Math.round(trPct * 100)}%` : ' ·') : '');
+  b.textContent = (settings.translateTo === 'id' ? 'Indonesian' : 'English') + (trLoading ? (trPct > 0 && trPct < 1 ? ` ${Math.round(trPct * 100)}%` : ' ·') : settings.translate && stage.trInfo.needClick ? ' · start' : '');
   b.title = `Translate the lyrics into ${TARGETS[settings.translateTo]}`;
   b.classList.toggle('on', settings.translate);
 }
@@ -2585,20 +2656,33 @@ async function ensureTranslation(fromClick) {
   trLoading = true; trButton();
   trPct = 0;
   if (info.state === 'download') toast(`Downloading ${TARGETS[settings.translateTo]} for translation, once. After that it works offline.`);
+  const lines = stage.lyrics.lines.map(l => l.text);
   try {
-    trCache.set(key, await translateLines(stage.lyrics.lines.map(l => l.text), info.source, settings.translateTo, info.steps));
+    trCache.set(key, await translateLines(lines, info.source, settings.translateTo, info.steps));
     if (stage) stage.trInfo = { ...info, state: 'ready' };
-  } catch {
-    // usually the download was stopped or is still going in the browser: the next click tries again
-    toast(`${TARGETS[settings.translateTo]} is not ready yet. Click ${settings.translateTo === 'id' ? 'Indonesian' : 'English'} again in a moment.`);
-    settings.translate = false; saveSettings();
+  } catch (err) {
+    // The browser may refuse a start that is not straight from a click, or still be finishing the download.
+    // Look again: if the language is ready by now, translate at once; if not, keep it on and wait for a click.
+    const again = await translationState(lines.join('\n'), stage?.lang, settings.translateTo).catch(() => null);
+    let ok = false;
+    if (again?.state === 'ready') {
+      try { trCache.set(key, await translateLines(lines, again.source, settings.translateTo, again.steps)); ok = true; } catch { /* below */ }
+    }
+    if (stage) stage.trInfo = ok ? { ...again, state: 'ready' } : { ...info, state: 'download', needClick: true };
+    if (!ok) toast(`${TARGETS[settings.translateTo]} is not downloaded yet. Click ${settings.translateTo === 'id' ? 'Indonesian' : 'English'} once more to start it.`);
+    console.warn('[translate]', err);
   }
   trLoading = false;
   trButton();
   if (stage?.track.id === t.id) redrawLyrics();
 }
 function toggleTranslate() {
+  // while the language downloads, a click does not turn it off again (that is what made it look broken)
+  if (trLoading) { toast(`Getting ${TARGETS[settings.translateTo]} ready${trPct > 0 && trPct < 1 ? ` · ${Math.round(trPct * 100)}%` : ''}. It shows up on its own when done.`); return; }
+  // a click on a translation that is on but still waiting for its download starts the download, not "off"
+  if (settings.translate && stage?.trInfo?.needClick) settings.translate = false;
   settings.translate = !settings.translate;
+  if (settings.translate && 'LanguageDetector' in self) self.LanguageDetector.create().catch(() => {}); // its own model may need the click too
   // start the download inside the click itself; after an await the browser would refuse it
   if (settings.translate && stage?.lyrics) { try { warm(stage.trInfo?.source || stage.lang || 'en', settings.translateTo, onTrProgress); } catch { /* checked again below */ } }
   saveSettings();
@@ -3091,6 +3175,7 @@ player.addEventListener('albumend', e => { const wasOpen = !!stage; if (stage) r
 player.addEventListener('error', e => {
   const r = e.detail?.reason;
   sfx('error');
+  if ((r === 'permission' || r === 'file') && lib.needsFolder) { toast(`Choose ${lib.rootName} again so Firefox can play it`, 'Choose', chooseAgain); return; }
   if (r === 'permission') toast('FolioPlayer needs to see your music folder again.', 'Allow', async () => { if (await permission(lib.root, true) === 'granted') { folderState = 'granted'; renderMeta(); play(); } });
   else if (r === 'file') toast('This file could not be opened. It may have moved.');
   else if (r === 'decode') {
@@ -3128,13 +3213,31 @@ window.addEventListener('dragenter', e => {
 window.addEventListener('dragover', e => { if (settings.drop && shellReady) e.preventDefault(); });
 const clearDrop = () => { dragDepth = 0; if (dropEl) { const d = dropEl; dropEl = null; gsap.to(d, { autoAlpha: 0, duration: 0.35, onComplete: () => d.remove() }); } };
 window.addEventListener('dragleave', () => { if (--dragDepth <= 0) clearDrop(); });
+async function readEntries(dir, path, out = []) {
+  const reader = dir.createReader();
+  for (;;) {
+    const batch = await new Promise((res, rej) => reader.readEntries(res, rej)).catch(() => []);
+    if (!batch.length) break;
+    for (const en of batch) {
+      if (en.name.startsWith('.')) continue;
+      if (en.isDirectory) await readEntries(en, `${path}/${en.name}`, out);
+      else out.push({ file: await new Promise((res, rej) => en.file(res, rej)), path: `${path}/${en.name}` });
+    }
+  }
+  return out;
+}
 window.addEventListener('drop', async e => {
   if (!settings.drop || !shellReady) return;
   e.preventDefault();
   clearDrop();
   const items = [...(e.dataTransfer?.items || [])].filter(i => i.kind === 'file');
   const handles = await Promise.all(items.map(i => (i.getAsFileSystemHandle ? i.getAsFileSystemHandle().catch(() => null) : null)));
-  const dir = handles.find(h => h?.kind === 'directory');
+  let dir = handles.find(h => h?.kind === 'directory');
+  // Firefox: a dropped folder is read through the older entries API, for this session
+  if (!dir && folderMode === 'session') {
+    const entry = items.map(i => i.webkitGetAsEntry?.()).find(en => en?.isDirectory);
+    if (entry) { const list = await readEntries(entry, entry.name); dir = list.length ? sessionRoot(list) : null; }
+  }
   if (dir) {
     await setRoot(dir);
     folderState = 'granted';
@@ -3182,7 +3285,8 @@ async function startApp() {
   await syncPlaylists().catch(() => {});
   refreshPacks().then(st => { if (st.zh) openPinyinIfPresent().then(() => setSearchRomanizer(romanizeText)); }).catch(() => {});
   if (lib.root) folderState = await permission(lib.root, false);
-  if (!lib.tracks.size && !lib.root) {
+  else if (lib.needsFolder) folderState = 'session';
+  if (!lib.tracks.size && !lib.root && !lib.needsFolder) {
     renderOnboard();
     readyResolve();
     return;
@@ -3197,6 +3301,7 @@ async function startApp() {
     dictionaryCached().then(ok => ok && (window.requestIdleCallback || setTimeout)(() => loadTokenizer().then(() => setSearchRomanizer(romanizeText)).catch(() => {}), { timeout: 4000 }));
   }
   if (lib.root && folderState === 'granted') backgroundScan();
+  if (folderState === 'session') setTimeout(() => toast(`Firefox needs ${lib.rootName} chosen again before songs play`, 'Choose', chooseAgain), 1400);
 }
 
 async function boot() {
