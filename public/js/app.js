@@ -14,6 +14,7 @@ import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dic
 import { dropLyrics, undoDrop, hiddenList, unhide, allSaved, dropByKey } from './FolioEngine/lyrics.js';
 import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './FolioEngine/lyrics.js';
 import { LIMITS, PlaylistError, playlists, createPlaylist, renamePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistItem, deletePlaylist, setPlaylistImage, clearPlaylistImage, playlistImageUrl, playlistImageNow } from './FolioEngine/playlists.js';
+import { audio, ensure as ensureAudio, BANDS, BAND_LABELS, MAX_DB, PRESETS, GROUPS, setEq, usePreset, setBand, savePreset, deletePreset, presetName, setConcert, exportState, importState, VENUES } from './FolioEngine/audio.js';
 import { NATIVE, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
 
 // ---------- motion: two named curves, no plugins ----------
@@ -55,7 +56,8 @@ function applyUiSize(key = uiSize()) { document.documentElement.style.fontSize =
 applyUiSize();
 
 const settings = { sounds: true, fades: true, gapless: true, replaygain: true, drop: true, dedupe: true, romaji: false, autoLyrics: false, termsAccepted: false,
-  artistInfo: true, translate: false, translateTo: (navigator.language || '').toLowerCase().startsWith('id') ? 'id' : 'en', immersive: false, imLyrics: false };
+  artistInfo: true, translate: false, translateTo: (navigator.language || '').toLowerCase().startsWith('id') ? 'id' : 'en', immersive: false, imLyrics: false,
+  audio: null, concertLast: 'hall' };
 const isMobile = matchMedia('(max-width: 760px)');
 const saveSettings = () => db.set('kv', 'settings', { ...settings });
 
@@ -1297,13 +1299,7 @@ function viewSettings(sub) {
       <div class="set"><div class="grow"><div class="t">Size</div><div class="m">Text and controls scale together</div></div>
         <div class="seg" role="group" aria-label="Interface size">${Object.keys(UI_SIZES).map(k => `<button class="${uiSize() === k ? 'on' : ''}" data-size="${k}" aria-pressed="${uiSize() === k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div></div>
       <div class="set"><div class="grow"><div class="t">Interface sounds</div><div class="m">Soft taps and chimes</div></div>${toggleBtn('sounds', settings.sounds)}</div>`)}
-    ${sgroup('Folio Engine', `
-      <div class="set"><div class="grow"><div class="t">Saved lyrics</div><div class="m" data-savedcount>Counting…</div></div><button class="btn ghost sm" data-eng="lyrics">Manage</button><button class="btn ghost sm" data-set="import">Import</button><button class="btn ghost sm" data-set="export">Export</button></div>
-      <div class="set"><div class="grow"><div class="t">Removed lyrics</div><div class="m" data-hiddencount>Counting…</div></div><button class="btn ghost sm" data-eng="hidden">Manage</button></div>
-      <div class="set"><div class="grow"><div class="t">Tag editor</div><div class="m" data-tagcount>${lib.edits?.size ? `${plural(lib.edits.size, 'song')} with your own tags` : 'No changes yet'}</div></div><button class="btn ghost sm" data-eng="tags">Manage</button></div>
-      <div class="set"><div class="grow"><div class="t">Listening history</div><div class="m" data-playcount>Counting…</div></div><a class="btn ghost sm" href="#/yourself">Yourself</a><button class="btn ghost sm" data-eng="history">Clear</button></div>
-      <div class="set"><div class="grow"><div class="t">Artist info</div><div class="m">Photo and introduction from MusicBrainz and Wikipedia</div></div>${toggleBtn('artistInfo', settings.artistInfo)}</div>`,
-      'Everything here stays on this device. Your music files are never changed.')}
+    ${sgroup('Folio Engine', engineModules(), 'Everything here stays on this device. Your music files are never changed.')}
     ${sgroup('About', `
       <div class="set"><div class="grow"><div class="t">Version ${esc(VERSION)}</div><div class="m">${NATIVE ? 'New versions come as an APK on GitHub' : 'Updates arrive on their own'} · <span class="mo">${esc(String(self.FOLIO_BUILD || 'dev'))}</span></div></div><button class="btn ghost sm" data-set="whatsnew">What's new</button></div>
       <div class="set"><div class="grow"><div class="t">Browsers</div><div class="m">${FIREFOX ? 'You are on Firefox: a few things work differently' : 'Edge, Chrome and Firefox, and what each can do'}</div></div><button class="btn ghost sm" data-set="browsers">See</button></div>
@@ -1582,6 +1578,17 @@ document.addEventListener('click', async e => {
   if (et && viewRoute === 'album') { const a = lib.albumMap.get(viewId); if (a) openTagEditor(a.tracks.map(x => x.id)); return; }
   const eng = t.closest('[data-eng]');
   if (eng) { sfx('tap'); openEngineList(eng.dataset.eng); return; }
+  const em = t.closest('[data-emodt]');
+  if (em) { toggleModule(em); return; }
+  const ao = t.closest('[data-aud]');
+  if (ao) {
+    const k = ao.dataset.aud;
+    if (k === 'eq') { sfx('tap'); openEq(); }
+    if (k === 'eqtoggle') { sfx('toggle'); setEq(!audio.state.eqOn); }
+    if (k === 'concert') { sfx('open'); openConcert(); }
+    if (k === 'concertoff') { sfx('toggle'); setConcert(null); }
+    return;
+  }
   const yp = t.closest('[data-yp]');
   if (yp) { youPeriod = yp.dataset.yp; sfx('toggle'); $$('[data-yp]').forEach(b => { b.classList.toggle('on', b === yp); b.setAttribute('aria-pressed', String(b === yp)); }); fillYourself(); return; }
   const tto = t.closest('[data-trto]');
@@ -1905,7 +1912,7 @@ function bindDock() {
       if (a === 'queue') openQueue();
       return;
     }
-    if (e.target.closest('.now') && player.current()) openStage('now');
+    if (e.target.closest('.now') && player.current()) { if (audio.state.concert) openConcert(); else openStage('now'); }
   });
   bindSeek($('.dock .seek'));
   // phones: swipe the mini player up to open Now Playing
@@ -1962,7 +1969,8 @@ async function updateDock(first = false) {
     $('.cover', now).outerHTML = cover(a, a?.index);
     txt.innerHTML = `<div class="t">${esc(t.title)}</div><div class="a">${esc(t.artist)}</div>`;
     fmtTag.hidden = false;
-    fmtTag.textContent = `${t.format}${res(t) ? ' ' + res(t) : ''}`;
+    paintFmt(t);
+    fillConcertBar();
     $('.dur', dock).textContent = fmt(t.duration);
     const c = $('.cover', now);
     if (c.dataset.key) loadCover(c);
@@ -2004,6 +2012,11 @@ function paint() {
   if (fill) fill.style.transform = `scaleX(${p})`;
   const knob = dockEl('knob', '.dock .seek .knob');
   if (knob) knob.style.transform = `translateX(${(p * (knob.parentElement.clientWidth || 0)).toFixed(1)}px)`;
+  if (concertUI) {
+    const cf = $('.cbar .seek .bar i', concertUI.el), ck = $('.cbar .seek .knob', concertUI.el);
+    if (cf) cf.style.transform = `scaleX(${p})`;
+    if (ck) ck.style.transform = `translateX(${(p * (ck.parentElement.clientWidth || 0)).toFixed(1)}px)`;
+  }
   const mp = dockEl('mp', '.dock .mprog i');
   if (mp) mp.style.transform = `scaleX(${p})`;
   const sec = Math.floor(time);
@@ -2011,6 +2024,7 @@ function paint() {
     lastSec = sec;
     const cur = $('.dock .cur');
     if (cur) cur.textContent = fmt(time);
+    if (concertUI) { const cc = $('.cbar .cur', concertUI.el); if (cc) cc.textContent = fmt(time); }
     $$('.stage .clock').forEach(c => { c.textContent = `${fmt(time)} / ${fmt(d)}`; });
     $$('.stage .tcur').forEach(c => { c.textContent = fmt(time); });
   }
@@ -2171,9 +2185,9 @@ function modeHTML(attr, kind) {
   return `<button class="ib mode${r !== 'off' ? ' on' : ''}" data-${attr}="repeat" aria-pressed="${r !== 'off'}" aria-label="${REPEAT_LABEL[r]}" title="${REPEAT_LABEL[r]}">${r === 'one' ? icon.repeat1() : icon.repeat()}</button>`;
 }
 function paintModes() {
-  for (const b of $$('[data-p="shuffle"], [data-s="shuffle"]')) { b.classList.toggle('on', player.shuffle); b.setAttribute('aria-pressed', player.shuffle); }
+  for (const b of $$('[data-p="shuffle"], [data-s="shuffle"], [data-c="shuffle"]')) { b.classList.toggle('on', player.shuffle); b.setAttribute('aria-pressed', player.shuffle); }
   const r = player.repeat;
-  for (const b of $$('[data-p="repeat"], [data-s="repeat"]')) {
+  for (const b of $$('[data-p="repeat"], [data-s="repeat"], [data-c="repeat"]')) {
     b.classList.toggle('on', r !== 'off');
     b.setAttribute('aria-pressed', r !== 'off');
     b.setAttribute('aria-label', REPEAT_LABEL[r]);
@@ -2287,6 +2301,8 @@ function openStage(mode = 'now') {
         <button class="ib" data-s="find" aria-label="Lyric editor">${icon.lyred()}<span class="lbl">Lyric editor</span></button>
         <button class="ib" data-s="queue" aria-label="Up next">${icon.queue()}<span class="lbl">Up next</span></button>
         <button class="ib" data-s="info" aria-label="Song info">${icon.info()}<span class="lbl">Info</span></button>
+        <button class="ib" data-s="eq" aria-label="Equaliser">${icon.eq()}<span class="lbl">EQ</span></button>
+        <button class="ib" data-s="concert" aria-label="ImConcert" aria-pressed="false">${icon.concert()}<span class="lbl">ImConcert</span></button>
         <button class="ib" data-s="immersive" aria-label="Immersive" aria-pressed="false">${icon.immersive()}<span class="lbl">Immersive</span></button>
         <span class="modewrap">
           <button class="ib${mode === 'lyrics' ? ' on' : ''}" data-s="mode" aria-label="Lyrics">${icon.lyrics()}<span class="lbl">Lyrics</span></button>
@@ -2299,6 +2315,7 @@ function openStage(mode = 'now') {
   stage = { el, mode, track: t, lyrics: parseLyrics(t.lyrics), lyricIdx: -2, lsrc: null, offset: 0 };
   stageGestures(el);
   setImmersive(settings.immersive, true);
+  paintAudioButtons();
   stage.lang = stage.lyrics ? lyricLang(stage.lyrics.lines.map(l => l.text).join('\n')) : null;
   const pane = document.createElement('div');
   pane.className = 'pane';
@@ -2335,6 +2352,8 @@ function wireStage(grow = true) {
       if (a === 'tags') openTagEditor([stage.track.id]);
       if (a === 'immersive') { sfx('toggle'); setImmersive(!stage.el.classList.contains('immersive')); }
       if (a === 'info') openInfo(stage.track);
+      if (a === 'eq') { sfx('tap'); openEq(); }
+      if (a === 'concert') { sfx('open'); openConcert(); }
       if (a === 'pladd') { sfx('tap'); openPlaylistPicker([stage.track.id]); }
       if (a === 'find') openFind(stage.track);
       if (a === 'toggle') { sfx(player.playing() ? 'pause' : 'play'); press(b); toggle(); }
@@ -2831,6 +2850,336 @@ function closeStage() {
   }
   flight($(artSel(mode), pane), $('.dock .now .cover'), { duration: 0.8 });
   gsap.to(el, { autoAlpha: 0, duration: 0.42, ease: 'power2.out', overwrite: true, onComplete: () => el.remove() });
+}
+
+// =====================================================================
+// FolioAudio and FolioSnL in the interface: the EQ panel and the ImConcert page.
+// ImConcert is a place, like Immersive: it opens over everything, shows the venue, and keeps a
+// small player at the bottom. Close leaves the concert playing; Exit concert turns it off.
+// =====================================================================
+let concertUI = null;
+let audioSaveTimer = 0;
+const venueName = id => VENUES.find(v => v.id === id)?.name || '';
+
+audio.addEventListener('change', () => {
+  settings.audio = exportState();
+  clearTimeout(audioSaveTimer);
+  audioSaveTimer = setTimeout(saveSettings, 300);
+  paintFmt();
+  paintAudioButtons();
+  if (eqUI) drawEq();
+  if (viewRoute === 'settings') paintEngineLines();
+});
+
+// the format tag in the bar says Concert while ImConcert is on; the concert page keeps the real format
+function paintFmt(t = player.current()) {
+  const tag = $('.dock .fmt');
+  if (!tag || !t) return;
+  const on = !!audio.state.concert;
+  tag.textContent = on ? 'Concert' : `${t.format}${res(t) ? ' ' + res(t) : ''}`;
+  tag.classList.toggle('on', on);
+  tag.title = on ? `ImConcert · ${venueName(audio.state.concert)}` : '';
+}
+function paintAudioButtons() {
+  if (!stage) return;
+  const c = $('[data-s="concert"]', stage.el), e = $('[data-s="eq"]', stage.el);
+  if (c) { c.classList.toggle('lit', !!audio.state.concert); c.setAttribute('aria-pressed', String(!!audio.state.concert)); }
+  if (e) e.classList.toggle('lit', audio.state.eqOn);
+}
+
+// ---------- the venues, drawn from above: walls, stage, you, and the sound reaching you ----------
+const VENUE_ART = {
+  studio: { o: '320 92', svg: `<rect class="w" x="200" y="50" width="240" height="220" rx="6"/><path class="pad" d="M200 90v20M200 140v20M200 190v20M440 90v20M440 140v20M440 190v20"/><rect class="s" x="262" y="78" width="16" height="22" rx="3"/><rect class="s" x="362" y="78" width="16" height="22" rx="3"/><path class="w" d="M260 168h120"/><g class="a"><path d="M270 92 A50 50 0 0 0 370 92" opacity=".55"/><path d="M230 92 A90 90 0 0 0 410 92" opacity=".25"/></g>`, me: [320, 205] },
+  club: { o: '320 96', clip: '<rect x="140" y="60" width="360" height="200" rx="4"/>', svg: `<rect class="w" x="140" y="60" width="360" height="200" rx="4"/><rect class="s" x="230" y="60" width="180" height="36"/><path class="pad" d="M478 130v100"/><g class="crowd"><circle cx="250" cy="130" r="3"/><circle cx="280" cy="126" r="3"/><circle cx="310" cy="132" r="3"/><circle cx="340" cy="127" r="3"/><circle cx="370" cy="131" r="3"/><circle cx="396" cy="126" r="3"/><circle cx="262" cy="152" r="3"/><circle cx="294" cy="150" r="3"/><circle cx="352" cy="153" r="3"/><circle cx="384" cy="149" r="3"/></g>`, arcs: `<path d="M260 96 A60 60 0 0 0 380 96" opacity=".55"/><path d="M210 96 A110 110 0 0 0 430 96" opacity=".32"/><path d="M160 96 A160 160 0 0 0 480 96" opacity=".16"/>`, me: [320, 200] },
+  hall: { o: '320 80', clip: '<rect x="170" y="30" width="300" height="260" rx="4"/>', svg: `<rect class="w" x="170" y="30" width="300" height="260" rx="4"/><path class="w dash" d="M186 110v164M454 110v164"/><path class="st" d="M226 74 Q320 30 414 74M214 80h212"/><path class="rows" d="M214 150h212M214 166h212M214 182h212M214 214h212M214 230h212M214 246h212M214 262h212"/>`, arcs: `<path d="M250 80 A70 70 0 0 0 390 80" opacity=".55"/><path d="M200 80 A120 120 0 0 0 440 80" opacity=".38"/><path d="M150 80 A170 170 0 0 0 490 80" opacity=".24"/><path d="M100 80 A220 220 0 0 0 540 80" opacity=".12"/>`, me: [320, 198] },
+  arena: { o: '320 112', clip: '<ellipse cx="320" cy="165" rx="270" ry="140"/>', svg: `<ellipse class="w" cx="320" cy="165" rx="270" ry="140"/><ellipse class="w dash" cx="320" cy="165" rx="228" ry="114"/><ellipse class="w" cx="320" cy="170" rx="176" ry="84" opacity=".7"/><rect class="s" x="270" y="88" width="100" height="24" rx="2"/>`, arcs: `<path d="M240 112 A80 80 0 0 0 400 112" opacity=".5"/><path d="M180 112 A140 140 0 0 0 460 112" opacity=".32"/><path d="M120 112 A200 200 0 0 0 520 112" opacity=".2"/><path d="M60 112 A260 260 0 0 0 580 112" opacity=".1"/>`, me: [320, 222] },
+  outdoor: { o: '320 100', svg: `<path class="st" d="M226 74 L320 42 L414 74"/><rect class="s" x="240" y="74" width="160" height="26" rx="2"/><g class="trees"><circle cx="120" cy="96" r="14"/><circle cx="96" cy="128" r="11"/><circle cx="528" cy="104" r="14"/><circle cx="552" cy="136" r="10"/></g><path class="w ground" d="M60 290h520"/><g class="a open"><path d="M250 100 A70 70 0 0 0 390 100" opacity=".5"/><path d="M190 100 A130 130 0 0 0 450 100" opacity=".28"/><path d="M130 100 A190 190 0 0 0 510 100" opacity=".12"/></g>`, me: [320, 228] },
+};
+function venueSvg(v) {
+  const a = VENUE_ART[v.id];
+  const origin = a.o.split(' ').map(n => n + 'px').join(' ');
+  const arcs = a.arcs ? `<clipPath id="vc-${v.id}">${a.clip}</clipPath><g clip-path="url(#vc-${v.id})"><g class="a" style="transform-origin:${origin}">${a.arcs}</g></g>` : '';
+  const svg = a.svg.replace('<g class="a open">', `<g class="a open" style="transform-origin:${origin}">`).replace('<g class="a">', `<g class="a" style="transform-origin:${origin}">`);
+  return `<svg class="vart" data-v="${v.id}" viewBox="0 0 640 320" role="img" aria-label="${esc(v.name)}: ${esc(v.line)}">${svg}${arcs}<circle class="halo" cx="${a.me[0]}" cy="${a.me[1]}" r="16"/><circle class="me" cx="${a.me[0]}" cy="${a.me[1]}" r="6"/></svg>`;
+}
+
+function concertHTML() {
+  return `<div class="top">
+      <button class="ib" data-c="close" aria-label="Close. ImConcert stays on">${icon.down()}<span class="lbl">Close</span></button>
+      <div class="right">
+        <button class="ib" data-c="eq" aria-label="Equaliser">${icon.eq()}<span class="lbl">EQ</span></button>
+        <button class="ib on" data-c="exit" aria-label="Exit concert">${icon.x()}<span class="lbl">Exit concert</span></button>
+      </div>
+    </div>
+    <div class="cbody">
+      <div class="varts">${VENUES.map(venueSvg).join('')}</div>
+      <div class="vtexts" aria-live="polite">${VENUES.map(v => `<div class="vt" data-v="${v.id}"><div class="eyebrow">ImConcert</div><div class="vn s">${esc(v.name)}</div><div class="vl">${esc(v.line)}</div><div class="vm num">${esc(v.meta)}</div></div>`).join('')}</div>
+      <div class="seg vseg" role="group" aria-label="Venue"><div class="vpill"></div>${VENUES.map(v => `<button data-venue="${v.id}" aria-pressed="false">${esc(v.name)}</button>`).join('')}</div>
+    </div>
+    <div class="cbar">
+      <div class="now">${cover(null)}<div class="txt"><div class="t"></div><div class="a"></div></div></div>
+      <div class="ctrls">${modeHTML('c', 'shuffle')}<button class="ib" data-c="prev" aria-label="Previous">${icon.prev()}</button>${ppHTML('data-c="toggle"', 52)}<button class="ib" data-c="next" aria-label="Next">${icon.next()}</button>${modeHTML('c', 'repeat')}</div>
+      <div class="time num"><span class="cur">0:00</span><div class="seek"><div class="bar"><i></i></div><div class="knob"></div></div><span class="dur">0:00</span></div>
+      <span class="tag fmt num"></span>
+    </div>`;
+}
+
+function fillConcertBar() {
+  if (!concertUI) return;
+  const t = player.current();
+  if (!t) return;
+  const el = concertUI.el, a = lib.albumMap.get(t.albumKey);
+  const now = $('.cbar .now', el);
+  $('.cover', now).outerHTML = cover(a, a?.index);
+  const c = $('.cover', now);
+  if (c.dataset.key) loadCover(c);
+  $('.t', now).textContent = t.title;
+  $('.a', now).textContent = t.artist;
+  $('.cbar .dur', el).textContent = fmt(t.duration);
+  $('.cbar .fmt', el).textContent = `${t.format}${res(t) ? ' ' + res(t) : ''}`;
+}
+
+function openConcert() {
+  const t = player.current();
+  if (!t) { toast('Play a song first, then open ImConcert'); return; }
+  if (concertUI) return;
+  if (!audio.state.concert) setConcert(settings.concertLast || 'hall');
+  ensureAudio();
+  const el = document.createElement('div');
+  el.className = 'concert';
+  el.innerHTML = concertHTML();
+  layer.appendChild(el);
+  concertUI = { el, venue: null };
+  fillConcertBar();
+  syncPP();
+  bindSeek($('.cbar .seek', el));
+  el.addEventListener('click', e => {
+    const v = e.target.closest('[data-venue]');
+    if (v) { if (v.dataset.venue !== audio.state.concert) { sfx('toggle'); settings.concertLast = v.dataset.venue; setConcert(v.dataset.venue); showVenue(v.dataset.venue); } return; }
+    const b = e.target.closest('[data-c]');
+    if (!b) return;
+    const a = b.dataset.c;
+    if (a === 'close') requestClose();
+    if (a === 'exit') { sfx('toggle'); concertUI.exiting = true; setConcert(null); requestClose(); }
+    if (a === 'eq') { sfx('tap'); openEq(); }
+    if (a === 'toggle') { sfx(player.playing() ? 'pause' : 'play'); press(b); toggle(); }
+    if (a === 'next') { sfx('skip'); next(); }
+    if (a === 'prev') { sfx('skip'); prev(); }
+    if (a === 'shuffle' || a === 'repeat') toggleMode(a);
+  });
+  pushLayer(closeConcert);
+  sfx('open');
+  showVenue(audio.state.concert, true);
+  lastSec = -1;
+  paint();
+  kick();
+  // the same entrance as Now Playing: the page fades in as one piece, its parts settle into place
+  landFlights();
+  concertUI.intro = gsap.timeline()
+    .fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.5, ease: 'power2.out' })
+    .from($$('.top > *, .varts, .vtexts, .vseg, .cbar', el), { autoAlpha: 0, y: 14, stagger: 0.05, duration: 0.9 }, 0.12);
+  if (!stage) flight($('.dock .now .cover'), $('.cbar .now .cover', el), { duration: 1 });
+  addEventListener('resize', placeVenuePill);
+}
+
+function closeConcert() {
+  if (!concertUI) return;
+  const { el, intro, exiting } = concertUI;
+  concertUI = null;
+  removeEventListener('resize', placeVenuePill);
+  intro?.progress(1);
+  landFlights();
+  el.style.pointerEvents = 'none';
+  sfx('close');
+  if (!stage) flight($('.cbar .now .cover', el), $('.dock .now .cover'), { duration: 0.8 });
+  gsap.to(el, { autoAlpha: 0, duration: 0.42, ease: 'power2.out', overwrite: true, onComplete: () => el.remove() });
+  if (!exiting && audio.state.concert) setTimeout(() => toast(`ImConcert is still on · ${venueName(audio.state.concert)}`, 'Turn off', () => setConcert(null)), 350);
+}
+
+function placeVenuePill(instant) {
+  if (!concertUI) return;
+  const el = concertUI.el;
+  const btn = $(`[data-venue="${audio.state.concert}"]`, el), pill = $('.vpill', el);
+  if (!btn || !pill) return;
+  const vars = { x: btn.offsetLeft, y: btn.offsetTop, width: btn.offsetWidth, height: btn.offsetHeight, autoAlpha: 1 };
+  if (instant === true) gsap.set(pill, vars);
+  else gsap.to(pill, { ...vars, duration: 0.75, overwrite: true });
+}
+
+// moving between venues: the old room fades and shrinks a little, the new one settles in, and the
+// sound spreads out from its stage again
+function showVenue(id, instant = false) {
+  if (!concertUI) return;
+  const el = concertUI.el;
+  const prev = concertUI.venue;
+  concertUI.venue = id;
+  $$('[data-venue]', el).forEach(b => { const on = b.dataset.venue === id; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); });
+  placeVenuePill(instant);
+  for (const s of $$('.vart', el)) {
+    const on = s.dataset.v === id;
+    const arcs = $('.a', s);
+    if (instant) {
+      gsap.set(s, { autoAlpha: on ? 1 : 0, scale: 1, transformOrigin: '50% 50%' });
+      continue;
+    }
+    if (on) {
+      gsap.fromTo(s, { autoAlpha: 0, scale: 0.96, transformOrigin: '50% 50%' }, { autoAlpha: 1, scale: 1, duration: 0.9, delay: prev ? 0.12 : 0, overwrite: true });
+      if (arcs) gsap.fromTo(arcs, { '--k': 0.4, autoAlpha: 0 }, { '--k': 1, autoAlpha: 1, duration: 1.2, delay: 0.25, overwrite: true });
+    } else if (s.dataset.v === prev) {
+      gsap.to(s, { autoAlpha: 0, scale: 0.96, duration: 0.55, ease: 'drift', overwrite: true });
+    } else gsap.set(s, { autoAlpha: 0 });
+  }
+  for (const v of $$('.vt', el)) {
+    const on = v.dataset.v === id;
+    if (instant) { gsap.set(v, { autoAlpha: on ? 1 : 0, y: 0 }); continue; }
+    if (on) gsap.fromTo(v, { autoAlpha: 0, y: 8 }, { autoAlpha: 1, y: 0, duration: 0.8, delay: 0.15, overwrite: true });
+    else if (v.dataset.v === prev) gsap.to(v, { autoAlpha: 0, y: -6, duration: 0.35, ease: 'drift', overwrite: true });
+    else gsap.set(v, { autoAlpha: 0 });
+  }
+}
+
+// ---------- the equaliser panel ----------
+let eqUI = null;
+const dbText = x => (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x).toString().replace('.5', '½').replace(/^0½/, '½');
+function openEq() {
+  if (eqUI) return;
+  ensureAudio();
+  const p = panel(`<div class="eyebrow">FolioAudio</div>
+    <div class="eqhead"><h2 class="s">Equaliser</h2><button class="btn ghost sm" data-eqon></button></div>
+    <div class="eqgraph" role="group" aria-label="Bands">${BANDS.map((f, i) => `<label class="band"><span class="db num" data-db="${i}">0</span><input type="range" min="${-MAX_DB}" max="${MAX_DB}" step="0.5" value="0" data-band="${i}" aria-label="${BAND_LABELS[i]} hertz"><span class="hz num">${BAND_LABELS[i]}</span></label>`).join('')}</div>
+    <div class="eqpresets" data-presets></div>
+    <div class="eqfoot" data-eqfoot></div>`, 'eqp');
+  eqUI = p;
+  const el = p.el;
+  const off = new MutationObserver(() => { if (!el.isConnected) { eqUI = null; off.disconnect(); } });
+  off.observe(layer, { childList: true });
+  el.addEventListener('input', e => {
+    const r = e.target.closest('[data-band]');
+    if (r) setBand(+r.dataset.band, +r.value);
+  });
+  el.addEventListener('dblclick', e => { const r = e.target.closest('[data-band]'); if (r) { setBand(+r.dataset.band, 0); sfx('soft'); } });
+  el.addEventListener('click', e => {
+    if (e.target.closest('[data-eqon]')) { sfx('toggle'); setEq(!audio.state.eqOn); return; }
+    const pr = e.target.closest('[data-preset]');
+    if (pr) { sfx('toggle'); usePreset(pr.dataset.preset); return; }
+    if (e.target.closest('[data-eqsave]')) { sfx('tap'); askPresetName(); return; }
+    if (e.target.closest('[data-eqdel]')) {
+      const id = audio.state.preset, name = presetName(id);
+      sfx('toggle'); deletePreset(id); toast(`Deleted ${name}`);
+      return;
+    }
+    if (e.target.closest('[data-eqcancel]')) { sfx('tap'); drawEqFoot(); return; }
+    if (e.target.closest('[data-eqok]')) { finishSave(); return; }
+  });
+  el.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-eqname]')) { e.preventDefault(); finishSave(); } });
+  drawEq();
+}
+function drawEq() {
+  if (!eqUI) return;
+  const el = eqUI.el, st = audio.state;
+  const on = $('[data-eqon]', el);
+  on.textContent = st.eqOn ? 'On' : 'Off';
+  on.setAttribute('aria-pressed', String(st.eqOn));
+  el.classList.toggle('eqoff', !st.eqOn);
+  st.gains.forEach((g, i) => {
+    const r = $(`[data-band="${i}"]`, el);
+    if (r && document.activeElement !== r) r.value = g;
+    const d = $(`[data-db="${i}"]`, el);
+    if (d) d.textContent = dbText(g);
+    r?.style.setProperty('--p', ((g + MAX_DB) / (2 * MAX_DB) * 100).toFixed(1) + '%');
+  });
+  const box = $('[data-presets]', el);
+  const groups = GROUPS.map(([g, title]) => {
+    const list = g === 'mine' ? st.mine : PRESETS.filter(p => p.group === g);
+    if (!list.length) return '';
+    return `<div class="eqgroup"><div class="eqgh">${title}</div><div class="chips">${list.map(p => `<button class="chip${st.preset === p.id ? ' on' : ''}" data-preset="${esc(p.id)}" aria-pressed="${st.preset === p.id}">${esc(p.name)}</button>`).join('')}</div></div>`;
+  }).join('');
+  if (box.dataset.sig !== groups) { box.innerHTML = groups; box.dataset.sig = groups; }
+  else $$('[data-preset]', box).forEach(b => { const o = b.dataset.preset === st.preset; b.classList.toggle('on', o); b.setAttribute('aria-pressed', String(o)); });
+  if (!$('[data-eqname]', el)) drawEqFoot();
+}
+function drawEqFoot() {
+  if (!eqUI) return;
+  const st = audio.state, foot = $('[data-eqfoot]', eqUI.el);
+  const note = !st.eqOn ? 'Off. Songs play exactly as they are'
+    : Math.max(0, ...st.gains) > 0 ? `${presetName(st.preset)}. Turned down a little overall, so boosts never clip` : `${presetName(st.preset)}`;
+  foot.innerHTML = `<span class="m">${esc(note)}</span>${st.preset.startsWith('u:') ? '<button class="textlink" data-eqdel>Delete preset</button>' : ''}<button class="btn ghost sm" data-eqsave>Save as preset</button>`;
+}
+function askPresetName() {
+  const foot = $('[data-eqfoot]', eqUI.el);
+  foot.innerHTML = `<input class="field" data-eqname maxlength="40" placeholder="Name this preset" aria-label="Preset name"><button class="textlink" data-eqcancel>Cancel</button><button class="btn sm" data-eqok>Save</button>`;
+  const f = $('[data-eqname]', foot);
+  f.value = audio.state.preset === 'custom' ? '' : `${presetName(audio.state.preset)} (mine)`.slice(0, 40);
+  f.focus();
+  f.select();
+}
+function finishSave() {
+  const f = $('[data-eqname]', eqUI?.el || document);
+  if (!f) return;
+  const name = f.value.trim() || `My preset ${audio.state.mine.length + 1}`;
+  savePreset(name);
+  sfx('done');
+  toast(`Saved ${name}`);
+  drawEqFoot();
+}
+
+// ---------- Settings: Folio Engine as four modules that open in place ----------
+const openModules = new Set();
+const FORMATS = [['FLAC', 'audio/flac'], ['MP3', 'audio/mpeg'], ['AAC and ALAC', 'audio/mp4'], ['Opus', 'audio/ogg; codecs="opus"'], ['Ogg Vorbis', 'audio/ogg; codecs="vorbis"'], ['WAV', 'audio/wav']];
+function playableFormats() {
+  const a = document.createElement('audio');
+  return FORMATS.filter(([, m]) => a.canPlayType(m)).map(([n]) => n).join(', ');
+}
+function engModule(id, name, desc, rows) {
+  const open = openModules.has(id);
+  return `<div class="emod${open ? ' open' : ''}" data-emod="${id}">
+    <button class="set ehead" data-emodt="${id}" aria-expanded="${open}"><div class="grow"><div class="t">${name}</div><div class="m">${desc}</div></div><span class="chev">${icon.down(16)}</span></button>
+    <div class="ebody"${open ? '' : ' hidden'}><div class="einner">${rows}</div></div>
+  </div>`;
+}
+function eqLine() { const st = audio.state; return st.eqOn ? `${presetName(st.preset)} · on` : 'Off · songs play exactly as they are'; }
+function concertLine() { return audio.state.concert ? `${venueName(audio.state.concert)} · on` : 'Off'; }
+function engineModules() {
+  return [
+    engModule('transcript', 'FolioTranscript', 'Lyrics: saved, removed, synced and translated', `
+      <div class="set"><div class="grow"><div class="t">Saved lyrics</div><div class="m" data-savedcount>Counting…</div></div><button class="btn ghost sm" data-eng="lyrics">Manage</button><button class="btn ghost sm" data-set="import">Import</button><button class="btn ghost sm" data-set="export">Export</button></div>
+      <div class="set"><div class="grow"><div class="t">Removed lyrics</div><div class="m" data-hiddencount>Counting…</div></div><button class="btn ghost sm" data-eng="hidden">Manage</button></div>`),
+    engModule('audio', 'FolioAudio', 'Formats, equaliser and the safety limiter', `
+      <div class="set"><div class="grow"><div class="t">Equaliser</div><div class="m" data-eqline>${esc(eqLine())}</div></div><button class="btn ghost sm" data-aud="eqtoggle" data-eqtgl>${audio.state.eqOn ? 'On' : 'Off'}</button><button class="btn ghost sm" data-aud="eq">Open</button></div>
+      <div class="set"><div class="grow"><div class="t">Formats</div><div class="m">${esc(playableFormats())} in this browser</div></div></div>
+      <div class="set"><div class="grow"><div class="t">Safety limiter</div><div class="m">Comes on with the EQ or ImConcert and keeps peaks under −1 dB. With both off, nothing touches the sound</div></div></div>`),
+    engModule('snl', 'FolioSnL', 'Space and Live, together as ImConcert', `
+      <div class="set"><div class="grow"><div class="t">ImConcert</div><div class="m" data-concertline>${esc(concertLine())}</div></div><span data-concertbtns>${concertBtns()}</span></div>`),
+    engModule('library', 'FolioLibrary', 'Tags, listening history and artist info', `
+      <div class="set"><div class="grow"><div class="t">Tag editor</div><div class="m" data-tagcount>${lib.edits?.size ? `${plural(lib.edits.size, 'song')} with your own tags` : 'No changes yet'}</div></div><button class="btn ghost sm" data-eng="tags">Manage</button></div>
+      <div class="set"><div class="grow"><div class="t">Listening history</div><div class="m" data-playcount>Counting…</div></div><a class="btn ghost sm" href="#/yourself">Yourself</a><button class="btn ghost sm" data-eng="history">Clear</button></div>
+      <div class="set"><div class="grow"><div class="t">Artist info</div><div class="m">Photo and introduction from MusicBrainz and Wikipedia</div></div>${toggleBtn('artistInfo', settings.artistInfo)}</div>`),
+  ].join('');
+}
+function concertBtns() {
+  return `${audio.state.concert ? '<button class="btn ghost sm" data-aud="concertoff">Turn off</button>' : ''}<button class="btn ghost sm" data-aud="concert"${player.current() ? '' : ' disabled title="Play a song first"'}>Open</button>`;
+}
+function paintEngineLines() {
+  const e = $('[data-eqline]'); if (e) e.textContent = eqLine();
+  const t = $('[data-eqtgl]'); if (t) t.textContent = audio.state.eqOn ? 'On' : 'Off';
+  const c = $('[data-concertline]'); if (c) c.textContent = concertLine();
+  const b = $('[data-concertbtns]'); if (b) b.innerHTML = concertBtns();
+}
+function toggleModule(head) {
+  const mod = head.closest('.emod'), body = $('.ebody', mod), id = mod.dataset.emod;
+  const open = !mod.classList.contains('open');
+  sfx('tap');
+  mod.classList.toggle('open', open);
+  head.setAttribute('aria-expanded', String(open));
+  open ? openModules.add(id) : openModules.delete(id);
+  gsap.killTweensOf(body);
+  if (open) {
+    body.hidden = false;
+    gsap.fromTo(body, { height: 0, autoAlpha: 0 }, { height: 'auto', autoAlpha: 1, duration: 0.6, clearProps: 'height' });
+    gsap.from($$('.set', body), { y: 8, autoAlpha: 0, stagger: 0.04, duration: 0.6, delay: 0.05 });
+  } else {
+    gsap.to(body, { height: 0, autoAlpha: 0, duration: 0.4, ease: 'drift', onComplete: () => { body.hidden = true; gsap.set(body, { clearProps: 'all' }); } });
+  }
 }
 
 // lyrics follow the music
@@ -3342,6 +3691,7 @@ async function boot() {
   setFades(settings.fades);
   setOption('replaygain', settings.replaygain);
   setOption('gapless', settings.gapless);
+  importState(settings.audio);
   if (installed()) return startApp();
   renderLanding();
   readyResolve();

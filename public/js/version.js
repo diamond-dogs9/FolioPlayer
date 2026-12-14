@@ -2,9 +2,23 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '2.2.0',
+    date: '2026-12-14',
+    tag: 'Update',
+    note: 'A big update for computers: an equaliser and ImConcert. Android is not updated in this version.',
+    new: [
+      'ImConcert: hear your music in a Studio, a Live Club, a Concert Hall, an Arena or on an Outdoor Stage. Each venue is a room and a way of placing the sound around you, made together. Open it with the ImConcert button in Now Playing',
+      'ImConcert stays on when you close its page. The bar at the bottom says Concert instead of the file format, and clicking the song there takes you back to the venue. Exit concert turns it off',
+      'Equaliser: ten bands, 19 presets grouped by what they are for (your speakers, the moment, the genre) and your own presets, saved on this device. Open it with the EQ button in Now Playing or ImConcert',
+      'A safety limiter comes on with the equaliser or ImConcert, so boosted bands and big rooms never crackle. With both off, nothing touches the sound',
+      'Settings: Folio Engine is now four parts that open in place: FolioTranscript (lyrics), FolioAudio (formats and the equaliser), FolioSnL (ImConcert) and FolioLibrary (tags, history and artist info)',
+    ],
+    fixed: [],
+  },
+  {
     version: '2.1.1',
     date: '2026-12-14',
-    tag: 'Patch · latest nightly',
+    tag: 'Patch',
     note: 'A patch update for computers. Android is not updated.',
     new: [
       'Right-click the playing song in the bar at the bottom (its picture, title or artist) to go to its album or artist, add it to a playlist, edit its tags or see its info',
