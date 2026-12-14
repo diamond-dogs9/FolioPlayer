@@ -120,10 +120,10 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
   height: var(--ctl); padding: 0 1.5rem; border-radius: var(--r);
   border: 1px solid transparent; background: var(--sage); color: var(--on-accent); font-size: 0.9375rem; line-height: 1;
   white-space: nowrap; text-decoration: none;
-  transition: background-color .3s var(--ease), border-color .3s var(--ease), color .3s var(--ease);
+  transition: background-color .3s var(--ease), border-color .3s var(--ease), color .3s var(--ease), scale .18s var(--ease);
 }
 .btn:hover { background: var(--sage-hi); }
-.btn:active:not([data-playgroup]) { transform: scale(.97); } /* buttons GSAP presses get only that one press */
+.btn:active:not([data-playgroup]) { scale: .97; } /* buttons GSAP presses get only that one press */
 .btn.ghost { background: none; color: var(--text); border-color: var(--line-hi); }
 .btn.ghost:hover { background: var(--panel); }
 .btn.sm { height: var(--ctl-s); padding: 0 1rem; font-size: 0.875rem; border-radius: var(--r-s); }
@@ -132,10 +132,10 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .ib { /* icon button: 40 × 40 hit area, icon centred */
   display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem;
   min-width: var(--ctl-s); height: var(--ctl-s); padding: 0; background: none; border: 0; border-radius: var(--r-s);
-  color: var(--text); transition: color .3s var(--ease), background-color .3s var(--ease);
+  color: var(--text); transition: color .3s var(--ease), background-color .3s var(--ease), scale .18s var(--ease);
 }
 .ib:hover { background: var(--raised); }
-.ib:active:not(.pp):not([data-playgroup]):not([data-qadd]) { transform: scale(.94); }
+.ib:active:not(.pp):not([data-playgroup]):not([data-qadd]) { scale: .94; }
 .ib[disabled] { opacity: .35; pointer-events: none; }
 .ib.mode { color: var(--muted); }
 .ib.mode:hover { color: var(--text); }

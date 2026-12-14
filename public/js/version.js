@@ -2,6 +2,21 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '2.2.1',
+    date: '2026-12-14',
+    tag: 'Patch · latest',
+    note: 'A patch for computers. Android is not updated.',
+    new: [
+      'Settings › Folio Engine › FolioAudio shows the sample rate your sound runs at',
+    ],
+    fixed: [
+      'ImConcert made no sound on some computers, often with a USB DAC or dongle for IEMs or headphones set to 96 kHz or more. Its rooms were too heavy at those rates for the browser to keep up. ImConcert now runs on its own engine, written for FolioPlayer, that costs the same at any sample rate and about 30 times less at 192 kHz. The venues keep their reverb times and loudness',
+      'If ImConcert ever cannot keep up, it now turns itself off and tells you, instead of leaving you with silence',
+      'Interface sounds could break up the music on the same computers. Their small room was rebuilt the same light way',
+      'The play and pause button no longer jumps when pressed: it eases down and back. Other buttons press smoothly too',
+    ],
+  },
+  {
     version: '2.2.0',
     date: '2026-12-14',
     tag: 'Update',

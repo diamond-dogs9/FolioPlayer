@@ -22,24 +22,25 @@ export function audioCtx() {
 }
 
 function makeRoom(c) {
-  // short, warm reverb tail from decaying filtered noise
-  const len = Math.floor(c.sampleRate * 1.4);
-  const ir = c.createBuffer(2, len, c.sampleRate);
-  for (let ch = 0; ch < 2; ch++) {
-    const d = ir.getChannelData(ch);
-    let last = 0;
-    for (let i = 0; i < len; i++) {
-      const white = Math.random() * 2 - 1;
-      last = last * 0.86 + white * 0.14; // darken
-      d[i] = last * Math.pow(1 - i / len, 3.2);
-    }
+  // a short, warm room from four feedback delays (two per ear), darkened inside the loop.
+  // It replaces a 1.4 s convolution reverb whose cost grew with the sample rate: at 192 kHz each
+  // tap or chime used about a third of a CPU core, enough to break up the music playing under it.
+  // This costs almost nothing at any rate; the level was matched to the old room by measurement.
+  const input = c.createGain(), output = c.createGain();
+  output.gain.value = 0.15;
+  const merge = c.createChannelMerger(2);
+  for (const [d, ch] of [[0.0297, 0], [0.0371, 1], [0.0411, 0], [0.0437, 1]]) {
+    const dl = c.createDelay(0.1);
+    dl.delayTime.value = d;
+    const lp = c.createBiquadFilter();
+    lp.type = 'lowpass'; lp.frequency.value = 2600; lp.Q.value = 0.5;
+    const fb = c.createGain();
+    fb.gain.value = Math.pow(10, -3 * d / 0.75);   // about 0.75 s to fade away
+    input.connect(dl); dl.connect(lp); lp.connect(fb); fb.connect(dl);
+    lp.connect(merge, 0, ch);
   }
-  const conv = c.createConvolver();
-  conv.buffer = ir;
-  const wet = c.createGain();
-  wet.gain.value = 0.32;
-  conv.connect(wet);
-  return { input: conv, output: wet };
+  merge.connect(output);
+  return { input, output };
 }
 
 export function setSoundsEnabled(v) { enabled = v; }

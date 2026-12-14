@@ -14,7 +14,7 @@ import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dic
 import { dropLyrics, undoDrop, hiddenList, unhide, allSaved, dropByKey } from './FolioEngine/lyrics.js';
 import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './FolioEngine/lyrics.js';
 import { LIMITS, PlaylistError, playlists, createPlaylist, renamePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistItem, deletePlaylist, setPlaylistImage, clearPlaylistImage, playlistImageUrl, playlistImageNow } from './FolioEngine/playlists.js';
-import { audio, ensure as ensureAudio, BANDS, BAND_LABELS, MAX_DB, PRESETS, GROUPS, setEq, usePreset, setBand, savePreset, deletePreset, presetName, setConcert, exportState, importState, VENUES } from './FolioEngine/audio.js';
+import { audio, ensure as ensureAudio, BANDS, BAND_LABELS, MAX_DB, PRESETS, GROUPS, setEq, usePreset, setBand, savePreset, deletePreset, presetName, setConcert, exportState, importState, VENUES, sampleRateNow } from './FolioEngine/audio.js';
 import { NATIVE, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
 
 // ---------- motion: two named curves, no plugins ----------
@@ -1925,7 +1925,13 @@ function bindDock() {
 }
 
 // one press animation, scaled from the centre, and the button's own transform is cleared after
-function press(el) { gsap.fromTo(el, { scale: 0.94 }, { scale: 1, duration: 0.45, ease: 'cozy', overwrite: true, transformOrigin: '50% 50%', clearProps: 'transform' }); }
+function press(el) {
+  // eases in, then settles back: it never jumps to the pressed size in one frame
+  gsap.killTweensOf(el);
+  gsap.timeline({ onComplete: () => gsap.set(el, { clearProps: 'transform' }) })
+    .to(el, { scale: 0.94, duration: 0.09, ease: 'power2.out', transformOrigin: '50% 50%' })
+    .to(el, { scale: 1, duration: 0.5, ease: 'cozy' });
+}
 
 let scrubTo = null;
 function bindSeek(el) {
@@ -2871,6 +2877,9 @@ audio.addEventListener('change', () => {
   if (viewRoute === 'settings') paintEngineLines();
 });
 
+audio.addEventListener('overload', () => toast('ImConcert was too heavy for this device just now, so it turned itself off'));
+audio.addEventListener('unavailable', () => toast('ImConcert cannot start in this browser'));
+
 // the format tag in the bar says Concert while ImConcert is on; the concert page keeps the real format
 function paintFmt(t = player.current()) {
   const tag = $('.dock .fmt');
@@ -3146,7 +3155,7 @@ function engineModules() {
       <div class="set"><div class="grow"><div class="t">Removed lyrics</div><div class="m" data-hiddencount>Counting…</div></div><button class="btn ghost sm" data-eng="hidden">Manage</button></div>`),
     engModule('audio', 'FolioAudio', 'Formats, equaliser and the safety limiter', `
       <div class="set"><div class="grow"><div class="t">Equaliser</div><div class="m" data-eqline>${esc(eqLine())}</div></div><button class="btn ghost sm" data-aud="eqtoggle" data-eqtgl>${audio.state.eqOn ? 'On' : 'Off'}</button><button class="btn ghost sm" data-aud="eq">Open</button></div>
-      <div class="set"><div class="grow"><div class="t">Formats</div><div class="m">${esc(playableFormats())} in this browser</div></div></div>
+      <div class="set"><div class="grow"><div class="t">Formats</div><div class="m">${esc(playableFormats())} in this browser${sampleRateNow() ? ` · sound runs at ${khz(sampleRateNow())} kHz here` : ''}</div></div></div>
       <div class="set"><div class="grow"><div class="t">Safety limiter</div><div class="m">Comes on with the EQ or ImConcert and keeps peaks under −1 dB. With both off, nothing touches the sound</div></div></div>`),
     engModule('snl', 'FolioSnL', 'Space and Live, together as ImConcert', `
       <div class="set"><div class="grow"><div class="t">ImConcert</div><div class="m" data-concertline>${esc(concertLine())}</div></div><span data-concertbtns>${concertBtns()}</span></div>`),
