@@ -6,7 +6,7 @@
 // touches the samples, so a FLAC plays exactly as it was decoded. Anything that is on brings the
 // limiter with it, because boosting bands or adding a room can push peaks past full scale.
 import { audioCtx } from '../sounds.js';
-import { makeVenue, venue as venueOf, VENUES } from './concert.js';
+import { makeVenue, loadConcert, venue as venueOf, VENUES } from './concert.js';
 
 // ISO octave centres, the usual ten bands of a graphic equaliser
 export const BANDS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
@@ -96,6 +96,8 @@ function graph() {
   makeup.connect(concertIn);
   concertOut.connect(limitIn);
   loadLimiter();
+  loadConcert(c).catch(() => {});   // ready before the first venue is picked
+  startWatch();
   applyEq(true);
   setRoute(wanted(), true);
   return g;
@@ -113,6 +115,28 @@ function loadLimiter() {
     })
     .catch(() => {});              // the compressor stays: still safe, a little less clean
 }
+
+// A guard: if the audio thread ever falls behind while the chain runs (the audio clock moving
+// slower than real time, which is what breaks the music up or silences it), ImConcert steps aside
+// on its own instead of leaving the listener with nothing.
+let watchTimer = 0;
+function startWatch() {
+  clearInterval(watchTimer);
+  let a0 = g.c.currentTime, w0 = performance.now(), strikes = 0;
+  watchTimer = setInterval(() => {
+    const a = g.c.currentTime, w = performance.now();
+    const ratio = (a - a0) / Math.max(0.001, (w - w0) / 1000);
+    a0 = a; w0 = w;
+    if (route !== 'chain' || g.c.state !== 'running' || document.hidden) { strikes = 0; return; }
+    strikes = ratio < 0.9 ? strikes + 1 : 0;
+    if (strikes >= 2 && state.concert) {
+      strikes = 0;
+      setConcert(null);
+      audio.dispatchEvent(new Event('overload'));
+    }
+  }, 2000);
+}
+export const sampleRateNow = () => (g ? g.c.sampleRate : null);
 
 // The bus input. The decks connect here instead of straight to the speakers.
 export function busIn() { return ensure().bus; }
@@ -220,9 +244,17 @@ export function setConcert(id) {
   if (g) crossfadeConcert(v);
   changed();
 }
+let fadeToken = 0;
 function crossfadeConcert(v) {
-  const { c, concertIn, concertDirect, concertOut } = g;
   if (v) setRoute('chain');
+  const token = ++fadeToken;
+  if (!v) { fadeTo(null); return; }
+  loadConcert(g.c)
+    .then(() => { if (token === fadeToken) fadeTo(v); })
+    .catch(() => { if (token === fadeToken) { state.concert = null; setRoute(wanted()); audio.dispatchEvent(new Event('unavailable')); changed(); } });
+}
+function fadeTo(v) {
+  const { c, concertIn, concertDirect, concertOut } = g;
   const t = c.currentTime, fade = 0.8;
   const old = concertCur;
   if (old) {
