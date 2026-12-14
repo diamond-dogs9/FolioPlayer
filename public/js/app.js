@@ -1219,6 +1219,8 @@ async function fillArtist(name) {
   const cached = await cachedArtist(name).catch(() => null);
   if (cached?.ownPhoto || cached?.photo) show(cached);
   if (!settings.artistInfo) { if (cached) show(cached); return; }
+  // placeholders are not people: nothing to look up
+  if (/^(unknown artist|various artists)$/i.test(name)) { show(null); return; }
   try { show(await artistInfo(name)); } catch { show(cached); }
 }
 
@@ -1438,6 +1440,22 @@ function playFromList(g, i) {
   if (l.context?.type === 'album') { const a = lib.albumMap.get(l.context.key); if (a) return playAlbum(a, i); }
   return playQueue(l.ids, i, l.context);
 }
+
+// The playing song in the bar at the bottom: right-click its picture, title or artist to go to its album or artist
+document.addEventListener('contextmenu', e => {
+  if (!e.target.closest('.dock .now')) return;
+  const t = player.current();
+  if (!t) return;
+  const a = lib.albumMap.get(t.albumKey);
+  openMenu(e.clientX, e.clientY, [
+    ...(a ? [{ label: 'Go to album', icon: icon.albums(16), run: () => stage ? leaveStageTo('#/album/' + encodeURIComponent(a.key)) : goToGroup('albums', a.key, t.id) }] : []),
+    { label: 'Go to artist', icon: icon.artists(16), run: () => stage ? leaveStageTo(artistHref(a?.artist || t.artist)) : goToGroup('artists', a?.artist || t.artist, t.id) },
+    '-',
+    { label: 'Add to playlist…', icon: icon.pladd(16), run: () => openPlaylistPicker([t.id]) },
+    { label: 'Edit tags…', icon: icon.edit(16), run: () => openTagEditor([t.id]) },
+    { label: 'Song info', icon: icon.info(16), run: () => openInfo(t) },
+  ]);
+});
 
 document.addEventListener('contextmenu', e => {
   const row = e.target.closest('.main .trk[data-id]');

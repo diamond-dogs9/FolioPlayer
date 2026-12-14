@@ -52,18 +52,59 @@ export async function square(blob, side = 640, crop = true) {
 
 // ---------- artists ----------
 const MUSIC = /\b(singer|band|musician|rapper|composer|songwriter|producer|dj|disc jockey|duo|trio|group|vocalist|guitarist|pianist|orchestra|ensemble|idol|music|penyanyi|grup musik|musisi|rapper)\b/i;
-const VERSION = 2;
+const VERSION = 3; // 3: photos chosen more carefully
 
 async function wikiSummary(lang, title) {
   const d = await json(`https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, '_'))}`);
   if (d.type === 'disambiguation' || !d.extract) return null;
   return d;
 }
+const entities = new Map();
+async function entity(qid) {
+  if (!entities.has(qid)) entities.set(qid, json(`https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(qid)}&props=sitelinks|claims&sitefilter=enwiki|idwiki&format=json&origin=*`).then(d => d.entities?.[qid] || null).catch(() => null));
+  return entities.get(qid);
+}
 async function wikiFromQid(qid) {
-  const d = await json(`https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(qid)}&props=sitelinks&sitefilter=enwiki|idwiki&format=json&origin=*`);
-  const s = d.entities?.[qid]?.sitelinks || {};
+  const s = (await entity(qid))?.sitelinks || {};
   if (s.enwiki) return ['en', s.enwiki.title];
   if (s.idwiki) return ['id', s.idwiki.title];
+  return null;
+}
+
+// ---------- the artist's photo ----------
+// The picture at the top of an article is often not a photo of the artist: a band's logo, a collage of
+// its members, an album cover, a signature. Folio takes the artist's own image from Wikidata first, then
+// the article's, and turns down anything that looks like one of those. No photo is better than a wrong one;
+// the artist page then shows their album covers instead.
+const NOT_A_PHOTO = /logo|wordmark|signature|autograph|emblem|icon|symbol|collage|montage|mosaic|composite|members|lineup|album|cover|single|poster|flyer|banner|flag|map|diagram|chart|discography|ticket|graffiti/i;
+const claimFiles = (ent, prop) => (ent?.claims?.[prop] || []).map(c => c.mainsnak?.datavalue?.value).filter(v => typeof v === 'string');
+const fileName = url => decodeURIComponent((url || '').split('/').pop().replace(/^\d+px-/, '')).replace(/_/g, ' ');
+async function commonsInfo(file) {
+  const d = await json(`https://commons.wikimedia.org/w/api.php?action=query&titles=${encodeURIComponent('File:' + file)}&prop=imageinfo&iiprop=url|size|mime&iiurlwidth=640&format=json&origin=*`);
+  const page = Object.values(d.query?.pages || {})[0];
+  const ii = page?.imageinfo?.[0];
+  return ii ? { url: ii.thumburl || ii.url, w: ii.width, h: ii.height, mime: ii.mime, file } : null;
+}
+function looksLikePhoto(c, logos) {
+  if (!c?.url || !c.w || !c.h) return false;
+  if (!/^image\/(jpeg|png|webp)$/.test(c.mime || 'image/jpeg')) return false;       // drawings (SVG) and animations out
+  if (NOT_A_PHOTO.test(c.file)) return false;
+  if (logos.some(l => l.toLowerCase() === c.file.toLowerCase())) return false;
+  const r = c.w / c.h;
+  return r <= 2 && r >= 0.45 && Math.min(c.w, c.h) >= 220;                            // strips and slivers are collages or crops
+}
+async function pickPhoto(qid, summary) {
+  const ent = qid ? await entity(qid) : null;
+  const logos = claimFiles(ent, 'P154');
+  const cands = [];
+  for (const f of claimFiles(ent, 'P18').slice(0, 3)) { const c = await commonsInfo(f).catch(() => null); if (c) cands.push(c); }
+  const img = summary?.originalimage;
+  if (img?.source) cands.push({ url: summary.thumbnail?.source?.replace(/\/(\d+)px-/, '/640px-') || img.source, w: img.width, h: img.height, mime: /\.png$/i.test(img.source) ? 'image/png' : /\.svg/i.test(img.source) ? 'image/svg+xml' : 'image/jpeg', file: fileName(img.source) });
+  for (const c of cands) {
+    if (!looksLikePhoto(c, logos)) continue;
+    const blob = await imageBlob(c.url).catch(() => null);
+    if (blob) return blob;
+  }
   return null;
 }
 
@@ -83,7 +124,7 @@ async function findArticle(name) {
       let page = null;
       if (wd) page = await wikiFromQid(wd.split('/').pop()).catch(() => null);
       if (!page && wp) { const m = wp.match(/^https:\/\/(\w+)\.wikipedia\.org\/wiki\/(.+)$/); if (m) page = [m[1], decodeURIComponent(m[2])]; }
-      if (page) return { page, mbid: a.id, mbType: a.type, country: a.country, disambiguation: a.disambiguation };
+      if (page) return { page, qid: wd ? wd.split('/').pop() : '', mbid: a.id, mbType: a.type, country: a.country, disambiguation: a.disambiguation };
       return { page: null, mbid: a.id, mbType: a.type, country: a.country, disambiguation: a.disambiguation };
     }
   } catch { /* MusicBrainz busy or offline: try Wikipedia alone */ }
@@ -115,12 +156,8 @@ export async function artistInfo(name, { force = false } = {}) {
     const d = hit.summary || await wikiSummary(lang, title).catch(() => null);
     if (d) {
       info = { ...info, found: true, lang, description: d.description || '', extract: d.extract, url: d.content_urls?.desktop?.page || `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(title)}`, mbid: hit.mbid || '', mbType: hit.mbType || '', country: hit.country || '' };
-      const src = d.originalimage?.source || d.thumbnail?.source;
-      if (src) {
-        const big = d.thumbnail?.source?.replace(/\/(\d+)px-/, '/640px-') || src;
-        info.photo = await imageBlob(big).catch(() => imageBlob(src).catch(() => null));
-        info.credit = 'Photo and text from Wikipedia, CC BY-SA';
-      }
+      info.photo = await pickPhoto(hit.qid || d.wikibase_item || '', d).catch(() => null);
+      info.credit = info.photo ? 'Photo from Wikimedia Commons, text from Wikipedia, CC BY-SA' : 'Text from Wikipedia, CC BY-SA';
     }
   } else if (hit) info = { ...info, mbid: hit.mbid, mbType: hit.mbType, country: hit.country };
   if (old?.ownPhoto) info.ownPhoto = old.ownPhoto;                 // a photo the person chose always stays
