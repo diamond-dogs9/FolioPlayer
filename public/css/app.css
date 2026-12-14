@@ -771,6 +771,7 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 
 /* ---------- settings: one card per subject ---------- */
 .sgroup { max-width: 52rem; margin-bottom: 2.5rem; }
+.sgroup .sh, .sgroup .snote { padding-inline: calc(1.25rem + 1px); } /* level with the text inside the card, not its border */
 .sgroup .sh { margin: 0 0 0.5rem; font-size: 0.8125rem; font-weight: 500; letter-spacing: 0; color: var(--muted); }
 .sgroup .snote { max-width: 40rem; margin: 0 0 0.75rem; font-size: 0.8125rem; line-height: 1.5; color: var(--faint); }
 .sbody { padding: 0 1.25rem; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--raised); }
@@ -785,7 +786,7 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .btn.done svg { color: var(--sage); }
 .subhead { margin: -0.5rem 0 0.75rem; }
 .subhead .textlink { display: inline-flex; align-items: center; gap: 0.25rem; }
-@media (max-width: 760px) { .sbody { padding: 0 1rem; } }
+@media (max-width: 760px) { .sbody { padding: 0 1rem; } .sgroup .sh, .sgroup .snote { padding-inline: calc(1rem + 1px); } }
 
 /* ---------- search results: grouped, with a highlight that follows the pointer ---------- */
 .sr { max-height: min(34rem, calc(100vh - 8rem)); overflow-y: auto; }
@@ -968,3 +969,4 @@ a.card { color: inherit; text-decoration: none; }
 .panel .browsers p, .plpanel .browsers p { font-size: 0.875rem; line-height: 1.6; color: var(--muted); }
 .plpanel .browsers p b { color: var(--text); font-weight: 500; }
 .plpanel .browsers > p:first-child { display: none; } /* the panel's own title already says it */
+.hero.artist .hart .cover img { object-position: 50% 22%; } /* portraits: keep the face, not the chest */

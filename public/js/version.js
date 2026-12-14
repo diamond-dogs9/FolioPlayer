@@ -2,9 +2,23 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '2.1.1',
+    date: '2026-12-14',
+    tag: 'Patch · latest nightly',
+    note: 'A patch update for computers. Android is not updated.',
+    new: [
+      'Right-click the playing song in the bar at the bottom (its picture, title or artist) to go to its album or artist, add it to a playlist, edit its tags or see its info',
+    ],
+    fixed: [
+      'Settings: section names and notes line up with the text in the cards below them',
+      'Artist photos are chosen more carefully: the artist\'s own photo from Wikimedia Commons first, and logos, collages, album covers and very wide or narrow pictures are turned down. No photo is better than a wrong one: the page shows their album covers instead. Photos are looked up again once',
+      'Artist photos keep faces in the circle instead of cutting at the forehead',
+      '"Unknown artist" and "Various artists" pages no longer look themselves up online',
+    ],
+  },
+  {
     version: '2.1.0',
     date: '2026-12-12',
-    tag: 'Latest nightly',
     note: 'Firefox joins Edge and Chrome on computers. Android is not updated in this version.',
     new: [
       'Firefox: FolioPlayer now runs in Firefox, with a few limits. Firefox does not let websites keep a folder, so you choose your music folder each time you open it, and lyric translation is not available there',
