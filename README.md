@@ -5,6 +5,11 @@ A calm, local-first music player. Plain HTML/CSS/JS + GSAP, no build step. Runs 
 ## Struktur
 Dua bagian, seperti di app:
 - **Folio Engine** — `public/js/FolioEngine/`: library, pemutar, metadata, lirik (`lyrics.js`), playlist (`playlists.js`), huruf Latin untuk lirik 28 bahasa (`romaji.js`, `translit.js`; kamus Jepang ikut terpasang, kamus Mandarin pinyin-pro diunduh atas permintaan), waveform. Dipakai PC dan Android.
+- **Folio Engine dibagi empat modul** (nama yang tampil di Settings):
+  - **FolioTranscript** — lirik: `lyrics.js`, `karaoke.js` (ImLyrics), `translate.js`, `romaji.js`, `translit.js`.
+  - **FolioAudio** — `audio.js`: jalur suara bersama setelah ReplayGain dan fade. EQ 10 band (31 Hz–16 kHz, BiquadFilterNode), 19 preset buatan FolioPlayer plus preset milik pengguna, preamp otomatis, dan limiter pengaman di AudioWorklet (`limiter.worklet.js`, lookahead 5 ms, plafon −1 dBFS). Kalau EQ dan ImConcert mati, bus langsung ke speaker tanpa pemrosesan apa pun.
+  - **FolioSnL** — `concert.js`: ImConcert, Live dan Space sebagai satu efek. Lima venue (Studio, Live Club, Concert Hall, Arena, Outdoor Stage); masing-masing reverb konvolusi dengan impulse response yang dibuat sendiri (pantulan awal + ekor yang meredup sesuai waktu gemanya), nada ruangan, dan dua speaker virtual HRTF (PannerNode). Level tiap venue diukur dengan pink noise supaya sama keras dengan aslinya.
+  - **FolioLibrary** — `library.js`, `meta.js`, tag editor, `history.js` (Yourself), `online.js` (info artis).
 - **Folio Engine M** — bagian Android saja:
   - `public/js/FolioEngineM/music.js`: musik di ponsel dibungkus seperti folder biasa, exclude folder, waveform native.
   - `android/.../FolioEngineM.java`: daftar musik dari MediaStore (read-only) dan decode waveform dengan MediaCodec.

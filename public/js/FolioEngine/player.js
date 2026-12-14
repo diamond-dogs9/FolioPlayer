@@ -1,13 +1,15 @@
 // Playback engine.
 // Two decks (audio elements). The next song waits, loaded, on the idle deck and starts the moment
 // the current one ends: a gapless workaround for the web. Each deck runs through its own
-// ReplayGain and fade gain, so levelling and gentle fades never fight each other.
+// ReplayGain and fade gain, so levelling and gentle fades never fight each other. Both decks then
+// meet on one bus in FolioAudio (audio.js).
 import { fileUrl, dropUrl } from '../FolioEngineM/music.js';
 import { db } from './db.js';
 import { lib, getFile, coverUrl } from './library.js';
 import { readGain } from './meta.js';
 import { audioCtx } from '../sounds.js';
 import { cachedLoudness, loudness } from './peaks.js';
+import { busIn } from './audio.js';
 
 const opts = { fades: true, gapless: true, replaygain: true };
 let saveTimer = 0;
@@ -45,7 +47,7 @@ function wire(d) {
   d.src = c.createMediaElementSource(d.el);
   d.rg = c.createGain();
   d.fade = c.createGain();
-  d.src.connect(d.rg).connect(d.fade).connect(c.destination);
+  d.src.connect(d.rg).connect(d.fade).connect(busIn()); // FolioAudio: EQ, ImConcert, limiter (or straight through)
 }
 
 function ramp(d, to, seconds) {

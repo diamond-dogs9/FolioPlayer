@@ -970,3 +970,102 @@ a.card { color: inherit; text-decoration: none; }
 .plpanel .browsers p b { color: var(--text); font-weight: 500; }
 .plpanel .browsers > p:first-child { display: none; } /* the panel's own title already says it */
 .hero.artist .hart .cover img { object-position: 50% 22%; } /* portraits: keep the face, not the chest */
+
+/* ---------- ImConcert (FolioSnL): a place of its own, like Immersive ---------- */
+.stage .top .ib.lit { color: var(--sage); }
+.concert { position: fixed; inset: 0; z-index: 45; display: flex; flex-direction: column; background: var(--ground); --inline: max(var(--edge), (100% - var(--frame)) / 2); }
+.concert .top { display: flex; align-items: center; justify-content: space-between; height: 5rem; flex: none; padding: 0 var(--inline); }
+.concert .top .ib { padding: 0 0.75rem; color: var(--muted); font-size: 0.8125rem; }
+.concert .top .ib:hover { color: var(--text); }
+.concert .top .ib.on { background: var(--panel); color: var(--text); }
+.concert .top > .ib:first-child { margin-left: -0.75rem; }
+.concert .top .right { display: flex; gap: 0.5rem; margin-right: -0.75rem; }
+.concert .cbody { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1.5rem; padding: 0 var(--inline) 1.5rem; }
+.concert .varts { position: relative; width: min(45rem, 100%, (100vh - 26rem) * 2); aspect-ratio: 2 / 1; }
+.concert .vart { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; visibility: hidden; }
+.vart .w, .vart .st { fill: none; stroke: var(--faint); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.vart .st { stroke: var(--muted); }
+.vart .dash { stroke-dasharray: 3 5; }
+.vart .ground { stroke-dasharray: 2 8; }
+.vart .s { fill: var(--panel-hi); stroke: var(--muted); stroke-width: 1.6; }
+.vart .pad { stroke: var(--faint); stroke-width: 5; stroke-linecap: round; opacity: .5; }
+.vart .rows { stroke: var(--faint); stroke-width: 1.6; stroke-linecap: round; opacity: .55; }
+.vart .crowd { fill: var(--faint); }
+.vart .trees { fill: none; stroke: var(--faint); stroke-width: 1.6; opacity: .6; }
+.vart .a { fill: none; stroke: var(--sage); stroke-width: 1.6; transform-box: view-box; transform: scale(var(--k, 1)); }
+.vart .a.open { stroke-dasharray: 6 6; }
+.vart .halo { fill: var(--sage); opacity: .15; }
+.vart .me { fill: var(--sage); }
+.concert .vtexts { position: relative; width: 32.5rem; max-width: 100%; height: 6.25rem; text-align: center; }
+.concert .vt { position: absolute; inset: 0; visibility: hidden; }
+.concert .vn { margin-top: 0.25rem; font-size: 1.75rem; line-height: 2.125rem; }
+.concert .vl { margin-top: 0.25rem; font-size: 0.9375rem; line-height: 1.375rem; color: var(--muted); }
+.concert .vm { margin-top: 0.125rem; font-size: 0.75rem; line-height: 1rem; color: var(--muted); }
+.concert .vseg { position: relative; max-width: 100%; overflow-x: auto; scrollbar-width: none; }
+.concert .vseg::-webkit-scrollbar { display: none; }
+.concert .vseg button { position: relative; z-index: 1; min-width: 7.5rem; white-space: nowrap; }
+.concert .vseg button.on { background: none; color: var(--text); }   /* the pill below carries the highlight */
+.concert .vpill { position: absolute; left: 0; top: 0; width: 0; height: 2rem; border-radius: var(--r-s); background: var(--panel-hi); pointer-events: none; visibility: hidden; }
+.concert .cbar { flex: none; width: calc(100% - 2 * var(--inline)); max-width: 70rem; margin: 0 auto 2.5rem; display: grid; grid-template-columns: minmax(0, 15rem) auto minmax(0, 1fr) auto; align-items: center; gap: 1.5rem; padding: 0.75rem 1.25rem 0.75rem 0.75rem; border: 1px solid var(--line); border-radius: var(--r-l); background: var(--raised); }
+.concert .cbar .now { min-width: 0; display: flex; align-items: center; gap: 1rem; }
+.concert .cbar .now .cover { width: 3rem; }
+.concert .cbar .txt { min-width: 0; }
+.concert .cbar .txt > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.concert .cbar .t { font-size: 0.9375rem; line-height: 1.25rem; }
+.concert .cbar .a { font-size: 0.75rem; line-height: 1rem; color: var(--muted); }
+.concert .cbar .ctrls { display: flex; align-items: center; gap: 0.5rem; }
+.concert .cbar .time { min-width: 0; display: flex; align-items: center; gap: 0.75rem; font-size: 0.75rem; color: var(--muted); }
+.concert .cbar .time > span { width: 2.5rem; flex: none; text-align: center; }
+@media (max-width: 760px) {
+  .concert .top .lbl { display: none; }
+  .concert .vn { font-size: 1.375rem; line-height: 1.75rem; }
+  .concert .vseg { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; overflow: visible; }
+  .concert .vseg button { min-width: 0; white-space: nowrap; padding: 0 0.5rem; }
+  .concert .cbar { grid-template-columns: minmax(0, 1fr) auto; margin-bottom: calc(1rem + var(--sb)); }
+  .concert .cbar .time, .concert .cbar .fmt, .concert .cbar .mode, .concert .cbar [data-c="prev"] { display: none; }
+}
+
+/* ---------- the equaliser (FolioAudio) ---------- */
+.modal.eqp .panel.wide { width: 44rem; }
+.eqhead { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 0.5rem 0 1.25rem; }
+.modal .eqhead h2 { margin: 0; }
+.modal .eqhead .btn { margin-top: 0; }
+.eqgraph { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 0.25rem; padding: 1rem 0.5rem 0.75rem; border: 1px solid var(--line); border-radius: var(--r); transition: opacity .4s var(--ease); }
+.eqoff .eqgraph { opacity: .45; }
+.eqgraph .band { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; }
+.eqgraph .db { font-size: 0.75rem; color: var(--text); min-height: 1rem; }
+.eqgraph .hz { font-size: 0.6875rem; color: var(--muted); }
+.eqgraph input[type=range] {
+  -webkit-appearance: none; appearance: none; writing-mode: vertical-lr; direction: rtl;
+  width: 1.75rem; height: 10rem; margin: 0; padding: 0; background: none; cursor: var(--cur-hand, pointer); --p: 50%;
+}
+.eqgraph input[type=range]::-webkit-slider-runnable-track { width: 0.25rem; border-radius: 2px; background: linear-gradient(to top, var(--line) 0 var(--p), var(--line) var(--p)); }
+.eqgraph input[type=range]::-moz-range-track { width: 0.25rem; border-radius: 2px; background: var(--line); }
+.eqgraph input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 1rem; height: 1rem; margin-left: -0.375rem; border: 0; border-radius: 50%; background: var(--sage); transition: transform .2s var(--ease); }
+.eqgraph input[type=range]::-moz-range-thumb { width: 1rem; height: 1rem; border: 0; border-radius: 50%; background: var(--sage); }
+.eqgraph input[type=range]:hover::-webkit-slider-thumb { transform: scale(1.15); }
+.eqgraph input[type=range]:focus-visible { outline: 2px solid var(--sage); outline-offset: 2px; border-radius: var(--r-s); }
+.eqpresets { margin-top: 1.25rem; display: flex; flex-direction: column; gap: 1rem; }
+.eqgroup .eqgh { margin-bottom: 0.5rem; font-size: 0.75rem; color: var(--muted); }
+.eqgroup .chips { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.chip { height: 2rem; padding: 0 0.75rem; border: 1px solid var(--line-hi); border-radius: var(--r-s); background: none; color: var(--muted); font-size: 0.8125rem; transition: background-color .3s var(--ease), color .3s var(--ease), border-color .3s var(--ease); }
+.chip:hover { color: var(--text); }
+.chip.on { background: var(--panel-hi); border-color: var(--panel-hi); color: var(--text); }
+.eqfoot { display: flex; align-items: center; gap: 1rem; margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.eqfoot .m { flex: 1; min-width: 0; font-size: 0.8125rem; color: var(--muted); }
+.eqfoot .btn { margin-top: 0; }
+@media (max-width: 760px) {
+  .eqgraph input[type=range] { height: 8rem; }
+  .eqgraph .hz { font-size: 0.625rem; }
+}
+
+/* ---------- Settings: the four Folio Engine modules open in place ---------- */
+.emod { border-bottom: 1px solid var(--line); }
+.emod .ehead { width: 100%; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+.emod .chev { display: inline-flex; color: var(--muted); transition: transform .5s var(--ease), color .3s var(--ease); }
+.emod .ehead:hover .chev { color: var(--text); }
+.emod.open .chev { transform: rotate(180deg); }
+.emod .ebody { overflow: hidden; }
+.emod .einner { margin: 0 0 1rem; padding: 0 1rem; border-radius: var(--r); background: var(--panel); }
+.sbody > .emod:last-child { border-bottom: 0; }
+.emod .einner .set:last-child { border-bottom: 0; }
