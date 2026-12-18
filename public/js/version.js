@@ -2,9 +2,28 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
-    version: '2.2.5',
+    version: '2.2.6',
     date: '2026-12-18',
     tag: 'Patch · latest',
+    note: 'Translate, rebuilt from the start. For computers; Android is not updated.',
+    new: [
+      'Press Translate to start. Below it hang English, Indonesian and Latin (for songs in another script): choose the language, or press the chosen one again for no translation, and turn Latin letters on or off',
+      'Hold Translate, or right-click it, to turn Translate off',
+      'Settings › Dictionaries has a Translate section: download English and Indonesian ahead of time, and see what is on this device',
+    ],
+    fixed: [
+      'Translate is rebuilt: one request at a time, the song in groups whose lines must come back intact, a result that comes back unchanged is never kept, and a song that turns out to be in the other language goes the other way once. Everything still happens on this device',
+      'The language choice moved out of Settings into the row below Translate',
+      'Dictionaries said "Available to download" above languages already downloaded',
+      'Text in the ImConcert empty state and in the row below Translate was off centre',
+      'Long titles and names stop at two lines or shorten with an ellipsis instead of running out of their box',
+      'Lyrics centre again when their view changes size',
+    ],
+  },
+  {
+    version: '2.2.5',
+    date: '2026-12-18',
+    tag: 'Patch',
     note: 'A patch for computers: every window size, steadier ImConcert, Translate for Indonesian songs. Android is not updated.',
     new: [
       'In ImConcert, the buttons at the top step back after three still seconds, as in Immersive. Any movement brings them back',

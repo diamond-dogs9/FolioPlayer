@@ -513,15 +513,12 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .stage .top .modewrap, .concert .top .modewrap { position: relative; display: inline-flex; }
 .stage .top .right, .concert .top .right { position: relative; }
 /* ImLyrics and the Translate language hang below the bar in one row, right-aligned, so they never overlap */
-.stage .top .hang, .concert .top .hang { position: absolute; right: 0; top: calc(100% + 0.375rem); display: flex; gap: 0.5rem; pointer-events: none; }
+.stage .top .hang, .concert .top .hang { position: absolute; right: 0; top: calc(100% + 0.375rem); display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; width: max-content; max-width: calc(100vw - 2rem); pointer-events: none; }
 .stage .top .hang > *, .concert .top .hang > * { pointer-events: auto; white-space: nowrap; }
 .stage .top .imb.on { color: var(--sage); }
 .concert .top .imb.on { color: var(--sage); }
 /* the two choices hanging below Translate and Lyrics: framed like the buttons above them */
 .stage .top .imb, .concert .top .imb { border: 1px solid var(--line-hi); }
-.stage .top .trb, .concert .top .trb { color: var(--sage); }
-.stage .top .trb[aria-disabled="true"], .concert .top .trb[aria-disabled="true"] { cursor: var(--cur, default); }
-.stage .top .trb[aria-disabled="true"]:hover, .concert .top .trb[aria-disabled="true"]:hover { background: none; }
 .stage .top .right .imb, .concert .top .right .imb { width: auto; min-width: 0; padding: 0 0.75rem; } /* the language Translate goes into, hanging below it like ImLyrics */
 
 .textlink.danger:hover { color: var(--danger, #e5484d); }
@@ -927,7 +924,6 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
    Fades with filter, never opacity: the stage's own animations move opacity and visibility on these
    same elements, and the two fighting over one property left buttons half-faded or gone. */
 .stage .top > *, .stage .top .right > *, .np .eyebrow, .np .tags, .np .ctrls, .np .np-actions, .np .np-times, .lyrics .col > .eyebrow, .lyrics .lsrc, .lyrics-foot { transition: filter .5s var(--ease); }
-.stage.immersive .top > :not(.right), .stage.immersive .top .right > :not([data-s="immersive"]):not(.modewrap):not(.hang), .stage.immersive .trb,
 .stage.immersive .np .eyebrow, .stage.immersive .np .tags, .stage.immersive .np .ctrls, .stage.immersive .np .np-actions, .stage.immersive .np .np-times,
 .stage.immersive .lyrics .col > .eyebrow, .stage.immersive .lyrics .lsrc, .stage.immersive .lyrics-foot { filter: opacity(0); pointer-events: none; visibility: hidden !important; transition: filter .5s var(--ease), visibility 0s .5s; }
 /* the two that stay: quiet when the pointer rests, clear as soon as it moves, full under it */
@@ -1199,7 +1195,7 @@ textarea.field { height: auto; padding: 0.625rem 0.75rem; font: 0.75rem/1.6 'DM 
 .concert.idle .top > *, .concert.idle .top .right > *:not(.hang), .concert.idle .top .hang > * { opacity: .3; }
 .concert.idle .top .ib:hover, .concert.idle .top .ib:focus-visible { opacity: 1; }
 @media (pointer: coarse) { .concert.idle .top > *, .concert.idle .top .right > *:not(.hang), .concert.idle .top .hang > * { opacity: .45; } }
-@media (max-width: 760px) { .stage.is-lyrics .lyrics .lhead { padding-right: calc(var(--hangw, 0px) + 0.5rem); } .stage.is-lyrics .lyrics .lhead .t, .stage.is-lyrics .lyrics .lhead .m { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .stage.is-lyrics .lyrics .lhead > div { min-width: 0; } }
+@media (max-width: 760px) { .stage.is-lyrics .lyrics .lhead { margin-top: var(--hangh, 0px); transition: margin-top .4s var(--ease); } .concert.lyr .cbody { padding-top: var(--hangh, 0px); } .stage.is-lyrics .lyrics .lhead .t, .stage.is-lyrics .lyrics .lhead .m { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .stage.is-lyrics .lyrics .lhead > div { min-width: 0; } }
 
 /* the player bar on tablets: the format tag steps aside (it stays while it says Concert) so the seek bar keeps its room */
 @media (min-width: 761px) and (max-width: 940px) { .dock .fmt:not(.on) { display: none; } }
@@ -1212,3 +1208,23 @@ textarea.field { height: auto; padding: 0.625rem 0.75rem; font: 0.75rem/1.6 'DM 
   .concert .clyr .viewport { min-height: 5rem; }
   .concert .clyr .ln { font-size: 1.5rem; }
 }
+
+/* ---------- Translate (v2.2.6) ---------- */
+/* the row hanging below the bar: each choice as wide as its word, framed like the buttons above */
+.stage .top .right .hang .imb, .concert .top .right .hang .imb { width: auto; min-width: 0; height: 2rem; padding: 0 0.75rem; justify-content: center; text-align: center; }
+.stage .top .hang .imb.on, .concert .top .hang .imb.on { color: var(--sage); border-color: color-mix(in srgb, var(--sage) 55%, transparent); background: none; }
+.stage .top .hang .imb.song, .concert .top .hang .imb.song { color: var(--muted); border-style: dashed; }
+/* hold Translate to turn it off: a fill shows the hold */
+.stage .top [data-s="tr"], .concert .top [data-c="tr"] { position: relative; overflow: hidden; }
+.stage .top [data-s="tr"]::after, .concert .top [data-c="tr"]::after { content: ''; position: absolute; inset: 0; background: var(--line-hi); transform: scaleX(0); transform-origin: left; pointer-events: none; }
+.stage .top .holding::after, .concert .top .holding::after { transform: scaleX(1); transition: transform .55s linear .1s; }
+/* "No lyrics" in ImConcert, centred as one block */
+.concert .clyr .none { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.concert .clyr .none p { margin-inline: auto; }
+
+/* ---------- long names never push anything out (v2.2.6) ---------- */
+/* single long words break instead of running off; big titles stop at two lines with an ellipsis */
+h1, h2, .t, .m, .sub, .vn, .vl, .snote { overflow-wrap: anywhere; }
+.np h1, .main h1.title, .lyrics .none h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.seg button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn, .tag { min-width: 0; max-width: 100%; }
