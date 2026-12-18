@@ -2,9 +2,34 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
-    version: '2.2.3',
+    version: '2.2.4',
     date: '2026-12-18',
     tag: 'Patch + Update · latest',
+    note: 'Smoother ImConcert and lyrics, five custom themes, and a tidy layout at every window size. Android is not updated.',
+    new: [
+      'Up to five custom theme presets',
+      'Every theme change sweeps in on the same diagonal as Custom',
+      'While you scroll the lyrics, every line is sharp and readable, so you can find a line and press it',
+      'Translate sits next to Lyrics, with a clearer icon. The language below it is framed like ImLyrics',
+      'On phones and narrow windows, Now Playing keeps EQ, ImConcert and Translate in the top bar and puts the rest under More',
+    ],
+    fixed: [
+      'Translate did nothing for some Indonesian songs. When the browser could not tell the language, they were taken for English and "translated" into Indonesian, which gave the same words back. FolioPlayer now recognises Indonesian and English from the words themselves',
+      'Translate shows "start" when a language still has to download, instead of looking stuck',
+      'A language pair the browser cannot make directly now goes through English',
+      'ImConcert and lyrics draw far less work per frame: Now Playing is no longer drawn underneath ImConcert, the progress bars move only when they change by half a pixel, and the edge fade is eased by the browser',
+      'Changing theme from light to dark and back to light showed no animation. Each change now cleans up after itself',
+      'The pointer looked blocky on White on scaled displays. It is now drawn sharp at 1x, 2x and 3x',
+      '"Back to the song" stays at the bottom. Only its arrow turns to point to the sung line',
+      'Now Playing top bar buttons ran off the edge on phones',
+      'The sidebar ran under the player bar on short windows',
+      'ImConcert\'s bar was cramped between phone and desktop widths',
+    ],
+  },
+  {
+    version: '2.2.3',
+    date: '2026-12-18',
+    tag: 'Patch + Update',
     note: 'An update for computers: a parametric equaliser, lyrics in ImConcert and lyrics you can scroll. Android is not updated.',
     new: [
       'Parametric EQ: next to On in the equaliser. Add up to 20 filters, drag them on the curve, or type the numbers. Import a file from Equalizer APO, Squiglink or AutoEQ, and export yours',

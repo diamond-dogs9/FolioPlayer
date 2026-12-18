@@ -6,21 +6,55 @@ import { db } from './db.js';
 export const TARGETS = { en: 'English', id: 'Indonesian' };
 export const translatorSupported = () => typeof self !== 'undefined' && 'Translator' in self;
 
-const base = l => String(l || 'en').split('-')[0];
+const base = l => norm(l || 'en');
+
+// Old and new codes for the same language, as detectors return them
+const ALIAS = { in: 'id', iw: 'he', ji: 'yi', jw: 'jv', zsm: 'ms', ind: 'id', eng: 'en' };
+const norm = l => { const b = String(l || '').toLowerCase().split('-')[0]; return ALIAS[b] || b; };
+
+// Indonesian or English, from the words themselves. The browser's detector is not always there
+// (its model downloads on first use and may wait for a click), and without it an Indonesian song
+// was taken for English: "translating" it into Indonesian gave the same words back.
+const ID_WORDS = new Set(('yang dan di ke dari aku kau kamu engkau dia kita kami mereka ini itu tak tidak bukan akan ada dengan untuk dalam '
+  + 'pada sudah telah belum masih juga hanya saja lagi bila jika kalau karena tapi namun atau seperti cinta hati rindu mimpi selalu takkan '
+  + 'hingga sampai bersama semua tanpa begitu nanti sini sana mau ingin bisa dapat harus pun lah kah ku mu nya oh sayang sendiri malam '
+  + 'hari jiwa diri walau meski kini dulu slalu tlah tuk dan untukmu padamu milikku kasih').split(' '));
+const EN_WORDS = new Set(("the and you i to of a in is it my me that your for on be with all we are this but so no not love what was just "
+  + "do can when like will know baby yeah never one time don't i'm it's you're can't won't i'll got get go up down there they she he her his "
+  + 'from out now want need feel say tell night heart').split(' '));
+export function guessLatin(text) {
+  const words = String(text).toLowerCase().match(/[a-z']+/g) || [];
+  let id = 0, en = 0;
+  for (const w of words) {
+    if (ID_WORDS.has(w) || /^(ber|meng|mem|men|ter)[a-z]{3,}|[a-z]{3,}(nya|kan|lah|kah)$/.test(w)) id++;
+    else if (EN_WORDS.has(w) || /[a-z]{3,}(ing|ed|ly)$/.test(w)) en++;
+  }
+  if (id + en < 4) return null;
+  if (id >= en * 1.5) return 'id';
+  if (en >= id * 1.5) return 'en';
+  return null;
+}
+const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), ms))]);
 
 // Folio's own language codes are already BCP 47 for every script it knows; Latin-script lyrics are
-// asked of the browser's language detector, if it has one.
+// asked of the browser's language detector when it answers, and checked against the words above.
 async function sourceOf(text, hint) {
   if (hint) return hint;
+  const guess = guessLatin(text);
   if ('LanguageDetector' in self) {
     try {
-      const d = await self.LanguageDetector.create();
-      const [best] = await d.detect(text.slice(0, 2000));
+      const d = await within(self.LanguageDetector.create(), 2500);
+      const [best] = await within(d.detect(text.slice(0, 2000)), 2500);
       d.destroy?.();
-      if (best && best.confidence > 0.5 && best.detectedLanguage !== 'und') return best.detectedLanguage;
+      const lang = norm(best?.detectedLanguage);
+      if (best && best.confidence > 0.5 && lang !== 'und') {
+        // Malay and Indonesian are near twins; a song that reads as Indonesian is Indonesian
+        if (guess && guess !== lang && (lang === 'ms' || lang === 'en' || lang === 'id')) return guess;
+        return lang;
+      }
     } catch { /* fall through */ }
   }
-  return 'en';
+  return guess || 'en';
 }
 
 async function avail(s, t) {
@@ -109,7 +143,13 @@ export async function translateLines(lines, source, target, steps) {
     const k = t.trim();
     if (k && /\p{L}/u.test(k) && !at.has(k)) { at.set(k, texts.length); texts.push(k); }
   }
-  const done = texts.length ? await run(steps, texts) : [];
+  let done;
+  try { done = texts.length ? await run(steps, texts) : []; } catch (err) {
+    // a pair the browser lists but cannot make (some non-English pairs) goes through English instead
+    const [s, t] = steps.length === 1 ? steps[0] : [];
+    if (!s || s === 'en' || t === 'en') throw err;
+    done = await run([[s, 'en'], ['en', t]], texts);
+  }
   const out = plan.map(parts => parts.map(([o, t, c]) => {
     const k = t.trim();
     const tt = at.has(k) ? (done[at.get(k)] || k).trim() : t;
