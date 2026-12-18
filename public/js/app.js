@@ -4,7 +4,7 @@ import { lib, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, sta
 import { artistInfo, cachedArtist, setArtistPhoto, findRecordings, releaseCover } from './FolioEngine/online.js';
 import { tokenize, wordTimes, wordState } from './FolioEngine/karaoke.js';
 import * as listens from './FolioEngine/history.js';
-import { TARGETS, translatorSupported, translationState, translateLines, warm, sameShare } from './FolioEngine/translate.js';
+import { TARGETS, supported, base, quickSource, sourceOf, pairState, prepare, translate, download as downloadPair } from './FolioEngine/translate.js';
 import { player, play, toggle, next, prev, seek, playAlbum, playQueue, restore, setFades, setOption, addToQueue, playNext, removeAt, moveItem, jumpTo, clearUpNext, setShuffle, setRepeat } from './FolioEngine/player.js';
 import { parseLyrics, isAudio } from './FolioEngine/meta.js';
 import { sfx, setSoundsEnabled } from './sounds.js';
@@ -56,7 +56,7 @@ function applyUiSize(key = uiSize()) { document.documentElement.style.fontSize =
 applyUiSize();
 
 const settings = { sounds: true, fades: true, gapless: true, replaygain: true, drop: true, dedupe: true, autoLyrics: false, termsAccepted: false,
-  artistInfo: true, translate: false, translateTo: (navigator.language || '').toLowerCase().startsWith('id') ? 'id' : 'en', immersive: false, imLyrics: false,
+  artistInfo: true, translate: false, latin: true, translateTo: (navigator.language || '').toLowerCase().startsWith('id') ? 'id' : 'en', immersive: false, imLyrics: false,
   audio: null, concertLast: 'hall' };
 const isMobile = matchMedia('(max-width: 760px)');
 const saveSettings = () => db.set('kv', 'settings', { ...settings });
@@ -1289,9 +1289,7 @@ function viewSettings(sub) {
       <div class="set"><div class="grow"><div class="t">Gentle fades</div><div class="m">Music eases in and out on play and pause</div></div>${toggleBtn('fades', settings.fades)}</div>`)}
     ${sgroup('Lyrics', `
       <div class="set"><div class="grow"><div class="t">Find lyrics automatically</div><div class="m">Songs without lyrics are looked up when you open Lyrics</div></div>${toggleBtn('autoLyrics', settings.autoLyrics)}</div>
-      <div class="set"><div class="grow"><div class="t">Translate</div><div class="m">Other scripts turn into Latin letters, then the words into English or Indonesian, whichever the song is not in</div></div>${toggleBtn('translate', settings.translate)}</div>
-      <div class="set"><div class="grow"><div class="t">For songs in other languages</div><div class="m">${translatorSupported() ? 'Made on this device. Change it any time below Translate in Lyrics' : FIREFOX ? 'Translation is not available in Firefox, so Translate shows Latin letters only. Use Edge or Chrome for both' : 'Translation needs Edge 148 or Chrome 138 or newer. Latin letters work everywhere'}</div></div>
-        <div class="seg" role="group" aria-label="Translate lyrics into">${Object.entries(TARGETS).map(([k, n]) => `<button class="${settings.translateTo === k ? 'on' : ''}" data-trto="${k}" aria-pressed="${settings.translateTo === k}" ${translatorSupported() ? '' : 'disabled'}>${n}</button>`).join('')}</div></div>
+      <div class="set"><div class="grow"><div class="t">Translate</div><div class="m">${supported() ? 'Lyrics in English or Indonesian, and other scripts in Latin letters, made on this device. In Lyrics, press Translate to start and hold it to turn it off' : FIREFOX ? 'Firefox has no translator, so Translate shows other scripts in Latin letters only. Use Edge or Chrome for translation' : 'Translation needs Edge 148 or Chrome 138 or newer. Latin letters work everywhere'}</div></div>${toggleBtn('translate', settings.translate)}</div>
       <a class="set link" href="#/settings/language"><div class="grow"><div class="t">Dictionaries</div><div class="m">${langCount} languages · ${waiting.length ? `${waiting.join(', ')} not downloaded` : 'all on this device'}</div></div><span class="go">Manage${icon.left(16)}</span></a>`,
       'Lyrics come from the file first, then a .lrc file beside it, then Folio Engine, then the internet when allowed. Synced lyrics win over plain ones.')}
     ${sgroup('Looks and sound', `
@@ -1408,11 +1406,36 @@ const packRow = p => {
 };
 function viewLanguage() {
   const auto = PACKS.filter(p => p.auto), extra = PACKS.filter(p => !p.auto);
-  return `<div class="subhead" data-in><a class="textlink" href="#/settings">${icon.left(14)}Settings</a></div>${head('Language')}
+  if (supported()) { setTimeout(fillTrRows, 60); setTimeout(fillTrRows, 700); }
+  const pair = (s, t) => `<div class="set" data-trrow="${s}>${t}"><div class="grow"><div class="t">${TARGETS[s]} to ${TARGETS[t]}</div><div class="m">Translation model, downloaded once by the browser and kept there</div></div><span class="trst m">Checking…</span></div>`;
+  return `<div class="subhead" data-in><a class="textlink" href="#/settings">${icon.left(14)}Settings</a></div>${head('Dictionaries')}
   <div class="settings" data-packs>
-    ${sgroup('Downloaded', auto.map(packRow).join(''), 'These come with the app and need nothing from you.')}
-    ${sgroup('Available to download', extra.map(packRow).join(''), 'Downloaded once, then kept on this device and used offline.')}
+    ${sgroup('Latin letters', auto.map(packRow).join(''), 'These come with the app and need nothing from you.')}
+    ${sgroup('Latin letters · on request', extra.map(packRow).join(''), 'Downloaded once, then kept on this device and used offline.')}
+    ${sgroup('Translate', supported() ? pair('id', 'en') + pair('en', 'id')
+      : `<div class="set"><div class="grow"><div class="t">Not in this browser</div><div class="m">${FIREFOX ? 'Firefox has no translator. Use Edge or Chrome for translation' : 'Translation needs Edge 148 or Chrome 138 or newer'}</div></div></div>`,
+      'Other languages download the first time you translate a song in them. The browser keeps the models; you can remove them in its settings.')}
   </div>`;
+}
+// the translation rows ask the browser, after the page is drawn
+async function fillTrRows() {
+  for (const row of $$('[data-trrow]')) {
+    const [s, t] = row.dataset.trrow.split('>');
+    const st = await pairState(s, t);
+    const cell = $('.trst', row);
+    if (!cell) continue;
+    cell.outerHTML = st === 'ready' ? `<span class="have trst">${icon.check()}Downloaded</span>`
+      : st === 'download' ? `<button class="btn sm trst" data-trdl="${s}>${t}">Download</button>`
+      : `<span class="trst m">Not in this browser</span>`;
+  }
+}
+function getPair(b) {
+  const [s, t] = b.dataset.trdl.split('>');
+  b.disabled = true;
+  b.textContent = 'Starting…';
+  downloadPair(s, t, loaded => { b.textContent = `${Math.round(loaded * 100)}%`; })
+    .then(() => { sfx('done'); toast(`${TARGETS[s]} to ${TARGETS[t]} is ready. It works offline now.`); fillTrRows(); })
+    .catch(() => { b.disabled = false; b.textContent = 'Download'; toast('The browser did not download it. Try again in a moment.'); });
 }
 async function getPack(id) {
   const p = PACKS.find(x => x.id === id);
@@ -1562,7 +1585,7 @@ document.addEventListener('click', async e => {
     if (k === 'dedupe') { lib.dedupe = settings.dedupe; rebuild(); renderMeta(); }
     if (k === 'autoLyrics') { saveSettings(); refreshView(); sfx('toggle'); return; }
     if (k === 'artistInfo') { saveSettings(); refreshView(); sfx('toggle'); return; }
-    if (k === 'translate') { saveSettings(); lyricButtons(); if (settings.translate) startTranslate(); else redrawLyrics(); }
+    if (k === 'translate') { if (settings.translate) startTranslate(true); else { settings.translate = true; stopTranslate(true); } }
     saveSettings();
     sfx('toggle');
     gsap.timeline()
@@ -1591,18 +1614,14 @@ document.addEventListener('click', async e => {
   }
   const yp = t.closest('[data-yp]');
   if (yp) { youPeriod = yp.dataset.yp; sfx('toggle'); $$('[data-yp]').forEach(b => { b.classList.toggle('on', b === yp); b.setAttribute('aria-pressed', String(b === yp)); }); fillYourself(); return; }
-  const tto = t.closest('[data-trto]');
-  if (tto) {
-    settings.translateTo = tto.dataset.trto; saveSettings(); sfx('toggle');
-    if (translatorSupported()) { try { warm('en', settings.translateTo); } catch { /* not this browser */ } }
-    refreshView(); return;
-  }
   const tp = t.closest('[data-tpick]');
   if (tp) { pickTheme(tp.dataset.tpick, null, e); return; }
   const ts = t.closest('[data-tslot]');
   if (ts) { pickTheme('custom', +ts.dataset.tslot, e); return; }
   const te = t.closest('[data-tedit]');
   if (te) { sfx('tap'); openThemeEditor(te.dataset.tedit === 'new' ? null : +te.dataset.tedit); return; }
+  const tdl = t.closest('[data-trdl]');
+  if (tdl) { getPair(tdl); return; }
   const pk = t.closest('[data-pack]');
   if (pk) { pk.disabled = true; pk.textContent = 'Downloading…'; sfx('tap'); if (!(await getPack(pk.dataset.pack))) refreshView(); return; }
   const upk = t.closest('[data-unpack]');
@@ -2259,8 +2278,8 @@ function npHTML(t, a) {
 
 // the lyric lines themselves, the same in Now Playing and in ImConcert
 function lyricsBody(ly, where) {
-  const rm = settings.translate && ly ? romanCache.get(ly.lines.map(l => l.text).join('\n')) : null;
-  const tr = settings.translate && ly ? trCache.get(trKey()) : null;
+  const rm = settings.translate && settings.latin !== false && ly ? romanCache.get(ly.lines.map(l => l.text).join('\n')) : null;
+  const tr = settings.translate && ly && effTarget() ? trCache.get(trKey()) : null;
   const words = settings.imLyrics && ly?.synced ? imTimes() : null;
   const oText = (l, i) => words?.[i] ? words[i].map((w, j) => `<span class="wd" data-w="${j}">${esc(w.text)}</span>${esc(w.tail)}`).join('') : esc(l.text);
   const line = (l, i) => `<span class="o">${oText(l, i)}</span>${rm?.[i] ? `<span class="rm">${esc(rm[i])}</span>` : ''}${tr?.[i] && tr[i] !== l.text ? `<span class="tl">${esc(tr[i])}</span>` : ''}`;
@@ -2308,10 +2327,9 @@ async function refreshLyrics(autoFind = true) {
   lyr.lsrc = r;
   lyr.offset = await getOffset(t);
   lyr.lang = r.lyrics ? lyricLang(r.lyrics.lines.map(l => l.text).join('\n')) : null;
-  lyr.trInfo = null;
-  lyr.trTo = null;
+  lyr.src = null; lyr.srcAsked = false; lyr.flipped = false; lyr.tr = { status: 'idle' };
   lyricButtons();
-  if (lyricsShown()) { redrawLyrics(); if (settings.translate) { ensureRoman(); ensureTranslation(false); } }
+  if (lyricsShown()) { redrawLyrics(); if (settings.translate) { ensureRoman(); runTranslation(false); } }
 }
 
 function lyricsHTML(t, a, ly) {
@@ -2362,6 +2380,7 @@ function openStage(mode = 'now') {
   lyrFor(t);
   stageGestures(el);
   lyricScrolling(el);
+  holdToStop(el);
   setImmersive(settings.immersive, true);
   paintAudioButtons();
   const pane = document.createElement('div');
@@ -2407,8 +2426,7 @@ function wireStage(grow = true) {
       if (a === 'close') requestClose();
       if (a === 'mode') toggleLyrics();
       if (a === 'queue') openQueue();
-      if (a === 'tr') toggleTranslate();
-      if (a === 'trto') chooseTarget();
+      if (lyricAction(a)) return;
       if (a === 'im') toggleIm();
       if (a === 'droplyr') removeSongLyrics();
       if (a === 'tags') openTagEditor([stage.track.id]);
@@ -2457,17 +2475,17 @@ const romanCache = new Map(); // lyrics text -> romanised lines
 let romanLoading = false;
 
 // the lyrics of the song playing, shared by Lyrics in Now Playing and by ImConcert
-const lyr = { track: null, lyrics: null, lsrc: null, offset: 0, lang: null, trInfo: null, trTo: null, imFor: null, im: null };
+const lyr = { track: null, lyrics: null, lsrc: null, offset: 0, lang: null, src: null, srcAsked: false, flipped: false, tr: { status: 'idle' }, imFor: null, im: null };
 // what the file's own tags hold, shown at once while Folio Engine decides which lyrics to use
 function lyrFor(t) {
   if (lyr.track?.id === t.id) return;
-  Object.assign(lyr, { track: t, lyrics: parseLyrics(t.lyrics), lsrc: null, offset: 0, trInfo: null, trTo: null });
+  Object.assign(lyr, { track: t, lyrics: parseLyrics(t.lyrics), lsrc: null, offset: 0, src: null, srcAsked: false, flipped: false, tr: { status: 'idle' } });
   lyr.lang = lyr.lyrics ? lyricLang(lyr.lyrics.lines.map(l => l.text).join('\n')) : null;
 }
 const romanKey = () => lyr.lyrics ? lyr.lyrics.lines.map(l => l.text).join('\n') : '';
 
 async function ensureRoman() {
-  if (!settings.translate || !lyr.lang || !lyr.lyrics || !lyricsShown() || romanCache.has(romanKey())) return;
+  if (!settings.translate || settings.latin === false || !lyr.lang || !lyr.lyrics || !lyricsShown() || romanCache.has(romanKey())) return;
   const t = lyr.track;
   romanLoading = true;
   lyricButtons();
@@ -2718,153 +2736,148 @@ async function openArtistPhoto(name) {
   ]);
 }
 
-// ---------- Translate: lyrics in another script turn into Latin letters, then the words into
-// English or Indonesian (the browser's on-device translator), whichever the song is not in ----------
-const trCache = new Map();
-let trLoading = false, trPct = 0;
-const onTrProgress = loaded => { trPct = loaded; lyricButtons(); };
+// ---------- Translate (rebuilt in v2.2.6) ----------
+// Press Translate: it starts. Below it hang English, Indonesian and Latin (for songs in another script).
+// Hold Translate (or right-click it): Translate turns off. The words go to the browser's own translator
+// on this device; nothing is sent anywhere (see FolioEngine/translate.js for how it works).
+const trCache = new Map();                                  // `${target}|${lyrics}` -> translated lines
 const otherTo = k => (k === 'id' ? 'en' : 'id');
-const baseLang = l => { const b = String(l || '').toLowerCase().split('-')[0]; return b === 'in' ? 'id' : b; };
-const trTo = () => lyr.trTo || settings.translateTo;
-const trKey = () => (lyr.lyrics ? `${trTo()}\n${romanKey()}` : '');
-// a song in English can only go into Indonesian and the other way round; any other language can go into either
-const trChoices = () => { const s = baseLang(lyr.trInfo?.source); return s === 'en' || s === 'id' ? [trTo()] : ['en', 'id']; };
-const canTranslate = () => !!lyr.trInfo && lyr.trInfo.state !== 'unsupported' && lyr.trInfo.state !== 'same';
-let trProbing = null;
-// finds the song's language and the target that differs from it (Indonesian for an English song)
-async function trProbe() {
-  if (lyr.trInfo || !lyr.lyrics) return;
-  if (!translatorSupported()) { lyr.trInfo = { state: 'unsupported' }; return; }
-  if (trProbing) return trProbing;
-  const t = lyr.track, text = romanKey();
-  trProbing = (async () => {
-    // a browser that never answers (its language model missing) counts as no translator, after 5 s
-    const look = to => Promise.race([translationState(text, lyr.lang, to), new Promise(r => setTimeout(r, 5000, { state: 'unsupported' }))]).catch(() => ({ state: 'unsupported' }));
-    let to = settings.translateTo, info = await look(to);
-    if (info.state === 'same') { to = otherTo(to); info = await look(to); }
-    if (lyr.track?.id === t?.id && romanKey() === text) { lyr.trInfo = info; lyr.trTo = to; }
-  })();
-  try { await trProbing; } finally { trProbing = null; }
-}
-const trHTML = k => `<button class="ib" data-${k}="tr" aria-pressed="false" aria-label="Translate" hidden>${icon.translate()}<span class="lbl">Translate</span></button>`;
-// the choices that hang below the bar sit in one row, in the order of their buttons, so they never overlap
-const hangHTML = k => `<div class="hang"><button class="ib imb trb" data-${k}="trto" hidden></button><button class="ib imb" data-${k}="im" aria-pressed="false" title="Light each word as it is sung" hidden>ImLyrics</button></div>`;
+const setTr = (status, msg = '') => { lyr.tr = { ...lyr.tr, status, msg }; lyricButtons(); };
+const onTrProgress = loaded => { lyr.tr = { ...lyr.tr, status: 'progress', pct: loaded }; lyricButtons(); };
+// the language the words go into: the one chosen below Translate, or the other one if the song is already in it
+const effTarget = () => { const to = settings.translateTo; return to && lyr.src && base(lyr.src) === to ? otherTo(to) : to; };
+const trKey = () => `${effTarget()}|${romanKey()}`;
+const needLatin = () => !!lyr.lang;
+const trHTML = k => `<button class="ib" data-${k}="tr" aria-pressed="false" aria-label="Translate" title="Press to translate · hold to turn off" hidden>${icon.translate()}<span class="lbl">Translate</span></button>`;
+// what hangs below the bar sits in one row, in order, so nothing overlaps
+const hangHTML = k => `<div class="hang">
+  <button class="ib imb" data-${k}="toen" aria-pressed="false" hidden>English</button><button class="ib imb" data-${k}="toid" aria-pressed="false" hidden>Indonesian</button><button class="ib imb" data-${k}="latin" aria-pressed="false" title="Show this script in Latin letters" hidden>Latin</button><button class="ib imb" data-${k}="im" aria-pressed="false" title="Light each word as it is sung" hidden>ImLyrics</button></div>`;
 const lyrBtns = name => [stage?.el, concertUI?.el].filter(Boolean).flatMap(r => $$(`[data-s="${name}"], [data-c="${name}"]`, r));
 const shownIn = r => (r === stage?.el ? stage.mode === 'lyrics' : !!concertUI?.lyrics);
-// Translate, the language below it, and ImLyrics, wherever lyrics are showing
+const pressed = (b, on) => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); };
+
 function lyricButtons() {
   imButton();
-  // Latin letters are known at once; whether the words can be translated is looked up, then painted again
-  if (lyr.lyrics && !lyr.trInfo) { const t = lyr.track; trProbe().then(() => { if (lyr.track?.id === t?.id && lyr.trInfo) lyricButtons(); }); }
-  const latin = !!lyr.lang, words = canTranslate();
-  const busy = trLoading || romanLoading;
+  const st = lyr.tr?.status || 'idle';
+  const can = supported(), words = can || needLatin();
   for (const b of lyrBtns('tr')) {
-    const r = b.closest('.stage, .concert');
-    b.hidden = !(shownIn(r) && lyr.lyrics && (latin || words));
-    const lb = $('.lbl', b);
-    lb.textContent = 'Translate' + (busy ? (trLoading && trPct > 0 && trPct < 1 ? ` ${Math.round(trPct * 100)}%` : ' ·') : settings.translate && lyr.trInfo?.needClick ? ' · start' : '');
-    b.title = words ? (latin ? `Latin letters, then ${TARGETS[trTo()]}` : `Translate into ${TARGETS[trTo()]}`) : 'Show in Latin letters';
-    b.classList.toggle('on', settings.translate);
-    b.setAttribute('aria-pressed', String(settings.translate));
+    b.hidden = !(shownIn(b.closest('.stage, .concert')) && lyr.lyrics && words);
+    const busy = st === 'busy' || romanLoading;
+    $('.lbl', b).textContent = 'Translate' + (!settings.translate ? '' : st === 'progress' ? ` ${Math.round((lyr.tr.pct || 0) * 100)}%` : busy ? ' ·' : st === 'download' ? ' ↓' : st === 'error' ? ' !' : '');
+    b.title = !settings.translate ? 'Press to translate · hold to turn off'
+      : st === 'download' ? `Press to download ${TARGETS[effTarget()] || 'the language'} (once) · hold to turn off`
+      : st === 'error' ? `${lyr.tr.msg || 'Translation failed'} · press to try again · hold to turn off`
+      : 'Translate is on · press to refresh · hold to turn off';
+    pressed(b, settings.translate);
   }
-  const two = trChoices().length > 1;
-  for (const b of lyrBtns('trto')) {
-    const r = b.closest('.stage, .concert');
-    b.hidden = !(shownIn(r) && lyr.lyrics && settings.translate && words);
-    b.textContent = TARGETS[trTo()];
-    b.setAttribute('aria-disabled', String(!two)); // shown at full strength: it tells which language the song goes into
-    b.title = two ? `Into ${TARGETS[trTo()]}. Click for ${TARGETS[otherTo(trTo())]}` : `This song is in ${TARGETS[otherTo(trTo())]}, so it goes into ${TARGETS[trTo()]}`;
+  const showRow = el => shownIn(el.closest('.stage, .concert')) && lyr.lyrics && settings.translate;
+  for (const k of ['en', 'id']) for (const b of lyrBtns('to' + k)) {
+    b.hidden = !(showRow(b) && can);
+    const songs = lyr.src && base(lyr.src) === k;
+    pressed(b, effTarget() === k);
+    b.classList.toggle('song', !!songs);
+    b.title = songs ? `This song is in ${TARGETS[k]}` : effTarget() === k ? `Into ${TARGETS[k]} · press again for no translation` : `Translate into ${TARGETS[k]}`;
   }
-  // on phones the song's name sits right under the bar: it keeps clear of the choices hanging there
-  requestAnimationFrame(() => { const hg = stage && $('.hang', stage.el); if (hg) stage.el.style.setProperty('--hangw', `${hg.offsetWidth}px`); });
+  for (const b of lyrBtns('latin')) { b.hidden = !(showRow(b) && needLatin()); pressed(b, settings.latin !== false); }
+  // on phones the song's name sits right under the bar: it keeps clear of the row hanging there
+  // on phones what sits right under the bar moves down by the height of the row hanging there
+  requestAnimationFrame(() => { for (const r of [stage?.el, concertUI?.el]) { const hg = r && $('.hang', r); if (hg) r.style.setProperty('--hangh', `${hg.offsetHeight ? hg.offsetHeight + 8 : 0}px`); } });
 }
-// fromClick: a first use downloads the language pack, which the browser only allows after a click
-async function ensureTranslation(fromClick) {
-  if (!lyr.lyrics || !settings.translate || !lyricsShown()) return;
-  await trProbe();
-  const info = lyr.trInfo, key = trKey(), to = trTo(), t = lyr.track;
-  if (!canTranslate() || trCache.has(key)) return;
-  // the language still has to download, and the browser only allows that from a click: say so on the button
-  if (info.state === 'download' && !fromClick) { if (!info.needClick) { lyr.trInfo = { ...info, needClick: true }; lyricButtons(); } return; }
-  trLoading = true; trPct = 0; lyricButtons();
-  if (info.state === 'download') toast(`Downloading ${TARGETS[to]} for translation, once. After that it works offline.`);
-  const lines = lyr.lyrics.lines.map(l => l.text);
+
+async function runTranslation(fromClick) {
+  if (!settings.translate || !lyr.lyrics || !lyricsShown() || !supported()) { lyricButtons(); return; }
+  const t = lyr.track, text = romanKey();
+  if (!lyr.srcAsked) {
+    lyr.srcAsked = true;
+    // a song in Latin letters whose words do not say clearly is taken as English; if it comes back
+    // unchanged, it is Indonesian after all and goes the other way (below)
+    lyr.src = (await sourceOf(text, lyr.lang)) || (lyr.lang ? null : 'en');
+    if (lyr.track !== t) return;
+    lyricButtons();
+  }
+  const to = effTarget();
+  if (!to || trCache.has(trKey())) { setTr('done'); return; }
+  if (!lyr.src) { setTr('error', 'The song\'s language was not recognised'); return; }
+  const state = await pairState(lyr.src, to);
+  if (lyr.track !== t) return;
+  if (state === 'unsupported') { setTr('error', `${TARGETS[to]} is not available for this song's language in this browser`); return; }
+  if (state === 'download' && !fromClick) { setTr('download'); return; }   // the browser only downloads from a press
+  setTr('busy');
   try {
-    let out = await translateLines(lines, info.source, to, info.steps);
-    // Came back unchanged: the song is already in this language (its language was misread). Translate
-    // it into the other one instead, from this language.
-    if (sameShare(lines, out) >= 0.6 && (to === 'en' || to === 'id')) {
-      const other = otherTo(to);
-      out = await translateLines(lines, to, other);
-      if (lyr.track?.id === t.id) { lyr.trTo = other; lyr.trInfo = { ...info, source: to, state: 'ready' }; }
-      trCache.set(trKey(), out);
-    } else {
-      trCache.set(key, out);
-      if (lyr.track?.id === t.id) lyr.trInfo = { ...info, state: 'ready' };
-    }
+    const out = await translate(lyr.lyrics.lines.map(l => l.text), lyr.src, to);
+    if (lyr.track !== t) return;
+    trCache.set(`${to}|${text}`, out);
+    setTr('done');
+    redrawLyrics();
   } catch (err) {
-    // The browser may refuse a start that is not straight from a click, or still be finishing the download.
-    // Look again: if the language is ready by now, translate at once; if not, keep it on and wait for a click.
-    const again = await translationState(lines.join('\n'), lyr.lang, to).catch(() => null);
-    let ok = false;
-    if (again?.state === 'ready') {
-      try { trCache.set(key, await translateLines(lines, again.source, to, again.steps)); ok = true; } catch { /* below */ }
-    }
-    if (lyr.track?.id === t.id) lyr.trInfo = ok ? { ...again, state: 'ready' } : { ...info, state: 'download', needClick: true };
-    if (!ok) {
-      const why = err?.name === 'NotAllowedError' || err?.name === 'InvalidStateError' ? `${TARGETS[to]} is not downloaded yet. Click Translate once more to start it.`
-        : `This song could not be translated into ${TARGETS[to]} (${err?.name || 'error'}${err?.message ? ': ' + String(err.message).slice(0, 80) : ''}).`;
-      toast(why);
-    }
+    if (lyr.track !== t) return;
+    // came back unchanged: the song is already in that language; it goes into the other one, once
+    if (err.code === 'same' && !lyr.flipped && (to === 'en' || to === 'id')) { lyr.flipped = true; lyr.src = to; return runTranslation(fromClick); }
+    if (err.code === 'same') { setTr('done'); return; }
+    if (err.code === 'download') { setTr('download'); return; }
+    setTr('error', err.message);
     console.warn('[translate]', err);
   }
-  trLoading = false;
-  lyricButtons();
-  if (lyr.track?.id === t.id) redrawLyrics();
 }
-// what Translate still has to make for this song before it can show
-const trPending = () => (!!lyr.lang && !romanCache.has(romanKey())) || (canTranslate() && !trCache.has(trKey()));
-function startTranslate() {
-  // start the download inside the click itself; after an await the browser would refuse it
-  if (lyr.lyrics && translatorSupported() && canTranslate()) { try { warm(lyr.trInfo.source || lyr.lang || 'en', trTo(), onTrProgress); } catch { /* checked again below */ } }
-  if ('LanguageDetector' in self) self.LanguageDetector.create().catch(() => {}); // its own model may need the click too
-  const pending = trPending();
+
+// a press: Translate starts (or tries again); everything a download needs is started inside the press
+function startTranslate(fromClick = true) {
+  settings.translate = true;
+  saveSettings();
+  if (!lyr.srcAsked && !lyr.src) lyr.src = quickSource(romanKey(), lyr.lang);
+  const to = effTarget();
+  if (fromClick && to && lyr.src && supported()) prepare(lyr.src, to, onTrProgress);
+  if (fromClick && !lyr.src && 'LanguageDetector' in self) self.LanguageDetector.create().catch(() => {});
+  if (lyr.tr?.status === 'error') lyr.tr = { status: 'idle' };
+  lyricButtons();
+  const pending = (needLatin() && settings.latin !== false && !romanCache.has(romanKey())) || (to && !trCache.has(trKey()));
   ensureRoman();
-  ensureTranslation(true);
+  runTranslation(fromClick);
   if (!pending) redrawLyrics();
 }
-function toggleTranslate() {
-  // while a language downloads, a click does not turn it off again (that is what made it look broken)
-  if (trLoading) { toast(`Getting ${TARGETS[trTo()]} ready${trPct > 0 && trPct < 1 ? ` · ${Math.round(trPct * 100)}%` : ''}. It shows up on its own when done.`); return; }
-  // a click on a translation that is on but still waiting for its download starts the download, not "off"
-  if (settings.translate && lyr.trInfo?.needClick) settings.translate = false;
-  settings.translate = !settings.translate;
-  // a translator that did not answer before is asked again on a click
-  if (settings.translate && lyr.trInfo?.state === 'unsupported' && translatorSupported()) lyr.trInfo = null;
+function stopTranslate(quiet = false) {
+  if (!settings.translate) return;
+  settings.translate = false;
   saveSettings();
-  sfx('toggle');
+  if (!quiet) { sfx('toggle'); toast('Translate is off. Press it to start again.'); }
   lyricButtons();
-  if (settings.translate) startTranslate();
-  else redrawLyrics();
+  redrawLyrics();
 }
-// the language below Translate: for a song in neither English nor Indonesian, a click swaps the two
-function chooseTarget() {
-  if (trLoading || trChoices().length < 2) return;
-  settings.translateTo = otherTo(trTo());
-  lyr.trTo = settings.translateTo;
-  const source = lyr.trInfo?.source;
-  lyr.trInfo = source ? { state: 'download', source } : null; // looked at again below, for the new language
+// the choices hanging below Translate
+function chooseTarget(k) {
+  if (lyr.src && base(lyr.src) === k) { toast(`This song is already in ${TARGETS[k]}`); return; }
+  settings.translateTo = effTarget() === k ? '' : k;            // pressing the chosen one again: no translation
   saveSettings();
   sfx('toggle');
-  if (translatorSupported() && source) { try { warm(source, settings.translateTo, onTrProgress); } catch { /* checked below */ } }
-  const t = lyr.track;
-  translationState(romanKey(), lyr.lang, settings.translateTo).catch(() => null).then(info => {
-    if (!info || lyr.track?.id !== t?.id) return;
-    lyr.trInfo = info;
-    lyricButtons();
-    if (trCache.has(trKey())) redrawLyrics(); else ensureTranslation(true);
-  });
+  startTranslate(true);
+}
+function toggleLatin() {
+  settings.latin = settings.latin === false;
+  saveSettings();
+  sfx('toggle');
   lyricButtons();
+  if (settings.latin && !romanCache.has(romanKey())) ensureRoman(); else redrawLyrics();
+}
+function lyricAction(a) {
+  if (a === 'tr') { sfx('tap'); startTranslate(true); return true; }
+  if (a === 'toen' || a === 'toid') { chooseTarget(a.slice(2)); return true; }
+  if (a === 'latin') { toggleLatin(); return true; }
+  return false;
+}
+// hold Translate (550 ms) or right-click it: off
+function holdToStop(root) {
+  let timer = 0, held = null;
+  root.addEventListener('pointerdown', e => {
+    const b = e.target.closest('[data-s="tr"], [data-c="tr"]');
+    if (!b || e.button > 0) return;
+    b.classList.add('holding');
+    timer = setTimeout(() => { held = b; b.classList.remove('holding'); stopTranslate(); }, 550);
+    const up = () => { clearTimeout(timer); b.classList.remove('holding'); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); };
+    addEventListener('pointerup', up); addEventListener('pointercancel', up);
+  });
+  // the click that ends a hold is not a press
+  root.addEventListener('click', e => { if (held && e.target.closest('[data-s="tr"], [data-c="tr"]') === held) { held = null; e.stopImmediatePropagation(); e.preventDefault(); } }, true);
+  root.addEventListener('contextmenu', e => { if (e.target.closest('[data-s="tr"], [data-c="tr"]')) { e.preventDefault(); stopTranslate(); } });
 }
 
 // ---------- immersive: only the artwork and the words (and in Now Playing, the waveform) ----------
@@ -2937,7 +2950,7 @@ function switchStage(mode) {
   stage.el.classList.toggle('is-lyrics', mode === 'lyrics');
   $('[data-s="mode"]', stage.el).classList.toggle('on', mode === 'lyrics');
   lyricButtons();
-  if (mode === 'lyrics' && settings.translate) { ensureRoman(); ensureTranslation(false); }
+  if (mode === 'lyrics' && settings.translate) { ensureRoman(); runTranslation(false); }
   swapPane();
 }
 
@@ -3089,6 +3102,7 @@ function openConcert() {
   wake();
   lyrFor(t);
   lyricScrolling(el);
+  holdToStop(el);
   fillConcertBar();
   syncPP();
   bindSeek($('.cbar .seek', el));
@@ -3101,8 +3115,7 @@ function openConcert() {
     const a = b.dataset.c;
     if (a === 'lyrics') { toggleConcertLyrics(); return; }
     if (a === 'im') { toggleIm(); return; }
-    if (a === 'tr') { toggleTranslate(); return; }
-    if (a === 'trto') { chooseTarget(); return; }
+    if (lyricAction(a)) return;
     if (a === 'close') requestClose();
     if (a === 'exit') { sfx('toggle'); concertUI.exiting = true; setConcert(null); requestClose(); }
     if (a === 'eq') { sfx('tap'); openEq(); }
@@ -3174,7 +3187,7 @@ function toggleConcertLyrics() {
   saveSettings();
   sfx('nav');
   setConcertLyrics(settings.concertLyrics);
-  if (settings.concertLyrics && settings.translate) { ensureRoman(); ensureTranslation(false); }
+  if (settings.concertLyrics && settings.translate) { ensureRoman(); runTranslation(false); }
 }
 function redrawConcertLyrics(instant = false) {
   const col = concertUI && $('.clyr .col', concertUI.el);
@@ -3572,7 +3585,13 @@ function lyricViewports() {
   if (concertUI?.lyrics) { const v = $('.clyr .viewport', concertUI.el); if (v) out.push(v); }
   return out;
 }
-const lv = vp => vp._ly || (vp._ly = { idx: -2, snap: true, free: false, y: 0, timer: 0 });
+// a view that changes size (a bar wraps, the venue folds away, the window is resized) centres again
+const lyRO = typeof ResizeObserver === 'function' ? new ResizeObserver(es => {
+  let any = false;
+  for (const e of es) { const v = e.target._ly; if (v && v.h !== e.contentRect.height) { if (v.h != null) { v.idx = -2; v.snap = true; any = true; } v.h = e.contentRect.height; } }
+  if (any) paint();
+}) : null;
+const lv = vp => vp._ly || (lyRO?.observe(vp), vp._ly = { idx: -2, snap: true, free: false, y: 0, timer: 0 });
 function resetLyricViews(snap = true) { for (const vp of lyricViewports()) { const v = lv(vp); v.idx = -2; if (snap) v.snap = true; } }
 const RETURN_AFTER = 8000;     // a view let go by scrolling follows the song again after 8 s
 const lineMid = el => el.offsetTop + el.offsetHeight / 2;

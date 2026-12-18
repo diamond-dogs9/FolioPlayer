@@ -1,28 +1,48 @@
-// Folio Engine, lyric translation with the browser's own on-device translator
-// (Chrome 138+ and Edge 148+ on computers). Nothing is sent to a server: the language pack is
-// downloaded once by the browser, then translation works offline. Not available on phones.
+// Folio Engine · FolioTranscript — lyric translation, rebuilt in v2.2.6.
+//
+// Everything happens on this device. The words go to the browser's own translator (the Translator
+// API in Chrome 138+ and Edge 148+ on computers); nothing is sent to a server. The browser downloads
+// a language model once, then works offline. Your lyrics never leave the device.
+//
+// The parts, in order:
+//   1. Which language the song is in: the script decides it for Japanese, Korean, Russian and the
+//      rest (romaji.js); for songs in Latin letters, Indonesian and English are told apart by their
+//      words, here, at once and without a model; only if that is not clear is the browser's language
+//      detector asked, and only if it is already on the device.
+//   2. Whether the browser can translate it: asked once per pair, kept.
+//   3. Downloads: only from a press (the browser allows nothing else), from Translate or from
+//      Settings › Dictionaries.
+//   4. Translating: one request at a time for the whole app, the song in groups of lines whose line
+//      breaks must come back intact, single lines otherwise. Pairs the browser cannot make directly go
+//      through English.
+//   5. Checking: a result that comes back the same as the song is not a translation (the song was
+//      already in that language). It is reported as such, never kept.
+//   6. Keeping: good results are kept on this device, so a song is translated once.
 import { db } from './db.js';
 
 export const TARGETS = { en: 'English', id: 'Indonesian' };
-export const translatorSupported = () => typeof self !== 'undefined' && 'Translator' in self;
+export const supported = () => typeof self !== 'undefined' && 'Translator' in self;
+const VERSION = 'v2';                                   // results kept by older versions are not reused
 
-const base = l => norm(l || 'en');
+const ALIAS = { in: 'id', iw: 'he', ji: 'yi', jw: 'jv', ind: 'id', eng: 'en' };
+export const base = l => { const b = String(l || '').toLowerCase().split('-')[0]; return ALIAS[b] || b; };
 
-// Old and new codes for the same language, as detectors return them
-const ALIAS = { in: 'id', iw: 'he', ji: 'yi', jw: 'jv', zsm: 'ms', ind: 'id', eng: 'en' };
-const norm = l => { const b = String(l || '').toLowerCase().split('-')[0]; return ALIAS[b] || b; };
+export class TranslateError extends Error {
+  // code: 'unsupported' (no translator, or not for this language) | 'download' (a press is needed)
+  //       | 'same' (the song is already in that language) | 'unknown' (language not recognised) | 'failed'
+  constructor(code, message) { super(message || code); this.code = code; }
+}
 
-// Indonesian or English, from the words themselves. The browser's detector is not always there
-// (its model downloads on first use and may wait for a click), and without it an Indonesian song
-// was taken for English: "translating" it into Indonesian gave the same words back.
+// ---------- 1. the song's language ----------
 const ID_WORDS = new Set(('yang dan di ke dari aku kau kamu engkau dia kita kami mereka ini itu tak tidak bukan akan ada dengan untuk dalam '
   + 'pada sudah telah belum masih juga hanya saja lagi bila jika kalau karena tapi namun atau seperti cinta hati rindu mimpi selalu takkan '
-  + 'hingga sampai bersama semua tanpa begitu nanti sini sana mau ingin bisa dapat harus pun lah kah ku mu nya oh sayang sendiri malam '
-  + 'hari jiwa diri walau meski kini dulu slalu tlah tuk dan untukmu padamu milikku kasih').split(' '));
+  + 'hingga sampai bersama semua tanpa begitu nanti sini sana mau ingin bisa dapat harus pun lah kah ku mu nya sayang sendiri malam '
+  + 'hari jiwa diri walau meski kini dulu slalu tlah tuk untukmu padamu milikku kasih').split(' '));
 const EN_WORDS = new Set(("the and you i to of a in is it my me that your for on be with all we are this but so no not love what was just "
   + "do can when like will know baby yeah never one time don't i'm it's you're can't won't i'll got get go up down there they she he her his "
   + 'from out now want need feel say tell night heart').split(' '));
-export function guessLatin(text) {
+// Indonesian or English from the words; null when the words do not say clearly
+export function wordsSay(text) {
   const words = String(text).toLowerCase().match(/[a-z']+/g) || [];
   let id = 0, en = 0;
   for (const w of words) {
@@ -34,143 +54,138 @@ export function guessLatin(text) {
   if (en >= id * 1.5) return 'en';
   return null;
 }
-const within = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), ms))]);
-
-// Folio's own language codes are already BCP 47 for every script it knows; Latin-script lyrics are
-// asked of the browser's language detector when it answers, and checked against the words above.
-async function sourceOf(text, hint) {
-  if (hint) return hint;
-  const guess = guessLatin(text);
-  if ('LanguageDetector' in self) {
-    try {
-      const d = await within(self.LanguageDetector.create(), 2500);
-      const [best] = await within(d.detect(text.slice(0, 2000)), 2500);
-      d.destroy?.();
-      const lang = norm(best?.detectedLanguage);
-      if (best && best.confidence > 0.5 && lang !== 'und') {
-        // Malay and Indonesian are near twins; a song that reads as Indonesian is Indonesian
-        if (guess && guess !== lang && (lang === 'ms' || lang === 'en' || lang === 'id')) return guess;
-        return lang;
-      }
-    } catch { /* fall through */ }
-  }
-  return guess || 'en';
+// At once, with no waiting: the script's language, else what the words say. A press can only start a
+// download before anything is awaited, so this answer must not wait.
+export const quickSource = (text, scriptLang) => (scriptLang ? base(scriptLang) : wordsSay(text));
+// The detector is asked only when the quick answer is empty, and only if its model is already here
+export async function sourceOf(text, scriptLang) {
+  const quick = quickSource(text, scriptLang);
+  if (quick) return quick;
+  if (!('LanguageDetector' in self)) return null;
+  try {
+    if ((await self.LanguageDetector.availability()) !== 'available') return null;
+    const d = await self.LanguageDetector.create();
+    const [best] = await d.detect(text.slice(0, 2000));
+    d.destroy?.();
+    return best && best.confidence > 0.6 && best.detectedLanguage !== 'und' ? base(best.detectedLanguage) : null;
+  } catch { return null; }
 }
 
-async function avail(s, t) {
-  try { return await self.Translator.availability({ sourceLanguage: s, targetLanguage: t }); } catch { return 'unavailable'; }
+// ---------- 2. what the browser can do ----------
+const avail = new Map();
+async function availability(s, t) {
+  const k = s + '>' + t;
+  if (!avail.has(k)) avail.set(k, self.Translator.availability({ sourceLanguage: s, targetLanguage: t }).catch(() => 'unavailable'));
+  const v = await avail.get(k);
+  if (v !== 'available') avail.delete(k);       // ask again next time: it may have downloaded since
+  return v;
 }
-
-// The steps a translation takes. Not every browser has every pair (Japanese to Indonesian, say),
-// but every one has both sides to and from English, so English is the bridge.
-async function route(source, target) {
+// The steps from source to target: straight, or through English
+export async function route(source, target) {
   const s = base(source), t = base(target);
-  const direct = await avail(s, t);
+  if (s === t) return { steps: [], state: 'same' };
+  const direct = await availability(s, t);
   if (direct !== 'unavailable' || s === 'en' || t === 'en') return { steps: [[s, t]], state: direct };
-  const [a, b] = await Promise.all([avail(s, 'en'), avail('en', t)]);
-  if (a === 'unavailable' || b === 'unavailable') return { steps: [[s, t]], state: 'unavailable' };
-  return { steps: [[s, 'en'], ['en', t]], state: a === 'available' && b === 'available' ? 'available' : 'downloadable' };
+  const [a, b] = await Promise.all([availability(s, 'en'), availability('en', t)]);
+  if (a === 'unavailable' || b === 'unavailable') return { steps: [], state: 'unavailable' };
+  const both = [a, b];
+  return { steps: [[s, 'en'], ['en', t]], state: both.every(x => x === 'available') ? 'available' : both.includes('downloading') ? 'downloading' : 'downloadable' };
 }
-
-// 'ready' | 'download' | 'same' | 'unsupported', plus where the text comes from
-export async function translationState(text, hint, target) {
-  if (!translatorSupported()) return { state: 'unsupported' };
-  const source = await sourceOf(text, hint);
-  if (base(source) === base(target)) return { state: 'same', source };
-  if (await db.get('kv', cacheKey(text, target))) return { state: 'ready', source, cached: true };
+// 'ready' | 'download' | 'unsupported' | 'same'
+export async function pairState(source, target) {
+  if (!supported()) return 'unsupported';
   const r = await route(source, target);
-  return { state: r.state === 'available' ? 'ready' : r.state === 'unavailable' ? 'unsupported' : 'download', source, steps: r.steps };
+  return r.state === 'available' ? 'ready' : r.state === 'unavailable' ? 'unsupported' : r.state === 'same' ? 'same' : 'download';
 }
 
-// One translator per language pair, kept for the session. warm() must be called inside the click
-// itself, before anything is awaited: the browser only lets a click start a language download.
+// ---------- 3. downloads, from a press ----------
 const translators = new Map();
-let progress = null;
-export function warm(source, target, onProgress) {
-  progress = onProgress || progress;
+let onProgress = null;
+function translator(a, b) {
+  const k = a + '>' + b;
+  if (!translators.has(k)) {
+    const p = self.Translator.create({ sourceLanguage: a, targetLanguage: b, monitor(m) { m.addEventListener('downloadprogress', e => onProgress?.(e.loaded, k)); } });
+    p.catch(() => translators.delete(k));      // a refused start can be tried again from the next press
+    translators.set(k, p);
+  }
+  return translators.get(k);
+}
+// Must be called inside the press itself, before anything is awaited
+export function prepare(source, target, progress) {
+  if (!supported()) return;
+  onProgress = progress || onProgress;
   const s = base(source), t = base(target);
-  const pairs = s === t ? [] : s === 'en' || t === 'en' ? [[s, t]] : [[s, t], [s, 'en'], ['en', t]];
+  if (!s || !t || s === t) return;
+  const pairs = s === 'en' || t === 'en' ? [[s, t]] : [[s, t], [s, 'en'], ['en', t]];
   for (const [a, b] of pairs) translator(a, b).catch(() => {});
 }
-function translator(a, b) {
-  const key = a + '>' + b;
-  if (!translators.has(key)) {
-    const p = self.Translator.create({
-      sourceLanguage: a, targetLanguage: b,
-      monitor(m) { m.addEventListener('downloadprogress', e => progress?.(e.loaded, key)); },
-    });
-    p.catch(() => translators.delete(key)); // a failed start (no click, or cancelled) can be tried again
-    translators.set(key, p);
-  }
-  return translators.get(key);
-}
 
-// A line is cut into its parts in brackets and the rest, and each part is translated alone:
-// "(I said) na na na" given whole comes back as just "(I said)" from some translation models.
-const PARTS = /([(（\[［【「『][^)）\]］】」』]*[)）\]］】」』])/;
-const split = line => line.split(PARTS).filter(p => p !== '');
-const OPEN = '(（[［【「『';
-const inner = p => OPEN.includes(p[0]) ? [p[0], p.slice(1, -1), p.slice(-1)] : ['', p, ''];
-
-// The browser translates one request at a time and can refuse many at once (each line of a song in
-// parallel was refused on some songs). Whole song first; if its line breaks do not survive, small
-// groups of lines; then single lines, always one after another.
-async function batch(tr, texts) {
-  const whole = texts.join('\n');
-  try { const got = (await tr.translate(whole)).split('\n'); if (got.length === texts.length) return got; } catch { /* smaller below */ }
+// ---------- 4. translating, one request at a time ----------
+let queue = Promise.resolve();
+const serial = job => { const run = queue.then(job, job); queue = run.catch(() => {}); return run; };
+async function lines(tr, texts) {
   const out = [];
-  for (let i = 0; i < texts.length; i += 6) {
-    const part = texts.slice(i, i + 6);
+  for (let i = 0; i < texts.length; i += 8) {
+    const part = texts.slice(i, i + 8);
     let got = null;
-    try { got = (await tr.translate(part.join('\n'))).split('\n'); } catch { /* lines below */ }
+    try { got = (await tr.translate(part.join('\n'))).split('\n'); } catch { /* one by one below */ }
     if (!got || got.length !== part.length) { got = []; for (const x of part) got.push(x.trim() ? await tr.translate(x) : ''); }
     out.push(...got);
   }
   return out;
 }
-async function run(steps, texts) {
-  let out = texts;
-  for (const [a, b] of steps) out = await batch(await translator(a, b), out);
-  return out;
-}
-// How much came back unchanged. A song "translated" into its own language comes back the same; that
-// means the song's language was misread, and the caller tries the other way.
+
+// ---------- 5. checking ----------
 const plain = x => String(x || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-export function sameShare(lines, out) {
-  let n = 0, same = 0;
-  lines.forEach((l, i) => { if (/\p{L}/u.test(l)) { n++; if (plain(l) === plain(out?.[i])) same++; } });
-  return n ? same / n : 0;
+const sameShare = (a, b) => { let n = 0, s = 0; a.forEach((x, i) => { if (/\p{L}/u.test(x)) { n++; if (plain(x) === plain(b[i])) s++; } }); return n ? s / n : 0; };
+
+// ---------- 6. keeping ----------
+function hash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36) + s.length; }
+const keyOf = (text, source, target) => `tr:${VERSION}:${base(source)}>${base(target)}:${hash(text)}`;
+
+// The song's lines in, the translated lines out (same count). Throws TranslateError.
+export async function translate(songLines, source, target) {
+  if (!supported()) throw new TranslateError('unsupported', 'This browser has no translator');
+  const s = base(source), t = base(target);
+  if (!s) throw new TranslateError('unknown', 'The song\'s language was not recognised');
+  if (s === t) throw new TranslateError('same');
+  const key = keyOf(songLines.join('\n'), s, t);
+  const kept = await db.get('kv', key).catch(() => null);
+  if (kept?.length === songLines.length) return kept;
+  const r = await route(s, t);
+  if (r.state === 'unavailable') throw new TranslateError('unsupported', `${s} to ${t} is not available in this browser`);
+  // each distinct piece of text once; brackets ("(oh, oh)") translated on their own, as some models drop them
+  const PARTS = /([(（\[［【「『][^)）\]］】」』]*[)）\]］】」』])/;
+  const OPEN = '(（[［【「『';
+  const plan = songLines.map(l => l.trim().split(PARTS).filter(p => p !== '').map(p => (OPEN.includes(p[0]) ? [p[0], p.slice(1, -1), p.slice(-1)] : ['', p, ''])));
+  const texts = [], at = new Map();
+  for (const parts of plan) for (const [, x] of parts) { const k = x.trim(); if (k && /\p{L}/u.test(k) && !at.has(k)) { at.set(k, texts.length); texts.push(k); } }
+  let done = texts;
+  try {
+    done = await serial(async () => {
+      let cur = texts;
+      for (const [a, b] of r.steps) cur = await lines(await translator(a, b), cur);
+      return cur;
+    });
+  } catch (err) {
+    const n = err?.name;
+    if (n === 'NotAllowedError' || n === 'InvalidStateError' || r.state !== 'available') throw new TranslateError('download', 'The language has to be downloaded first');
+    throw new TranslateError('failed', `${n || 'Error'}${err?.message ? ': ' + String(err.message).slice(0, 100) : ''}`);
+  }
+  const out = plan.map(parts => parts.map(([o, x, c]) => {
+    const k = x.trim();
+    const tt = at.has(k) ? (done[at.get(k)] || k).trim() : x;
+    return o + (o || c ? tt : x.replace(k, tt)) + c;
+  }).join('').replace(/\s+/g, ' ').trim());
+  if (sameShare(songLines, out) >= 0.6) throw new TranslateError('same');
+  db.set('kv', key, out).catch(() => {});
+  return out;
 }
 
-function hash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36) + s.length; }
-const cacheKey = (text, target) => `tr:${base(target)}:${hash(text)}`;
-
-// Translations are kept on this device: a song is translated once, then opens at once.
-export async function translateLines(lines, source, target, steps) {
-  const key = cacheKey(lines.join('\n'), target);
-  const kept = await db.get('kv', key).catch(() => null);
-  if (kept?.length === lines.length && sameShare(lines, kept) < 0.6) return kept;   // an unchanged copy kept by an older version is not trusted
-  steps ||= (await route(source, target)).steps;
-  // every piece of text that needs translating, once
-  const plan = lines.map(l => split(l.trim()).map(inner));
-  const texts = [];
-  const at = new Map();
-  for (const parts of plan) for (const [, t] of parts) {
-    const k = t.trim();
-    if (k && /\p{L}/u.test(k) && !at.has(k)) { at.set(k, texts.length); texts.push(k); }
-  }
-  let done;
-  try { done = texts.length ? await run(steps, texts) : []; } catch (err) {
-    // a pair the browser lists but cannot make (some non-English pairs) goes through English instead
-    const [s, t] = steps.length === 1 ? steps[0] : [];
-    if (!s || s === 'en' || t === 'en') throw err;
-    done = await run([[s, 'en'], ['en', t]], texts);
-  }
-  const out = plan.map(parts => parts.map(([o, t, c]) => {
-    const k = t.trim();
-    const tt = at.has(k) ? (done[at.get(k)] || k).trim() : t;
-    return o + (o || c ? tt : t.replace(k, tt)) + c;
-  }).join('').replace(/\s+/g, ' ').trim());
-  if (sameShare(lines, out) < 0.6) db.set('kv', key, out).catch(() => {});
-  return out;
+// From Settings › Dictionaries: download a pair now (from the press), resolved when it is ready
+export function download(source, target, progress) {
+  prepare(source, target, progress);
+  const s = base(source), t = base(target);
+  const pairs = s === 'en' || t === 'en' ? [[s, t]] : [[s, 'en'], ['en', t]];
+  return Promise.all(pairs.map(([a, b]) => translator(a, b))).then(() => { avail.clear(); });
 }
