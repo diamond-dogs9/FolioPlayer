@@ -5,8 +5,8 @@
 // When the EQ and ImConcert are both off, the bus goes straight to the speakers: nothing in between
 // touches the samples, so a FLAC plays exactly as it was decoded. Anything that is on brings the
 // limiter with it, because boosting bands or adding a room can push peaks past full scale.
-import { audioCtx } from '../sounds.js';
-import { makeVenue, loadConcert, venue as venueOf, VENUES } from './concert.js';
+import { audioCtx, rates } from '../sounds.js';
+import { makeVenue, loadConcert, calibrate, calibration, venue as venueOf, VENUES } from './concert.js';
 
 // ISO octave centres, the usual ten bands of a graphic equaliser
 export const BANDS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
@@ -54,16 +54,23 @@ audio.state = state;
 let g = null;           // the graph, built on first use
 let route = '';         // what the bus currently feeds: 'bypass' | 'chain'
 let concertCur = null;  // { v, input, output, dispose }
-let limiterReady = null;
 
+// Two paths leave the bus and both stay connected the whole time: the plain one straight to the
+// speakers, and the chain (EQ, ImConcert, limiter). Switching only fades their gains. Nothing is
+// unplugged and replugged while music plays, so no switch can leave a path cut off.
 function graph() {
   if (g) return g;
   const c = audioCtx();
   const bus = c.createGain();
-  const gate = c.createGain();          // a quick dip that hides the switch between routes
-  bus.connect(gate);
+  const plain = c.createGain();
+  const toChain = c.createGain();
+  plain.gain.value = 1;
+  toChain.gain.value = 0;
+  bus.connect(plain).connect(c.destination);
+  bus.connect(toChain);
 
   const preamp = c.createGain();
+  toChain.connect(preamp);
   const filters = BANDS.map((f, i) => {
     const b = c.createBiquadFilter();
     b.type = i === 0 ? 'lowshelf' : i === BANDS.length - 1 ? 'highshelf' : 'peaking';
@@ -72,48 +79,56 @@ function graph() {
     b.gain.value = 0;
     return b;
   });
-  const comp = c.createDynamicsCompressor();     // only does anything for Late night
-  const makeup = c.createGain();
+  // Late night: a compressor with fixed settings on a path of its own. Switching presets only fades
+  // between the plain path and this one; the compressor's settings are never changed while music
+  // plays, because the browser steps them block by block and every step was a click (measured).
+  // The plain path waits 6 ms, the compressor's own look-ahead, so the two stay in line.
+  const comp = c.createDynamicsCompressor();
+  comp.threshold.value = -26; comp.knee.value = 12; comp.ratio.value = 3;
+  comp.attack.value = 0.03; comp.release.value = 0.4;
+  const nightUp = c.createGain();
+  nightUp.gain.value = Math.pow(10, 5 / 20);
+  const nightMix = c.createGain(); nightMix.gain.value = 0;
+  const plainDelay = c.createDelay(0.05); plainDelay.delayTime.value = 0.006;
+  const plainMix = c.createGain(); plainMix.gain.value = 1;
+  const makeup = c.createGain();                 // where the two meet
   preamp.connect(filters[0]);
   filters.reduce((a, b) => a.connect(b));
-  filters[filters.length - 1].connect(comp).connect(makeup);
+  const lastBand = filters[filters.length - 1];
+  lastBand.connect(plainDelay).connect(plainMix).connect(makeup);
+  lastBand.connect(comp).connect(nightUp).connect(nightMix).connect(makeup);
 
   const concertIn = c.createGain();
   const concertDirect = c.createGain();          // the plain path, faded against the venue
   const concertOut = c.createGain();
   concertIn.connect(concertDirect).connect(concertOut);
+  makeup.connect(concertIn);
 
-  // stand-in limiter until the worklet loads (or if it never can): a hard compressor at -1 dB
-  const fallback = c.createDynamicsCompressor();
-  fallback.threshold.value = -1; fallback.knee.value = 0; fallback.ratio.value = 20;
-  fallback.attack.value = 0.001; fallback.release.value = 0.1;
-  const limitIn = c.createGain();
+  // The safety limiter, from native nodes: a fast compressor holds peaks near -1 dBFS, and a
+  // waveshaper clamps anything that still slips past at exactly -1 dBFS, so nothing ever clips.
+  // The compressor's own makeup gain is taken back out (measured), so quiet music is unchanged.
+  const limiter = c.createDynamicsCompressor();
+  limiter.threshold.value = -3; limiter.knee.value = 2; limiter.ratio.value = 20;
+  limiter.attack.value = 0.002; limiter.release.value = 0.12;
+  const limTrim = c.createGain();
+  limTrim.gain.value = LIMITER_TRIM;
+  const clamp = c.createWaveShaper();
+  clamp.curve = clampCurve();
   const limitOut = c.createGain();
-  limitIn.connect(fallback).connect(limitOut);
+  concertOut.connect(limiter).connect(limTrim).connect(clamp).connect(limitOut);
   limitOut.connect(c.destination);
 
-  g = { c, bus, gate, preamp, filters, comp, makeup, concertIn, concertDirect, concertOut, limitIn, limitOut, fallback, worklet: null };
-  makeup.connect(concertIn);
-  concertOut.connect(limitIn);
-  loadLimiter();
-  loadConcert(c).catch(() => {});   // ready before the first venue is picked
+  g = { c, bus, plain, toChain, preamp, filters, comp, nightMix, plainMix, makeup, concertIn, concertDirect, concertOut, limiter, limitOut };
   startWatch();
   applyEq(true);
   setRoute(wanted(), true);
   return g;
 }
-
-function loadLimiter() {
-  if (limiterReady || !g.c.audioWorklet) return;
-  limiterReady = g.c.audioWorklet.addModule(new URL('./limiter.worklet.js', import.meta.url))
-    .then(() => {
-      const w = new AudioWorkletNode(g.c, 'folio-limiter', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2] });
-      g.limitIn.disconnect();
-      g.limitIn.connect(w).connect(g.limitOut);
-      try { g.fallback.disconnect(); } catch {}
-      g.worklet = w;
-    })
-    .catch(() => {});              // the compressor stays: still safe, a little less clean
+const LIMITER_TRIM = 0.854;   // measured: undoes the compressor's own +1.37 dB makeup (Chromium and Firefox alike)
+function clampCurve() {
+  const n = 4097, ceil = Math.pow(10, -1 / 20), curve = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * 2 - 1; curve[i] = Math.max(-ceil, Math.min(ceil, x)); }
+  return curve;
 }
 
 // A guard: if the audio thread ever falls behind while the chain runs (the audio clock moving
@@ -136,34 +151,33 @@ function startWatch() {
     }
   }, 2000);
 }
-export const sampleRateNow = () => (g ? g.c.sampleRate : null);
+export { rates };
 
 // The bus input. The decks connect here instead of straight to the speakers.
 export function busIn() { return ensure().bus; }
 
 const wanted = () => (state.eqOn || state.concert ? 'chain' : 'bypass');
 
+let chainLinked = true;     // whether the bus currently feeds the chain at all
+let unlinkTimer = 0;
 function setRoute(to, instant = false) {
-  if (!g || route === to) return;
-  const { c, gate } = g;
-  const swap = () => {
-    gate.disconnect();
-    if (to === 'chain') gate.connect(g.preamp);
-    else gate.connect(c.destination);
-    route = to;
-  };
-  if (instant || c.state !== 'running') { swap(); return; }
+  if (!g) return;
+  const { c, plain, toChain, bus } = g;
+  if (route === to && !instant) return;
+  route = to;
+  clearTimeout(unlinkTimer);
+  if (to === 'chain' && !chainLinked) { bus.connect(toChain); chainLinked = true; }
   const t = c.currentTime;
-  gate.gain.cancelScheduledValues(t);
-  gate.gain.setValueAtTime(gate.gain.value, t);
-  gate.gain.linearRampToValueAtTime(0, t + 0.03);
-  setTimeout(() => {
-    swap();
-    const n = c.currentTime;
-    gate.gain.setValueAtTime(0, n);
-    gate.gain.linearRampToValueAtTime(1, n + 0.04);
-  }, 40);
+  for (const [node, v, at] of [[plain, to === 'chain' ? 0 : 1, to === 'chain' ? 0.03 : 0], [toChain, to === 'chain' ? 1 : 0, to === 'chain' ? 0 : 0.03]]) {
+    node.gain.cancelScheduledValues(t);
+    if (instant) node.gain.setValueAtTime(v, t);
+    else node.gain.setTargetAtTime(v, t + at, 0.01);   // one fades out, then the other fades in
+  }
+  // with only the plain path in use, stop feeding the chain so it costs nothing; its gain is
+  // already at zero, so this never touches what you hear
+  if (to === 'bypass') unlinkTimer = setTimeout(() => { if (route === 'bypass' && chainLinked) { try { bus.disconnect(toChain); } catch {} chainLinked = false; } }, 400);
 }
+export const routeNow = () => route;
 
 // the gains the EQ uses right now (Flat when it is off, so the chain stays neutral for ImConcert)
 function activeGains() {
@@ -172,27 +186,28 @@ function activeGains() {
 }
 function presetOf(id) { return PRESETS.find(p => p.id === id) || state.mine.find(p => p.id === id) || null; }
 
+// Move a parameter to a new value without a jump: hold it where it is right now, then glide.
+// (Cancelling a glide halfway can snap the value back for an instant, which is a click.)
+function glide(param, v, t, tc) {
+  if (param.cancelAndHoldAtTime) param.cancelAndHoldAtTime(t);
+  else { const now = param.value; param.cancelScheduledValues(t); param.setValueAtTime(now, t); }
+  if (tc) param.setTargetAtTime(v, t, tc); else param.setValueAtTime(v, t);
+}
+
 function applyEq(instant = false) {
   if (!g) return;
-  const t = g.c.currentTime, tc = instant ? 0 : 0.05;
+  const t = g.c.currentTime, tc = instant ? 0 : 0.04;
   const gains = activeGains();
-  g.filters.forEach((f, i) => {
-    f.gain.cancelScheduledValues(t);
-    if (tc) f.gain.setTargetAtTime(gains[i], t, tc); else f.gain.setValueAtTime(gains[i], t);
-  });
+  g.filters.forEach((f, i) => glide(f.gain, gains[i], t, tc));
   // automatic preamp: turn down by the biggest boost so the EQ itself cannot clip
   const boost = Math.max(0, ...gains);
-  const pre = Math.pow(10, -boost / 20);
-  g.preamp.gain.cancelScheduledValues(t);
-  if (tc) g.preamp.gain.setTargetAtTime(pre, t, tc); else g.preamp.gain.setValueAtTime(pre, t);
+  glide(g.preamp.gain, Math.pow(10, -boost / 20), t, tc);
   const night = state.eqOn && presetOf(state.preset)?.compress;
-  const cp = g.comp;
-  cp.threshold.setValueAtTime(night ? -26 : 0, t);
-  cp.ratio.setValueAtTime(night ? 4 : 1, t);
-  cp.knee.setValueAtTime(night ? 8 : 0, t);
-  cp.attack.setValueAtTime(0.01, t);
-  cp.release.setValueAtTime(0.25, t);
-  g.makeup.gain.setTargetAtTime(night ? Math.pow(10, 5 / 20) : 1, t, 0.05);
+  if (night !== g.night) {
+    g.night = night;
+    glide(g.nightMix.gain, night ? 1 : 0, t, tc || 0.04);
+    glide(g.plainMix.gain, night ? 0 : 1, t, tc || 0.04);
+  }
 }
 
 const changed = () => audio.dispatchEvent(new Event('change'));
@@ -255,13 +270,11 @@ function crossfadeConcert(v) {
 }
 function fadeTo(v) {
   const { c, concertIn, concertDirect, concertOut } = g;
-  const t = c.currentTime, fade = 0.8;
+  const t = c.currentTime;
   const old = concertCur;
   if (old) {
-    old.output.gain.cancelScheduledValues(t);
-    old.output.gain.setValueAtTime(old.output.gain.value, t);
-    old.output.gain.linearRampToValueAtTime(0, t + fade);
-    setTimeout(() => old.dispose(), (fade + 0.4) * 1000);
+    glide(old.output.gain, 0, t, 0.2);            // ~0.6 s to silence
+    setTimeout(() => old.dispose(), 1500);
   }
   concertCur = null;
   if (v) {
@@ -269,13 +282,17 @@ function fadeTo(v) {
     concertIn.connect(nv.input);
     nv.output.connect(concertOut);
     nv.output.gain.setValueAtTime(0, t);
-    nv.output.gain.linearRampToValueAtTime(1, t + fade);
+    glide(nv.output.gain, 1, t, 0.2);
     concertCur = nv;
+    // first use on this device and rate: measure the venues, then settle this one at its true level
+    if (!calibration(c.sampleRate)) {
+      calibrate(c.sampleRate).then(cal => {
+        if (concertCur === nv && cal[v.id]) glide(nv.makeup.gain, cal[v.id], c.currentTime, 0.3);
+      }).catch(() => {});
+    }
   }
-  concertDirect.gain.cancelScheduledValues(t);
-  concertDirect.gain.setValueAtTime(concertDirect.gain.value, t);
-  concertDirect.gain.linearRampToValueAtTime(v ? 0 : 1, t + fade);
-  if (!v) setTimeout(() => { if (!state.concert) setRoute(wanted()); }, (fade + 0.1) * 1000);
+  glide(concertDirect.gain, v ? 0 : 1, t, 0.2);
+  if (!v) setTimeout(() => { if (!state.concert) setRoute(wanted()); }, 900);
 }
 
 // ---------- saved state ----------
@@ -309,4 +326,3 @@ export function ensure() {
 }
 
 export { VENUES };
-export const routeNow = () => route;   // for tests and the Settings line
