@@ -2008,23 +2008,33 @@ function frame(now) {
 }
 const dockEls = {};
 const dockEl = (k, sel) => (dockEls[k]?.isConnected ? dockEls[k] : (dockEls[k] = $(sel)));
+let barW = new WeakMap();
+addEventListener('resize', () => { barW = new WeakMap(); });
+const widthOf = el => { let w = barW.get(el); if (w == null) { w = el?.clientWidth || 0; if (w) barW.set(el, w); } return w; };
+function setBar(fill, knob, p) {
+  if (fill) {
+    const w = widthOf(fill.parentElement);
+    const q = w ? Math.round(p * w * 2) / (w * 2) : p;
+    if (fill._p !== q) { fill._p = q; fill.style.transform = `scaleX(${q})`; }
+  }
+  if (knob) {
+    const x = Math.round(p * widthOf(knob.parentElement) * 2) / 2;
+    if (knob._x !== x) { knob._x = x; knob.style.transform = `translateX(${x}px)`; }
+  }
+}
 function paint() {
   const t = player.current();
   if (!t) return;
   const d = player.duration() || 1;
   const time = scrubTo != null ? scrubTo * d : player.time();
   const p = Math.min(1, time / d);
-  const fill = dockEl('fill', '.dock .seek .bar i');
-  if (fill) fill.style.transform = `scaleX(${p})`;
-  const knob = dockEl('knob', '.dock .seek .knob');
-  if (knob) knob.style.transform = `translateX(${(p * (knob.parentElement.clientWidth || 0)).toFixed(1)}px)`;
-  if (concertUI) {
-    const cf = $('.cbar .seek .bar i', concertUI.el), ck = $('.cbar .seek .knob', concertUI.el);
-    if (cf) cf.style.transform = `scaleX(${p})`;
-    if (ck) ck.style.transform = `translateX(${(p * (ck.parentElement.clientWidth || 0)).toFixed(1)}px)`;
+  // the bars move only when they cross half a pixel, so most frames change nothing and nothing is redrawn;
+  // the dock is not touched while Now Playing or ImConcert covers it
+  if (!stage && !concertUI) {
+    setBar(dockEl('fill', '.dock .seek .bar i'), dockEl('knob', '.dock .seek .knob'), p);
+    setBar(dockEl('mp', '.dock .mprog i'), null, p);
   }
-  const mp = dockEl('mp', '.dock .mprog i');
-  if (mp) mp.style.transform = `scaleX(${p})`;
+  if (concertUI) setBar($('.cbar .seek .bar i', concertUI.el), $('.cbar .seek .knob', concertUI.el), p);
   const sec = Math.floor(time);
   if (sec !== lastSec) {
     lastSec = sec;
@@ -2035,7 +2045,7 @@ function paint() {
     $$('.stage .tcur').forEach(c => { c.textContent = fmt(time); });
   }
   if (stage) {
-    $$('.wave', stage.el).forEach(w => paintWave(w, p));
+    if (!concertUI) $$('.wave', stage.el).forEach(w => paintWave(w, p));
   }
   if (lyricsShown()) { paintLyrics(time); if (settings.imLyrics) paintWords(time - (lyr.offset || 0)); }
 }
@@ -2307,7 +2317,6 @@ function openStage(mode = 'now') {
       <button class="ib" data-s="close" aria-label="Close">${icon.down()}<span class="lbl">Close</span></button>
       <span class="mid">Now playing</span>
       <div class="right">
-        ${trHTML('s')}
         <button class="ib" data-s="pladd" aria-label="Add to playlist">${icon.pladd()}<span class="lbl">Add to playlist</span></button>
         <button class="ib" data-s="tags" aria-label="Tag editor">${icon.edit()}<span class="lbl">Tag editor</span></button>
         <button class="ib" data-s="find" aria-label="Lyric editor">${icon.lyred()}<span class="lbl">Lyric editor</span></button>
@@ -2316,10 +2325,12 @@ function openStage(mode = 'now') {
         <button class="ib" data-s="eq" aria-label="Equaliser">${icon.eq()}<span class="lbl">EQ</span></button>
         <button class="ib" data-s="concert" aria-label="ImConcert" aria-pressed="false">${icon.concert()}<span class="lbl">ImConcert</span></button>
         <button class="ib" data-s="immersive" aria-label="Immersive" aria-pressed="false">${icon.immersive()}<span class="lbl">Immersive</span></button>
+        ${trHTML('s')}
         <span class="modewrap">
           <button class="ib${mode === 'lyrics' ? ' on' : ''}" data-s="mode" aria-label="Lyrics">${icon.lyrics()}<span class="lbl">Lyrics</span></button>
           <button class="ib imb" data-s="im" aria-pressed="false" title="Light each word as it is sung" hidden>ImLyrics</button>
         </span>
+        <button class="ib" data-s="more" aria-label="More">${icon.more()}<span class="lbl">More</span></button>
       </div>
     </div><div class="content"></div>`;
   layer.appendChild(el);
@@ -2349,6 +2360,21 @@ function openStage(mode = 'now') {
   flight($('.dock .now .cover'), $(artSel(mode), pane), { duration: 1 });
 }
 
+// On phones and narrow windows the top bar keeps EQ, ImConcert and Translate; the rest is one tap away here
+function stageMore(b) {
+  const r = b.getBoundingClientRect(), go = k => () => $(`[data-s="${k}"]`, stage?.el)?.click();
+  const imm = stage.el.classList.contains('immersive');
+  sfx('tap');
+  openMenu(r.right - 220, r.bottom + 6, [
+    { label: 'Add to playlist', icon: icon.pladd(16), run: go('pladd') },
+    { label: 'Tag editor', icon: icon.edit(16), run: go('tags') },
+    { label: 'Lyric editor', icon: icon.lyred(16), run: go('find') },
+    { label: 'Up next', icon: icon.queue(16), run: go('queue') },
+    { label: 'Song info', icon: icon.info(16), run: go('info') },
+    { label: imm ? 'Exit immersive' : 'Immersive', icon: icon.immersive(16), run: go('immersive') },
+  ]);
+}
+
 function wireStage(grow = true) {
   const el = stage.el;
   el.onclick = e => {
@@ -2365,6 +2391,7 @@ function wireStage(grow = true) {
       if (a === 'tags') openTagEditor([stage.track.id]);
       if (a === 'immersive') { sfx('toggle'); setImmersive(!stage.el.classList.contains('immersive')); }
       if (a === 'info') openInfo(stage.track);
+      if (a === 'more') { stageMore(b); return; }
       if (a === 'eq') { sfx('tap'); openEq(); }
       if (a === 'concert') { sfx('open'); openConcert(); }
       if (a === 'pladd') { sfx('tap'); openPlaylistPicker([stage.track.id]); }
@@ -2674,7 +2701,7 @@ const trCache = new Map();
 let trLoading = false, trPct = 0;
 const onTrProgress = loaded => { trPct = loaded; lyricButtons(); };
 const otherTo = k => (k === 'id' ? 'en' : 'id');
-const baseLang = l => String(l || '').toLowerCase().split('-')[0];
+const baseLang = l => { const b = String(l || '').toLowerCase().split('-')[0]; return b === 'in' ? 'id' : b; };
 const trTo = () => lyr.trTo || settings.translateTo;
 const trKey = () => (lyr.lyrics ? `${trTo()}\n${romanKey()}` : '');
 // a song in English can only go into Indonesian and the other way round; any other language can go into either
@@ -2720,7 +2747,7 @@ function lyricButtons() {
     const r = b.closest('.stage, .concert');
     b.hidden = !(shownIn(r) && lyr.lyrics && settings.translate && words);
     b.textContent = TARGETS[trTo()];
-    b.disabled = !two;
+    b.setAttribute('aria-disabled', String(!two)); // shown at full strength: it tells which language the song goes into
     b.title = two ? `Into ${TARGETS[trTo()]}. Click for ${TARGETS[otherTo(trTo())]}` : `This song is in ${TARGETS[otherTo(trTo())]}, so it goes into ${TARGETS[trTo()]}`;
   }
 }
@@ -2730,7 +2757,8 @@ async function ensureTranslation(fromClick) {
   await trProbe();
   const info = lyr.trInfo, key = trKey(), to = trTo(), t = lyr.track;
   if (!canTranslate() || trCache.has(key)) return;
-  if (info.state === 'download' && !fromClick) return; // waits for a click on the button
+  // the language still has to download, and the browser only allows that from a click: say so on the button
+  if (info.state === 'download' && !fromClick) { if (!info.needClick) { lyr.trInfo = { ...info, needClick: true }; lyricButtons(); } return; }
   trLoading = true; trPct = 0; lyricButtons();
   if (info.state === 'download') toast(`Downloading ${TARGETS[to]} for translation, once. After that it works offline.`);
   const lines = lyr.lyrics.lines.map(l => l.text);
@@ -2770,6 +2798,8 @@ function toggleTranslate() {
   // a click on a translation that is on but still waiting for its download starts the download, not "off"
   if (settings.translate && lyr.trInfo?.needClick) settings.translate = false;
   settings.translate = !settings.translate;
+  // a translator that did not answer before is asked again on a click
+  if (settings.translate && lyr.trInfo?.state === 'unsupported' && translatorSupported()) lyr.trInfo = null;
   saveSettings();
   sfx('toggle');
   lyricButtons();
@@ -3048,7 +3078,9 @@ function openConcert() {
   landFlights();
   concertUI.intro = gsap.timeline()
     .fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.5, ease: 'power2.out' })
-    .from($$('.top > *, .varts:not([hidden]), .clyr:not([hidden]), .vtexts, .vseg, .cbar', el), { autoAlpha: 0, y: 14, stagger: 0.05, duration: 0.9 }, 0.12);
+    .from($$('.top > *, .varts:not([hidden]), .clyr:not([hidden]), .vtexts, .vseg, .cbar', el), { autoAlpha: 0, y: 14, stagger: 0.05, duration: 0.9 }, 0.12)
+    // once ImConcert covers it, Now Playing below stops being drawn at all
+    .add(() => { if (stage && concertUI?.el === el) stage.el.style.visibility = 'hidden'; }, 0.5);
   if (!stage) flight($('.dock .now .cover'), $('.cbar .now .cover', el), { duration: 1 });
   addEventListener('resize', placeVenuePill);
 }
@@ -3058,6 +3090,7 @@ function closeConcert() {
   const { el, intro, exiting } = concertUI;
   concertUI = null;
   removeEventListener('resize', placeVenuePill);
+  if (stage) { stage.el.style.visibility = ''; resetLyricViews(); lastSec = -1; paint(); }
   intro?.progress(1);
   landFlights();
   el.style.pointerEvents = 'none';
@@ -3489,7 +3522,8 @@ const REST_SCALE = () => (isMobile.matches ? 1 / 1.12 : 0.8);
 const lyricsShown = () => stage?.mode === 'lyrics' || !!concertUI?.lyrics;
 function lyricViewports() {
   const out = [];
-  if (stage?.mode === 'lyrics') { const v = $('.lyrics .viewport', stage.pane); if (v) out.push(v); }
+  // Now Playing under ImConcert is covered, so it is not drawn while ImConcert is open
+  if (stage?.mode === 'lyrics' && !concertUI) { const v = $('.lyrics .viewport', stage.pane); if (v) out.push(v); }
   if (concertUI?.lyrics) { const v = $('.clyr .viewport', concertUI.el); if (v) out.push(v); }
   return out;
 }
@@ -3503,15 +3537,28 @@ function lyricBounds(vp, list) {
   const n = list.children;
   return n.length ? [centreOf(vp, n[n.length - 1]), centreOf(vp, n[0])] : [0, 0];
 }
-// the edges fade only where lines go on past them
-function fadeEdges(vp) {
+// the edges fade only where lines go on past them. It is worked out from where the list is going and
+// eased by the browser (--ft and --fb are animatable), so the fade is not redrawn on every frame.
+function fadeEdges(vp, y = lv(vp).y) {
   const list = vp.firstElementChild;
   if (!list) return;
-  const y = gsap.getProperty(list, 'y'), h = vp.clientHeight, f = h * 0.16;
-  const top = Math.max(0, Math.min(f, -y));
-  const bottom = Math.max(0, Math.min(f, y + list.offsetHeight - h));
-  vp.style.setProperty('--ft', `${top.toFixed(1)}px`);
-  vp.style.setProperty('--fb', `${bottom.toFixed(1)}px`);
+  const h = vp.clientHeight, f = h * 0.16;
+  const top = Math.round(Math.max(0, Math.min(f, -y)));
+  const bottom = Math.round(Math.max(0, Math.min(f, y + list.offsetHeight - h)));
+  const v = lv(vp);
+  if (v.ft === top && v.fb === bottom) return;
+  v.ft = top; v.fb = bottom;
+  vp.style.setProperty('--ft', `${top}px`);
+  vp.style.setProperty('--fb', `${bottom}px`);
+}
+// while you scroll, every line is sharp and readable, so you can find the one you want and press it
+function readStyle(vp, dur = 0.35) {
+  const v = lv(vp), lines = vp.firstElementChild?.children || [];
+  const rest = REST_SCALE();
+  for (let i = 0; i < lines.length; i++) {
+    gsap.to(lines[i], { opacity: i === v.idx ? 1 : 0.62, scale: i === v.idx ? 1 : rest, color: i === v.idx ? tc.accent : tc.text,
+      ...(SOFT_LYRICS ? { filter: 'blur(0px)' } : {}), duration: dur, overwrite: 'auto' });
+  }
 }
 // "Back to the song" points up or down, to where the sung line is now
 function paintBack(vp) {
@@ -3519,27 +3566,31 @@ function paintBack(vp) {
   if (!b) return;
   const list = vp.firstElementChild, line = list?.children[Math.max(0, v.idx)];
   if (v.free && line) {
-    const up = gsap.getProperty(list, 'y') + lineMid(line) < vp.clientHeight / 2;
-    b.classList.toggle('up', up);
-    b.setAttribute('aria-label', `Back to the song, ${up ? 'above' : 'below'}`);
+    const up = v.y + lineMid(line) < vp.clientHeight / 2;
+    if (v.up !== up) {
+      v.up = up;
+      b.classList.toggle('up', up);   // only the arrow turns; the button stays where it is
+      b.setAttribute('aria-label', `Back to the song, ${up ? 'above' : 'below'}`);
+    }
   }
   if (b.hidden === !v.free) return;
   if (v.free) { b.hidden = false; gsap.fromTo(b, { autoAlpha: 0, y: 6 }, { autoAlpha: 1, y: 0, duration: 0.35, overwrite: true }); }
   else gsap.to(b, { autoAlpha: 0, y: 6, duration: 0.25, ease: 'drift', overwrite: true, onComplete: () => { b.hidden = true; } });
 }
-function follow(vp, instant = false) {
-  const v = lv(vp), list = vp.firstElementChild;
+function follow(vp) {
+  const v = lv(vp);
   clearTimeout(v.timer);
   v.free = false;
+  vp.classList.remove('reading');
   paintBack(vp);
-  const line = list?.children[Math.max(0, v.idx)];
-  if (!line) return;
-  v.y = centreOf(vp, line);
-  gsap.to(list, { y: v.y, duration: instant ? 0 : 0.9, overwrite: true, onUpdate: () => fadeEdges(vp), onComplete: () => fadeEdges(vp) });
+  // the depth of field comes back, and the list glides to the sung line
+  const i = v.idx;
+  v.idx = -99;
+  paintView(vp, i);
 }
 function letGo(vp) {
   const v = lv(vp);
-  v.free = true;
+  if (!v.free) { v.free = true; vp.classList.add('reading'); readStyle(vp); }
   clearTimeout(v.timer);
   v.timer = setTimeout(() => { if (vp.isConnected && v.free && !v.held) follow(vp); }, RETURN_AFTER);
 }
@@ -3547,7 +3598,9 @@ function moveList(vp, to, dur) {
   const v = lv(vp), list = vp.firstElementChild;
   const [lo, hi] = lyricBounds(vp, list);
   v.y = Math.max(lo, Math.min(hi, to));
-  gsap.to(list, { y: v.y, duration: dur, ease: 'power3.out', overwrite: true, onUpdate: () => { fadeEdges(vp); paintBack(vp); }, onComplete: () => fadeEdges(vp) });
+  fadeEdges(vp);
+  paintBack(vp);
+  gsap.to(list, { y: v.y, duration: dur, ease: 'power3.out', overwrite: true });
 }
 
 function paintLyrics(time) {
@@ -3571,24 +3624,26 @@ function paintView(vp, idx) {
   v.snap = false;
   const dur = snap ? 0 : jump ? 0.7 : 1.15;
   const go = snap ? gsap.set : gsap.to;
-  if (!v.free) {
-    v.y = centreOf(vp, target);
-    if (snap) { gsap.set(list, { y: v.y }); fadeEdges(vp); }
-    else gsap.to(list, { y: v.y, duration: dur, overwrite: true, onUpdate: () => fadeEdges(vp), onComplete: () => fadeEdges(vp) });
-  } else paintBack(vp);
+  if (v.free) { paintBack(vp); readStyle(vp, 0.5); return; }
+  v.y = centreOf(vp, target);
+  fadeEdges(vp);
+  if (snap) gsap.set(list, { y: v.y });
+  else gsap.to(list, { y: v.y, duration: dur, overwrite: true });
   // only the lines near the focus change; the rest stay dim (a fresh list sets every line once)
   const all = snap || jump;
   const from = all ? 0 : Math.max(0, focus - 4), to = all ? lines.length : Math.min(lines.length, focus + 5);
   const rest = REST_SCALE();
   for (let i = from; i < to; i++) {
     const d = Math.abs(i - idx);
-    go(lines[i], {
+    // lines three or more away rest dim and soft; only the few near the sung line are eased
+    const far = d >= 3 && !all;
+    (far ? gsap.set : go)(lines[i], {
       opacity: i === idx ? 1 : idx < 0 && i === 0 ? 0.45 : d === 1 ? 0.42 : d === 2 ? 0.24 : 0.12,
       // past and coming lines soften a little more the further they are from the one being sung
       ...(SOFT_LYRICS ? { filter: `blur(${i === idx ? 0 : idx < 0 && i === 0 ? 1 : d === 1 ? 1.2 : d === 2 ? 2.2 : 3}px)` } : {}),
       scale: i === idx ? 1 : rest,
       color: i === idx ? tc.accent : tc.text,
-      duration: dur, overwrite: 'auto',
+      ...(far ? {} : { duration: dur, overwrite: 'auto' }),
     });
   }
 }

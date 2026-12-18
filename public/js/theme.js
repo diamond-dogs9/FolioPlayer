@@ -1,9 +1,9 @@
-// Themes: Black (the original), White, and up to three Custom presets made from three colours.
+// Themes: Black (the original), White, and up to five Custom presets made from three colours.
 // The choice lives in localStorage so it is applied before anything is drawn (no flash).
 // The pointer is FolioPlayer's own, drawn in the theme's colours.
 
 const KEY = 'folio.theme';
-export const MAX_CUSTOM = 3;
+export const MAX_CUSTOM = 5;
 export const BASE = {
   black: { ground: '#141415', text: '#E6E6E3', accent: '#A9BDAE' },
   white: { ground: '#F5F4F0', text: '#1B1B1D', accent: '#4C6B55' },
@@ -45,15 +45,47 @@ export function colorsOf(st) {
 let cursorUrls = [];
 function cursors(c) {
   const g = c.ground, t = c.text, a = c.accent;
-  const arrow = (fill, extra) => `<svg xmlns="http://www.w3.org/2000/svg" width="26" height="26" viewBox="0 0 26 26"><path d="M5.5 3.6v15.6c0 .7.8 1 1.3.6l3.5-3.2 2.7 5.6c.2.5.8.7 1.3.5l1.7-.8c.5-.2.7-.8.4-1.3l-2.7-5.5 4.8-.3c.7 0 1-.9.5-1.3L6.8 3c-.5-.5-1.3-.1-1.3.6z" fill="${fill}" stroke="${g}" stroke-width="1.5" stroke-linejoin="round"/>${extra}</svg>`;
+  const arrow = (fill, extra) => `<svg xmlns="http://www.w3.org/2000/svg" width="26" height="26" viewBox="0 0 26 26" shape-rendering="geometricPrecision"><path d="M5.5 3.6v15.6c0 .7.8 1 1.3.6l3.5-3.2 2.7 5.6c.2.5.8.7 1.3.5l1.7-.8c.5-.2.7-.8.4-1.3l-2.7-5.5 4.8-.3c.7 0 1-.9.5-1.3L6.8 3c-.5-.5-1.3-.1-1.3.6z" fill="${fill}" stroke="${g}" stroke-width="1.5" stroke-linejoin="round"/>${extra}</svg>`;
   // the arrow carries a small accent dot, the "now playing" mark; over something you can press it gains a ring
   const def = arrow(t, `<circle cx="19.5" cy="20" r="2.4" fill="${a}" stroke="${g}" stroke-width="1.3"/>`);
   const hand = arrow(t, `<circle cx="19.5" cy="20" r="4.6" fill="none" stroke="${g}" stroke-width="3.6"/><circle cx="19.5" cy="20" r="4.6" fill="none" stroke="${a}" stroke-width="1.8"/><circle cx="19.5" cy="20" r="1.6" fill="${a}"/>`);
-  cursorUrls.forEach(u => URL.revokeObjectURL(u));
+  const old = cursorUrls;
   cursorUrls = [def, hand].map(svg => URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })));
   const r = document.documentElement.style;
   r.setProperty('--cur', `url("${cursorUrls[0]}") 6 4, default`);
   r.setProperty('--cur-hand', `url("${cursorUrls[1]}") 6 4, pointer`);
+  setTimeout(() => old.forEach(u => URL.revokeObjectURL(u)), 1000);
+  sharpen(cursorUrls, ++cursorTurn);
+}
+// A browser draws an SVG pointer once at 1x and then scales it to the screen, so on a scaled display
+// (125%, 150%, 200%) the dot and ring came out blocky, most visibly on White. The pointer is also
+// drawn here, smoothed, at 1x, 2x and 3x, and the screen picks the size it needs.
+let cursorTurn = 0, cursorPngs = [];
+async function sharpen(urls, turn) {
+  try {
+    const sets = await Promise.all(urls.map(async u => {
+      const img = new Image();
+      img.src = u;
+      await img.decode();
+      return Promise.all([1, 2, 3].map(k => new Promise(res => {
+        const cv = document.createElement('canvas');
+        cv.width = cv.height = 26 * k;
+        const g = cv.getContext('2d');
+        g.imageSmoothingQuality = 'high';
+        g.drawImage(img, 0, 0, 26 * k, 26 * k);
+        cv.toBlob(b => res(b ? URL.createObjectURL(b) : null), 'image/png');
+      })));
+    }));
+    if (turn !== cursorTurn || sets.some(s => s.includes(null))) { sets.flat().forEach(u => u && URL.revokeObjectURL(u)); return; }
+    const set = s => `image-set(url("${s[0]}") 1x, url("${s[1]}") 2x, url("${s[2]}") 3x)`;
+    const r = document.documentElement.style;
+    if (!CSS.supports('cursor', `${set(sets[0])} 6 4, default`)) { sets.flat().forEach(u => URL.revokeObjectURL(u)); return; }
+    r.setProperty('--cur', `${set(sets[0])} 6 4, default`);
+    r.setProperty('--cur-hand', `${set(sets[1])} 6 4, pointer`);
+    const old = cursorPngs;
+    cursorPngs = sets.flat();
+    setTimeout(() => old.forEach(u => URL.revokeObjectURL(u)), 1000);
+  } catch { /* the SVG pointer stays */ }
 }
 
 // ---------- applying ----------
@@ -72,27 +104,25 @@ export function applyTheme(st) {
   window.dispatchEvent(new CustomEvent('folio-theme', { detail: c }));
 }
 
-// Each target has its own entrance. White grows out of the point you pressed like light coming on;
-// Black closes in on that point like a light going out; a Custom preset sweeps in from the corner.
+// Every theme sweeps in on a diagonal from the top-left corner, the new colours over the old.
+// The animations are cancelled when the change is done: left in place (fill: forwards) they stayed
+// on the page and froze the next change, so light, dark, light again showed no movement at all.
+let running = null;
 export function switchTheme(st, from, during) {
   saveTheme(st);
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   if (!document.startViewTransition || reduce) { applyTheme(st); during?.(); return Promise.resolve(); }
+  running?.skipTransition();       // a second change while one is moving: finish the first at once
   const root = document.documentElement;
-  const x = from?.x ?? innerWidth / 2, y = from?.y ?? innerHeight / 2;
-  const R = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
-  const kind = st.mode === 'white' ? 'light' : st.mode === 'black' ? 'dark' : 'sweep';
-  root.classList.add('vt-' + kind);
   const vt = document.startViewTransition(() => { applyTheme(st); during?.(); });
+  running = vt;
+  let anim = null;
   vt.ready.then(() => {
-    const ease = 'cubic-bezier(.22, 1, .36, 1)';
-    // fill: forwards keeps the last frame until the transition ends; without it the old page showed again for a frame
-    const opt = (duration, easing, which) => ({ duration, easing, fill: 'forwards', pseudoElement: `::view-transition-${which}(root)` });
-    if (kind === 'light') root.animate({ clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${R}px at ${x}px ${y}px)`] }, opt(560, ease, 'new'));
-    else if (kind === 'dark') root.animate({ clipPath: [`circle(${R}px at ${x}px ${y}px)`, `circle(0px at ${x}px ${y}px)`] }, opt(520, 'cubic-bezier(.55, 0, .45, 1)', 'old'));
-    else root.animate({ clipPath: ['polygon(0 0, 0 0, 0 0)', 'polygon(0 0, 220% 0, 0 220%)'] }, opt(600, ease, 'new'));
+    // fill: forwards holds the last frame until the transition ends; without it the old page showed for a frame
+    anim = root.animate({ clipPath: ['polygon(0 0, 0 0, 0 0)', 'polygon(0 0, 220% 0, 0 220%)'] },
+      { duration: 640, easing: 'cubic-bezier(.22, 1, .36, 1)', fill: 'forwards', pseudoElement: '::view-transition-new(root)' });
   }).catch(() => {});
-  return vt.finished.finally(() => root.classList.remove('vt-' + kind));
+  return vt.finished.catch(() => {}).finally(() => { anim?.cancel(); if (running === vt) running = null; });
 }
 
 // Apply at once, when this module loads, before the first frame
