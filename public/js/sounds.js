@@ -1,24 +1,62 @@
 // Interface sounds, synthesised so they stay soft and in tune with each other.
 // Everything runs through a low-pass "felt" filter and a tiny room so nothing clicks harshly.
-let ctx, bus, room;
+//
+// Two audio contexts, on purpose:
+// - music (audioCtx): 'playback' latency, a bigger buffer, so a busy moment on the page (typing,
+//   scrolling, a heavy animation) cannot starve the sound and make it crackle. Above 96 kHz (some
+//   DACs run at 192 or 384 kHz) the music is processed at 96 kHz and the system raises it to the
+//   device rate: every node would otherwise cost 2 to 4 times more for sound no one can hear, and
+//   96 kHz still carries 24/96 files untouched.
+// - interface sounds (their own context): 'interactive' latency so a tap sounds with the tap,
+//   at 48 kHz at most, and asleep when nothing has played for a while. A hiccup in this stream
+//   can never reach the music, because the system mixes the two streams itself.
+let ctx, sctx, bus, room, sleepTimer = 0;
 let enabled = true;
+
+const MAX_RATE = 96000;
+const SFX_RATE = 48000;
+let deviceRate = 0;
+const AC = () => window.AudioContext || window.webkitAudioContext;
+// what the output device asked for, and what FolioPlayer processes music at
+export const rates = () => ({ device: deviceRate, work: ctx ? ctx.sampleRate : 0 });
+
+function capped(latencyHint, max) {
+  const C = AC();
+  let c = new C({ latencyHint });
+  const native = c.sampleRate;
+  if (native > max) {
+    try { c.close(); } catch {}
+    try { c = new C({ latencyHint, sampleRate: max }); }
+    catch { c = new C({ latencyHint }); }
+  }
+  return { c, native };
+}
 
 export function audioCtx() {
   if (!ctx) {
-    ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
-    bus = ctx.createGain();
+    const made = capped('playback', MAX_RATE);
+    ctx = made.c;
+    deviceRate = made.native;
+  }
+  return ctx;
+}
+
+function sfxCtx() {
+  if (!sctx) {
+    sctx = capped('interactive', SFX_RATE).c;
+    bus = sctx.createGain();
     bus.gain.value = 0.9;
-    const felt = ctx.createBiquadFilter();
+    const felt = sctx.createBiquadFilter();
     felt.type = 'lowpass';
     felt.frequency.value = 2400;
     felt.Q.value = 0.4;
-    room = makeRoom(ctx);
+    room = makeRoom(sctx);
     bus.connect(felt);
-    felt.connect(ctx.destination);
+    felt.connect(sctx.destination);
     felt.connect(room.input);
-    room.output.connect(ctx.destination);
+    room.output.connect(sctx.destination);
   }
-  return ctx;
+  return sctx;
 }
 
 function makeRoom(c) {
@@ -47,7 +85,7 @@ export function setSoundsEnabled(v) { enabled = v; }
 export function soundsEnabled() { return enabled; }
 
 function tone({ freq, to, type = 'sine', at = 0, attack = 0.006, decay = 0.18, gain = 0.03, detune = 0 }) {
-  const c = audioCtx();
+  const c = sfxCtx();
   const t0 = c.currentTime + 0.005 + at;
   const o = c.createOscillator();
   const g = c.createGain();
@@ -65,7 +103,7 @@ function tone({ freq, to, type = 'sine', at = 0, attack = 0.006, decay = 0.18, g
 }
 
 function breath({ at = 0, dur = 0.35, gain = 0.018, from = 600, to = 1400 }) {
-  const c = audioCtx();
+  const c = sfxCtx();
   const t0 = c.currentTime + 0.005 + at;
   const n = Math.floor(c.sampleRate * dur);
   const buf = c.createBuffer(1, n, c.sampleRate);
@@ -110,8 +148,13 @@ const SOUNDS = {
 export function sfx(name) {
   if (!enabled || !SOUNDS[name]) return;
   try {
-    const c = audioCtx();
+    const c = sfxCtx();
     if (c.state === 'suspended') c.resume();
+    // a tap also counts as the click browsers wait for before music may play
+    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
     SOUNDS[name]();
+    // let the interface stream sleep once the last sound (and its room) has died away
+    clearTimeout(sleepTimer);
+    sleepTimer = setTimeout(() => { if (sctx && sctx.state === 'running') sctx.suspend().catch(() => {}); }, 6000);
   } catch { /* audio not available */ }
 }

@@ -2,9 +2,25 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '2.2.2',
+    date: '2026-12-18',
+    tag: 'Patch · latest',
+    note: 'A patch for computers, all about steady sound. Android is not updated.',
+    new: [
+      'Works the same on every output: above 96 kHz (some DACs run at 192 or 384 kHz) FolioPlayer processes at 96 kHz and the system raises it to your device. Settings › Folio Engine › FolioAudio › Output shows both',
+      'ImConcert measures its venues once on each device, silently, so every venue plays exactly as loud as the song on any sample rate and browser',
+    ],
+    fixed: [
+      'Crackling while changing the equaliser: it came from Late night, whose compressor was retuned while music played. It now has a path of its own and presets fade between paths. Measured: no clicks left',
+      'Crackling while typing, moving the mouse or doing nothing: music now uses a larger sound buffer, and the equaliser, ImConcert and the limiter run on the browser\'s own real-time audio parts instead of page scripts',
+      'Music could stay silent after leaving ImConcert. Paths are no longer unplugged and replugged while music plays, they only fade',
+      'Interface sounds have their own quick sound stream, so a tap is heard with the tap and can never interrupt the music',
+    ],
+  },
+  {
     version: '2.2.1',
     date: '2026-12-14',
-    tag: 'Patch · latest',
+    tag: 'Patch',
     note: 'A patch for computers. Android is not updated.',
     new: [
       'Settings › Folio Engine › FolioAudio shows the sample rate your sound runs at',

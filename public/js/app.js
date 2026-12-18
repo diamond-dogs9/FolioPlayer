@@ -14,7 +14,7 @@ import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dic
 import { dropLyrics, undoDrop, hiddenList, unhide, allSaved, dropByKey } from './FolioEngine/lyrics.js';
 import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './FolioEngine/lyrics.js';
 import { LIMITS, PlaylistError, playlists, createPlaylist, renamePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistItem, deletePlaylist, setPlaylistImage, clearPlaylistImage, playlistImageUrl, playlistImageNow } from './FolioEngine/playlists.js';
-import { audio, ensure as ensureAudio, BANDS, BAND_LABELS, MAX_DB, PRESETS, GROUPS, setEq, usePreset, setBand, savePreset, deletePreset, presetName, setConcert, exportState, importState, VENUES, sampleRateNow } from './FolioEngine/audio.js';
+import { audio, ensure as ensureAudio, BANDS, BAND_LABELS, MAX_DB, PRESETS, GROUPS, setEq, usePreset, setBand, savePreset, deletePreset, presetName, setConcert, exportState, importState, VENUES, rates } from './FolioEngine/audio.js';
 import { NATIVE, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
 
 // ---------- motion: two named curves, no plugins ----------
@@ -3135,6 +3135,12 @@ function finishSave() {
 // ---------- Settings: Folio Engine as four modules that open in place ----------
 const openModules = new Set();
 const FORMATS = [['FLAC', 'audio/flac'], ['MP3', 'audio/mpeg'], ['AAC and ALAC', 'audio/mp4'], ['Opus', 'audio/ogg; codecs="opus"'], ['Ogg Vorbis', 'audio/ogg; codecs="vorbis"'], ['WAV', 'audio/wav']];
+function outputLine() {
+  const { device, work } = rates();
+  if (!device) return 'Starts with the first song';
+  if (device === work) return `${khz(work)} kHz, the rate your device asks for`;
+  return `Your device runs at ${khz(device)} kHz. FolioPlayer works at ${khz(work)} kHz and the system raises it, so effects stay light and the sound stays steady`;
+}
 function playableFormats() {
   const a = document.createElement('audio');
   return FORMATS.filter(([, m]) => a.canPlayType(m)).map(([n]) => n).join(', ');
@@ -3155,7 +3161,8 @@ function engineModules() {
       <div class="set"><div class="grow"><div class="t">Removed lyrics</div><div class="m" data-hiddencount>Counting…</div></div><button class="btn ghost sm" data-eng="hidden">Manage</button></div>`),
     engModule('audio', 'FolioAudio', 'Formats, equaliser and the safety limiter', `
       <div class="set"><div class="grow"><div class="t">Equaliser</div><div class="m" data-eqline>${esc(eqLine())}</div></div><button class="btn ghost sm" data-aud="eqtoggle" data-eqtgl>${audio.state.eqOn ? 'On' : 'Off'}</button><button class="btn ghost sm" data-aud="eq">Open</button></div>
-      <div class="set"><div class="grow"><div class="t">Formats</div><div class="m">${esc(playableFormats())} in this browser${sampleRateNow() ? ` · sound runs at ${khz(sampleRateNow())} kHz here` : ''}</div></div></div>
+      <div class="set"><div class="grow"><div class="t">Formats</div><div class="m">${esc(playableFormats())} in this browser</div></div></div>
+      <div class="set"><div class="grow"><div class="t">Output</div><div class="m">${esc(outputLine())}</div></div></div>
       <div class="set"><div class="grow"><div class="t">Safety limiter</div><div class="m">Comes on with the EQ or ImConcert and keeps peaks under −1 dB. With both off, nothing touches the sound</div></div></div>`),
     engModule('snl', 'FolioSnL', 'Space and Live, together as ImConcert', `
       <div class="set"><div class="grow"><div class="t">ImConcert</div><div class="m" data-concertline>${esc(concertLine())}</div></div><span data-concertbtns>${concertBtns()}</span></div>`),
