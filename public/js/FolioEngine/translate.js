@@ -112,18 +112,34 @@ const split = line => line.split(PARTS).filter(p => p !== '');
 const OPEN = '(（[［【「『';
 const inner = p => OPEN.includes(p[0]) ? [p[0], p.slice(1, -1), p.slice(-1)] : ['', p, ''];
 
-async function run(steps, texts) {
-  let out = texts;
-  for (const [a, b] of steps) {
-    const tr = await translator(a, b);
-    // one call for the whole song when the line breaks survive, which is many times faster
-    const whole = out.join('\n');
+// The browser translates one request at a time and can refuse many at once (each line of a song in
+// parallel was refused on some songs). Whole song first; if its line breaks do not survive, small
+// groups of lines; then single lines, always one after another.
+async function batch(tr, texts) {
+  const whole = texts.join('\n');
+  try { const got = (await tr.translate(whole)).split('\n'); if (got.length === texts.length) return got; } catch { /* smaller below */ }
+  const out = [];
+  for (let i = 0; i < texts.length; i += 6) {
+    const part = texts.slice(i, i + 6);
     let got = null;
-    try { got = (await tr.translate(whole)).split('\n'); } catch { /* per line below */ }
-    if (!got || got.length !== out.length) got = await Promise.all(out.map(x => x.trim() ? tr.translate(x) : ''));
-    out = got;
+    try { got = (await tr.translate(part.join('\n'))).split('\n'); } catch { /* lines below */ }
+    if (!got || got.length !== part.length) { got = []; for (const x of part) got.push(x.trim() ? await tr.translate(x) : ''); }
+    out.push(...got);
   }
   return out;
+}
+async function run(steps, texts) {
+  let out = texts;
+  for (const [a, b] of steps) out = await batch(await translator(a, b), out);
+  return out;
+}
+// How much came back unchanged. A song "translated" into its own language comes back the same; that
+// means the song's language was misread, and the caller tries the other way.
+const plain = x => String(x || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+export function sameShare(lines, out) {
+  let n = 0, same = 0;
+  lines.forEach((l, i) => { if (/\p{L}/u.test(l)) { n++; if (plain(l) === plain(out?.[i])) same++; } });
+  return n ? same / n : 0;
 }
 
 function hash(s) { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36) + s.length; }
@@ -133,7 +149,7 @@ const cacheKey = (text, target) => `tr:${base(target)}:${hash(text)}`;
 export async function translateLines(lines, source, target, steps) {
   const key = cacheKey(lines.join('\n'), target);
   const kept = await db.get('kv', key).catch(() => null);
-  if (kept?.length === lines.length) return kept;
+  if (kept?.length === lines.length && sameShare(lines, kept) < 0.6) return kept;   // an unchanged copy kept by an older version is not trusted
   steps ||= (await route(source, target)).steps;
   // every piece of text that needs translating, once
   const plan = lines.map(l => split(l.trim()).map(inner));
@@ -155,6 +171,6 @@ export async function translateLines(lines, source, target, steps) {
     const tt = at.has(k) ? (done[at.get(k)] || k).trim() : t;
     return o + (o || c ? tt : t.replace(k, tt)) + c;
   }).join('').replace(/\s+/g, ' ').trim());
-  db.set('kv', key, out).catch(() => {});
+  if (sameShare(lines, out) < 0.6) db.set('kv', key, out).catch(() => {});
   return out;
 }
