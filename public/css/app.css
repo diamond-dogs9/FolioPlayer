@@ -924,6 +924,7 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
    Fades with filter, never opacity: the stage's own animations move opacity and visibility on these
    same elements, and the two fighting over one property left buttons half-faded or gone. */
 .stage .top > *, .stage .top .right > *, .np .eyebrow, .np .tags, .np .ctrls, .np .np-actions, .np .np-times, .lyrics .col > .eyebrow, .lyrics .lsrc, .lyrics-foot { transition: filter .5s var(--ease); }
+.stage.immersive .top > :not(.right), .stage.immersive .top .right > :not([data-s="immersive"]):not(.modewrap):not(.hang), .stage.immersive .top .hang > :not([data-s="im"]),
 .stage.immersive .np .eyebrow, .stage.immersive .np .tags, .stage.immersive .np .ctrls, .stage.immersive .np .np-actions, .stage.immersive .np .np-times,
 .stage.immersive .lyrics .col > .eyebrow, .stage.immersive .lyrics .lsrc, .stage.immersive .lyrics-foot { filter: opacity(0); pointer-events: none; visibility: hidden !important; transition: filter .5s var(--ease), visibility 0s .5s; }
 /* the two that stay: quiet when the pointer rests, clear as soon as it moves, full under it */
@@ -1174,6 +1175,8 @@ textarea.field { height: auto; padding: 0.625rem 0.75rem; font: 0.75rem/1.6 'DM 
   .stage .top [data-s="pladd"], .stage .top [data-s="tags"], .stage .top [data-s="find"], .stage .top [data-s="info"], .stage .top [data-s="immersive"] { display: none; }
   .stage .top [data-s="more"] { display: inline-flex; }
   .stage.immersive .top [data-s="more"] { display: none; }
+  /* in Immersive the way out stays in the bar on phones too: the Immersive button itself, not hidden under More */
+  .stage.immersive .top [data-s="immersive"] { display: inline-flex; }
 }
 @media (max-width: 480px) { .stage .mid { display: none; } }
 /* short windows: the sidebar scrolls instead of running under the player bar */
@@ -1228,3 +1231,6 @@ h1, h2, .t, .m, .sub, .vn, .vl, .snote { overflow-wrap: anywhere; }
 .np h1, .main h1.title, .lyrics .none h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .seg button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .btn, .tag { min-width: 0; max-width: 100%; }
+
+/* a folder in search results: its icon in place of a cover */
+.sr .srf { display: flex; align-items: center; justify-content: center; background: var(--panel); color: var(--muted); }

@@ -456,14 +456,15 @@ function matchNames(list, q, sq, key) {
   }
   return out.sort((a, b) => a[0] - b[0] || fold(key(a[1])).localeCompare(fold(key(b[1])))).map(x => x[1]);
 }
-// Search across artists, albums and songs at once
-export function searchAll(query, { artists = 3, albums = 3, songs = 6 } = {}) {
+// Search across artists, albums, folders and songs at once
+export function searchAll(query, { artists = 3, albums = 3, folders = 3, songs = 6 } = {}) {
   const q = fold(query).trim();
-  if (!q) return { artists: [], albums: [], songs: [] };
+  if (!q) return { artists: [], albums: [], folders: [], songs: [] };
   const sq = squash(q);
   return {
     artists: matchNames(lib.artists, q, sq, a => a.name).slice(0, artists),
     albums: matchNames(lib.albums, q, sq, a => a.title).slice(0, albums),
+    folders: matchNames(lib.folders || [], q, sq, f => f.name).slice(0, folders),
     songs: search(query, songs),
   };
 }
