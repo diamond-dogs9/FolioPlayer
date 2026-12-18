@@ -14,7 +14,7 @@ import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dic
 import { dropLyrics, undoDrop, hiddenList, unhide, allSaved, dropByKey } from './FolioEngine/lyrics.js';
 import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './FolioEngine/lyrics.js';
 import { LIMITS, PlaylistError, playlists, createPlaylist, renamePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistItem, deletePlaylist, setPlaylistImage, clearPlaylistImage, playlistImageUrl, playlistImageNow } from './FolioEngine/playlists.js';
-import { audio, ensure as ensureAudio, BANDS, BAND_LABELS, MAX_DB, PRESETS, GROUPS, setEq, usePreset, setBand, savePreset, deletePreset, presetName, setConcert, exportState, importState, VENUES, rates } from './FolioEngine/audio.js';
+import { audio, ensure as ensureAudio, BANDS, BAND_LABELS, MAX_DB, PRESETS, GROUPS, setEq, usePreset, setBand, savePreset, deletePreset, presetName, setMode, setPeqBand, addPeqBand, removePeqBand, importEq, exportEq, curveNow, FREQS, PEQ_MAX, PEQ_TYPES, hasGain, setConcert, exportState, importState, VENUES, rates } from './FolioEngine/audio.js';
 import { NATIVE, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
 
 // ---------- motion: two named curves, no plugins ----------
@@ -2923,7 +2923,7 @@ function concertHTML() {
     <div class="cbody">
       <div class="varts">${VENUES.map(venueSvg).join('')}</div>
       <div class="vtexts" aria-live="polite">${VENUES.map(v => `<div class="vt" data-v="${v.id}"><div class="eyebrow">ImConcert</div><div class="vn s">${esc(v.name)}</div><div class="vl">${esc(v.line)}</div><div class="vm num">${esc(v.meta)}</div></div>`).join('')}</div>
-      <div class="seg vseg" role="group" aria-label="Venue"><div class="vpill"></div>${VENUES.map(v => `<button data-venue="${v.id}" aria-pressed="false">${esc(v.name)}</button>`).join('')}</div>
+      <div class="seg vseg" role="group" aria-label="Venue"><div class="vpill"></div>${VENUES.map(v => `<button data-venue="${v.id}" aria-pressed="false"><span>${esc(v.name)}</span></button>`).join('')}</div>
     </div>
     <div class="cbar">
       <div class="now">${cover(null)}<div class="txt"><div class="t"></div><div class="a"></div></div></div>
@@ -3048,48 +3048,78 @@ function showVenue(id, instant = false) {
 }
 
 // ---------- the equaliser panel ----------
+// Graphic (ten sliders) or Parametric (any filters, dragged on the curve or typed in), one curve
+// drawn above both from the same maths the browser's filters use, so what you see is what plays.
 let eqUI = null;
 const dbText = x => (x > 0 ? '+' : x < 0 ? '−' : '') + Math.abs(x).toString().replace('.5', '½').replace(/^0½/, '½');
+const CURVE_DB = 15;                     // the curve shows ±15 dB
+const fx = (f, w) => Math.log(f / 20) / Math.log(1000) * w;
+const xf = (x, w) => 20 * Math.pow(1000, Math.min(1, Math.max(0, x / w)));
+const dy = (db, h) => h / 2 - db * (h / 2) / CURVE_DB;
+const yd = (y, h) => (h / 2 - y) / (h / 2) * CURVE_DB;
+const hzText = f => (f >= 1000 ? `${+(f / 1000).toFixed(f >= 10000 ? 1 : 2)}k` : `${Math.round(f)}`);
+
 function openEq() {
   if (eqUI) return;
   ensureAudio();
   const p = panel(`<div class="eyebrow">FolioAudio</div>
-    <div class="eqhead"><h2 class="s">Equaliser</h2><button class="btn ghost sm" data-eqon></button></div>
-    <div class="eqgraph" role="group" aria-label="Bands">${BANDS.map((f, i) => `<label class="band"><span class="db num" data-db="${i}">0</span><input type="range" min="${-MAX_DB}" max="${MAX_DB}" step="0.5" value="0" data-band="${i}" aria-label="${BAND_LABELS[i]} hertz"><span class="hz num">${BAND_LABELS[i]}</span></label>`).join('')}</div>
+    <div class="eqhead"><h2 class="s">Equaliser</h2><div class="eqhbtns"><button class="btn ghost sm" data-eqpara aria-pressed="false">Parametric</button><button class="btn ghost sm" data-eqon></button></div></div>
+    <div class="eqcurve"><svg data-curve aria-hidden="true"></svg><div class="eqaxis num">${[20, 100, 1000, 10000, 20000].map(f => `<span style="left:${(Math.log(f / 20) / Math.log(1000) * 100).toFixed(2)}%">${hzText(f)}</span>`).join('')}</div></div>
+    <div class="eqgraph" data-graphic role="group" aria-label="Bands">${BANDS.map((f, i) => `<label class="band"><span class="db num" data-db="${i}">0</span><input type="range" min="${-MAX_DB}" max="${MAX_DB}" step="0.5" value="0" data-band="${i}" aria-label="${BAND_LABELS[i]} hertz"><span class="hz num">${BAND_LABELS[i]}</span></label>`).join('')}</div>
+    <div class="peq" data-param hidden><div class="peqhead m"><span>Filter</span><span>Frequency</span><span>Gain</span><span>Q</span><span></span></div><div data-prows></div><button class="textlink" data-padd>Add a filter</button></div>
     <div class="eqpresets" data-presets></div>
     <div class="eqfoot" data-eqfoot></div>`, 'eqp');
   eqUI = p;
   const el = p.el;
-  const off = new MutationObserver(() => { if (!el.isConnected) { eqUI = null; off.disconnect(); } });
+  const off = new MutationObserver(() => { if (!el.isConnected) { eqUI = null; off.disconnect(); removeEventListener('resize', drawCurve); } });
   off.observe(layer, { childList: true });
+  addEventListener('resize', drawCurve);
   el.addEventListener('input', e => {
     const r = e.target.closest('[data-band]');
-    if (r) setBand(+r.dataset.band, +r.value);
+    if (r) { setBand(+r.dataset.band, +r.value); return; }
+    const pf = e.target.closest('[data-pf]');
+    if (pf && pf.tagName === 'INPUT' && pf.value !== '' && !isNaN(+pf.value)) setPeqBand(+pf.dataset.i, { [pf.dataset.pf]: +pf.value });
+  });
+  el.addEventListener('change', e => {
+    const pf = e.target.closest('[data-pf]');
+    if (pf) { setPeqBand(+pf.dataset.i, { [pf.dataset.pf]: pf.tagName === 'SELECT' ? pf.value : +pf.value }); drawEq(true); }
+    const file = e.target.closest('[data-eqfile]');
+    if (file?.files?.[0]) readEqFile(file.files[0]);
   });
   el.addEventListener('dblclick', e => { const r = e.target.closest('[data-band]'); if (r) { setBand(+r.dataset.band, 0); sfx('soft'); } });
   el.addEventListener('click', e => {
     if (e.target.closest('[data-eqon]')) { sfx('toggle'); setEq(!audio.state.eqOn); return; }
+    if (e.target.closest('[data-eqpara]')) { sfx('toggle'); setMode(audio.state.mode === 'parametric' && audio.state.eqOn ? 'graphic' : 'parametric'); return; }
     const pr = e.target.closest('[data-preset]');
     if (pr) { sfx('toggle'); usePreset(pr.dataset.preset); return; }
+    const del = e.target.closest('[data-pdel]');
+    if (del) { sfx('soft'); removePeqBand(+del.dataset.pdel); return; }
+    if (e.target.closest('[data-padd]')) { if (addPeqBand()) sfx('tap'); else toast(`${PEQ_MAX} filters is the most`); return; }
     if (e.target.closest('[data-eqsave]')) { sfx('tap'); askPresetName(); return; }
-    if (e.target.closest('[data-eqdel]')) {
-      const id = audio.state.preset, name = presetName(id);
-      sfx('toggle'); deletePreset(id); toast(`Deleted ${name}`);
-      return;
-    }
-    if (e.target.closest('[data-eqcancel]')) { sfx('tap'); drawEqFoot(); return; }
+    if (e.target.closest('[data-eqdel]')) { const id = audio.state.preset, name = presetName(id); sfx('toggle'); deletePreset(id); toast(`Deleted ${name}`); return; }
+    if (e.target.closest('[data-eqcancel]')) { sfx('tap'); $('[data-eqfoot]', el).classList.remove('import'); drawEqFoot(); return; }
     if (e.target.closest('[data-eqok]')) { finishSave(); return; }
+    if (e.target.closest('[data-eqimport]')) { sfx('tap'); askImport(); return; }
+    if (e.target.closest('[data-eqdoimport]')) { doImport($('[data-eqtext]', el).value, ''); return; }
+    if (e.target.closest('[data-eqexport]')) { sfx('tap'); doExport(); return; }
   });
   el.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('[data-eqname]')) { e.preventDefault(); finishSave(); } });
-  drawEq();
+  bindCurveDrag($('[data-curve]', el));
+  drawEq(true);
 }
-function drawEq() {
+
+function drawEq(rebuild = false) {
   if (!eqUI) return;
-  const el = eqUI.el, st = audio.state;
+  const el = eqUI.el, st = audio.state, para = st.mode === 'parametric';
   const on = $('[data-eqon]', el);
   on.textContent = st.eqOn ? 'On' : 'Off';
   on.setAttribute('aria-pressed', String(st.eqOn));
+  const pb = $('[data-eqpara]', el);
+  pb.setAttribute('aria-pressed', String(para));
+  pb.classList.toggle('on', para);
   el.classList.toggle('eqoff', !st.eqOn);
+  $('[data-graphic]', el).hidden = para;
+  $('[data-param]', el).hidden = !para;
   st.gains.forEach((g, i) => {
     const r = $(`[data-band="${i}"]`, el);
     if (r && document.activeElement !== r) r.value = g;
@@ -3097,23 +3127,151 @@ function drawEq() {
     if (d) d.textContent = dbText(g);
     r?.style.setProperty('--p', ((g + MAX_DB) / (2 * MAX_DB) * 100).toFixed(1) + '%');
   });
+  if (para) drawRows(rebuild);
+  drawCurve();
   const box = $('[data-presets]', el);
   const groups = GROUPS.map(([g, title]) => {
     const list = g === 'mine' ? st.mine : PRESETS.filter(p => p.group === g);
     if (!list.length) return '';
-    return `<div class="eqgroup"><div class="eqgh">${title}</div><div class="chips">${list.map(p => `<button class="chip${st.preset === p.id ? ' on' : ''}" data-preset="${esc(p.id)}" aria-pressed="${st.preset === p.id}">${esc(p.name)}</button>`).join('')}</div></div>`;
+    return `<div class="eqgroup"><div class="eqgh">${title}</div><div class="chips">${list.map(p => `<button class="chip${st.preset === p.id ? ' on' : ''}" data-preset="${esc(p.id)}" aria-pressed="${st.preset === p.id}">${esc(p.name)}${p.kind === 'parametric' ? '<span class="chipk"> · P</span>' : ''}</button>`).join('')}</div></div>`;
   }).join('');
   if (box.dataset.sig !== groups) { box.innerHTML = groups; box.dataset.sig = groups; }
   else $$('[data-preset]', box).forEach(b => { const o = b.dataset.preset === st.preset; b.classList.toggle('on', o); b.setAttribute('aria-pressed', String(o)); });
-  if (!$('[data-eqname]', el)) drawEqFoot();
+  if (!$('[data-eqname]', el) && !$('[data-eqtext]', el)) drawEqFoot();
 }
+
+// the parametric rows: rebuilt only when the number of filters changes, so typing is never interrupted
+function drawRows(rebuild) {
+  const box = $('[data-prows]', eqUI.el), bands = audio.state.peq.bands;
+  if (rebuild || box.children.length !== bands.length) {
+    box.innerHTML = bands.map((b, i) => `<div class="prow" data-row="${i}">
+      <select class="field sm" data-pf="type" data-i="${i}" aria-label="Filter ${i + 1} type">${PEQ_TYPES.map(([t, , n]) => `<option value="${t}"${t === b.type ? ' selected' : ''}>${n}</option>`).join('')}</select>
+      <label class="unit"><input class="field sm num" type="number" min="20" max="20000" step="1" data-pf="f" data-i="${i}" aria-label="Filter ${i + 1} frequency"><span>Hz</span></label>
+      <label class="unit"><input class="field sm num" type="number" min="-20" max="20" step="0.1" data-pf="g" data-i="${i}" aria-label="Filter ${i + 1} gain"><span>dB</span></label>
+      <input class="field sm num" type="number" min="0.1" max="20" step="0.01" data-pf="q" data-i="${i}" aria-label="Filter ${i + 1} Q">
+      <button class="ib" data-pdel="${i}" aria-label="Remove filter ${i + 1}">${icon.x(14)}</button>
+    </div>`).join('');
+  }
+  bands.forEach((b, i) => {
+    const row = box.children[i];
+    if (!row) return;
+    for (const k of ['f', 'g', 'q']) {
+      const inp = $(`[data-pf="${k}"]`, row);
+      if (inp && document.activeElement !== inp) inp.value = k === 'f' ? Math.round(b.f) : k === 'g' ? b.g : b.q;
+    }
+    const gi = $('[data-pf="g"]', row);
+    gi.disabled = !hasGain(b.type);
+    const sel = $('[data-pf="type"]', row);
+    if (document.activeElement !== sel) sel.value = b.type;
+  });
+  $('[data-padd]', eqUI.el).hidden = bands.length >= PEQ_MAX;
+}
+
+function drawCurve() {
+  if (!eqUI) return;
+  const svg = $('[data-curve]', eqUI.el);
+  const w = Math.max(200, svg.clientWidth || 600), h = Math.max(100, svg.clientHeight || 150);
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  const st = audio.state, curve = curveNow();
+  const pts = FREQS.map((f, i) => `${fx(f, w).toFixed(1)},${dy(Math.max(-CURVE_DB, Math.min(CURVE_DB, curve[i])), h).toFixed(1)}`);
+  const grid = [100, 1000, 10000].map(f => `<line class="gl" x1="${fx(f, w)}" x2="${fx(f, w)}" y1="0" y2="${h}"/>`).join('')
+    + [-12, -6, 6, 12].map(d => `<line class="gl" x1="0" x2="${w}" y1="${dy(d, h)}" y2="${dy(d, h)}"/>`).join('')
+    + `<line class="zero" x1="0" x2="${w}" y1="${h / 2}" y2="${h / 2}"/>`;
+  const fill = `M0,${h / 2} L${pts.join(' L')} L${w},${h / 2} Z`;
+  let handles = '';
+  if (st.mode === 'parametric') {
+    handles = st.peq.bands.map((b, i) => {
+      const x = fx(b.f, w), y = dy(hasGain(b.type) ? Math.max(-CURVE_DB, Math.min(CURVE_DB, b.g)) : 0, h);
+      return `<g class="hd${b.on === false ? ' offb' : ''}" data-h="${i}" transform="translate(${x.toFixed(1)},${y.toFixed(1)})"><circle r="11" class="hit"/><circle r="6"/><text y="-12" text-anchor="middle">${i + 1}</text></g>`;
+    }).join('');
+  } else {
+    handles = BANDS.map((f, i) => `<circle class="gd" cx="${fx(f, w).toFixed(1)}" cy="${dy(st.gains[i], h).toFixed(1)}" r="3"/>`).join('');
+  }
+  svg.innerHTML = `${grid}<path class="cf" d="${fill}"/><polyline class="cl" points="${pts.join(' ')}"/>${handles}`;
+}
+
+// drag a parametric filter on the curve: sideways for frequency, up and down for gain,
+// the wheel (or two fingers) for Q
+function bindCurveDrag(svg) {
+  let drag = null;
+  svg.addEventListener('pointerdown', e => {
+    const hnd = e.target.closest('[data-h]');
+    if (!hnd || audio.state.mode !== 'parametric') return;
+    e.preventDefault();
+    svg.setPointerCapture(e.pointerId);
+    drag = { i: +hnd.dataset.h };
+    sfx('tap');
+  });
+  svg.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const r = svg.getBoundingClientRect();
+    const b = audio.state.peq.bands[drag.i];
+    if (!b) return;
+    const patch = { f: Math.round(xf(e.clientX - r.left, r.width)) };
+    if (hasGain(b.type)) patch.g = Math.round(yd(e.clientY - r.top, r.height) * 10) / 10;
+    setPeqBand(drag.i, patch);
+  });
+  const end = () => { if (drag) { drag = null; drawEq(); } };
+  svg.addEventListener('pointerup', end);
+  svg.addEventListener('pointercancel', end);
+  svg.addEventListener('wheel', e => {
+    const hnd = e.target.closest('[data-h]');
+    if (!hnd) return;
+    e.preventDefault();
+    const i = +hnd.dataset.h, b = audio.state.peq.bands[i];
+    if (b) setPeqBand(i, { q: b.q * (e.deltaY > 0 ? 0.9 : 1.1) });
+  }, { passive: false });
+}
+
 function drawEqFoot() {
   if (!eqUI) return;
   const st = audio.state, foot = $('[data-eqfoot]', eqUI.el);
+  const curve = curveNow(), top = Math.max(...curve);
+  const pre = st.mode === 'parametric' && st.peq.preamp != null ? ` Preamp ${dbText(Math.round(st.peq.preamp * 10) / 10)} dB from the file.` : '';
   const note = !st.eqOn ? 'Off. Songs play exactly as they are'
-    : Math.max(0, ...st.gains) > 0 ? `${presetName(st.preset)}. Turned down a little overall, so boosts never clip` : `${presetName(st.preset)}`;
-  foot.innerHTML = `<span class="m">${esc(note)}</span>${st.preset.startsWith('u:') ? '<button class="textlink" data-eqdel>Delete preset</button>' : ''}<button class="btn ghost sm" data-eqsave>Save as preset</button>`;
+    : `${presetName(st.preset)}.${top > 0.1 ? ' Turned down a little overall, so boosts never clip.' : ''}${pre}`;
+  foot.innerHTML = `<span class="m">${esc(note)}</span>
+    <button class="textlink" data-eqimport>Import</button><button class="textlink" data-eqexport>Export</button>
+    ${st.preset.startsWith('u:') ? '<button class="textlink" data-eqdel>Delete preset</button>' : ''}<button class="btn ghost sm" data-eqsave>Save as preset</button>`;
 }
+
+// ---------- import and export ----------
+function askImport() {
+  const foot = $('[data-eqfoot]', eqUI.el);
+  foot.classList.add('import');
+  foot.innerHTML = `<div class="eqimp">
+      <p class="m">Paste the Parametric EQ text from Squiglink, AutoEQ, Equalizer APO or Peace, or a GraphicEQ line from AutoEQ or Wavelet. Or choose the .txt file.</p>
+      <textarea class="field" data-eqtext rows="5" spellcheck="false" placeholder="Preamp: -6.2 dB&#10;Filter 1: ON LSC Fc 105 Hz Gain 5.5 dB Q 0.70&#10;Filter 2: ON PK Fc 210 Hz Gain -2.1 dB Q 0.53" aria-label="EQ text"></textarea>
+      <div class="eqimpb"><label class="btn ghost sm">Choose file<input type="file" accept=".txt,.csv,text/plain" data-eqfile hidden></label><span class="grow"></span><button class="textlink" data-eqcancel>Cancel</button><button class="btn sm" data-eqdoimport>Import</button></div>
+    </div>`;
+  $('[data-eqtext]', foot).focus();
+}
+async function readEqFile(file) {
+  if (file.size > 512 * 1024) { toast('That file is too big to be an EQ'); return; }
+  const text = await file.text();
+  doImport(text, file.name.replace(/\.[^.]+$/, '').replace(/\s*ParametricEQ\s*$/i, '').slice(0, 40));
+}
+function doImport(text, name) {
+  const r = importEq(text, name);
+  if (!r.ok) { sfx('error'); toast('No EQ found in that text'); return; }
+  sfx('done');
+  $('[data-eqfoot]', eqUI.el).classList.remove('import');
+  drawEqFoot();
+  drawEq(true);
+  const what = r.kind === 'parametric' ? plural(r.bands, 'filter') : 'GraphicEQ curve, on the ten bands';
+  toast(`Imported ${what}${r.skipped ? ` · ${plural(r.skipped, 'line')} FolioPlayer cannot use` : ''}${name ? ` · saved as ${name}` : ''}`);
+}
+async function doExport() {
+  const text = exportEq();
+  try { await navigator.clipboard.writeText(text); } catch {}
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+  a.download = `FolioPlayer EQ - ${presetName(audio.state.preset)}.txt`.replace(/[\\/:*?"<>|]/g, '');
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  toast('Exported as Equalizer APO text, and copied');
+}
+
 function askPresetName() {
   const foot = $('[data-eqfoot]', eqUI.el);
   foot.innerHTML = `<input class="field" data-eqname maxlength="40" placeholder="Name this preset" aria-label="Preset name"><button class="textlink" data-eqcancel>Cancel</button><button class="btn sm" data-eqok>Save</button>`;
