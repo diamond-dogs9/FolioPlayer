@@ -4,7 +4,7 @@ import { lib, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, sta
 import { artistInfo, cachedArtist, setArtistPhoto, findRecordings, releaseCover } from './FolioEngine/online.js';
 import { tokenize, wordTimes, wordState } from './FolioEngine/karaoke.js';
 import * as listens from './FolioEngine/history.js';
-import { TARGETS, translatorSupported, translationState, translateLines, warm } from './FolioEngine/translate.js';
+import { TARGETS, translatorSupported, translationState, translateLines, warm, sameShare } from './FolioEngine/translate.js';
 import { player, play, toggle, next, prev, seek, playAlbum, playQueue, restore, setFades, setOption, addToQueue, playNext, removeAt, moveItem, jumpTo, clearUpNext, setShuffle, setRepeat } from './FolioEngine/player.js';
 import { parseLyrics, isAudio } from './FolioEngine/meta.js';
 import { sfx, setSoundsEnabled } from './sounds.js';
@@ -1996,15 +1996,35 @@ function updateTrackHighlights() {
 
 // ---------- frame loop: runs only while music plays or the user scrubs ----------
 let lastSec = -1, looping = false;
-function kick() { if (!looping) { looping = true; requestAnimationFrame(frame); } }
-// Progress moves a few pixels a second, so ~15 frames a second is plenty while playing;
-// scrubbing and lyrics follow every frame. This keeps phones cool and smooth.
-let lastPaint = 0;
-function frame(now) {
-  const smooth = scrubTo != null || stage?.mode === 'lyrics';
-  if (smooth || now - lastPaint > 66) { lastPaint = now; paint(); }
-  if (player.playing() || scrubTo != null) requestAnimationFrame(frame);
-  else looping = false;
+// The page is painted only when something on it is due to change: the next lyric line, the next
+// second on a clock, the next half pixel of a progress bar or the next waveform bar. Between those
+// moments the browser has no frame to make, so the music, the lyrics' own CSS motion and everything
+// else run undisturbed. Scrubbing and ImLyrics (whose words move continuously) paint every frame.
+let tickTimer = 0;
+function kick() { clearTimeout(tickTimer); if (!looping) { looping = true; requestAnimationFrame(frame); } }
+function frame() {
+  looping = false;
+  paint();
+  if (!(player.playing() || scrubTo != null)) return;
+  if (scrubTo != null || (settings.imLyrics && lyricsShown() && lyr.lyrics?.synced)) { looping = true; requestAnimationFrame(frame); return; }
+  tickTimer = setTimeout(kick, nextChangeIn());
+}
+function nextChangeIn() {
+  const t = player.time(), d = player.duration() || 1;
+  let next = 1 - (t % 1);                                        // the clocks
+  const bars = [];
+  // widths come from the cache setBar keeps, so working out the next moment never makes the page lay itself out
+  if (concertUI) bars.push(widthOf($('.cbar .seek .bar', concertUI.el)));
+  else if (!stage) bars.push(widthOf(dockEl('fill', '.dock .seek .bar i')?.parentElement), innerWidth);
+  for (const w of bars) if (w) next = Math.min(next, d / (w * 2));
+  if (stage && !concertUI) { const n = $('.wave', stage.el)?.children.length; if (n) next = Math.min(next, d / n); }
+  if (lyricsShown() && lyr.lyrics?.synced) {
+    const lines = lyr.lyrics.lines, at = t - (lyr.offset || 0);
+    const i = lyricIndex(lines, at);
+    const nt = lines[i + 1]?.t;
+    if (nt != null) next = Math.min(next, Math.max(0, nt - 0.15 - at));
+  }
+  return Math.max(16, Math.min(250, next * 1000 + 4));
 }
 const dockEls = {};
 const dockEl = (k, sel) => (dockEls[k]?.isConnected ? dockEls[k] : (dockEls[k] = $(sel)));
@@ -2250,7 +2270,10 @@ function lyricsBody(ly, where) {
     ? `<div class="none"><h2 class="s">There's no lyrics, I know you recognized the lyric :)</h2><p>Lyrics are read from the file's metadata. This one has none.</p>${find}</div>`
     : `<div class="none"><h2 class="s">No lyrics for this song</h2><p>Find lyrics in Now Playing, then they show here too.</p></div>`;
   if (!ly.synced) return `<div class="free">${ly.lines.map((l, i) => `<div class="s ln">${line(l, i)}</div>`).join('')}</div>`;
-  return `<div class="lvwrap"><div class="viewport"><div class="list">${ly.lines.map((l, i) => `<div class="s ln" data-i="${i}">${line(l, i)}</div>`).join('')}</div></div>
+  // On desktops each line also carries a soft copy of itself; the depth of field fades between the two
+  // (opacity runs on the compositor), where animating the blur itself was redrawn by the page every frame.
+  const soft = (l, i) => SOFT_LYRICS ? `<span class="bl" aria-hidden="true"><span class="o">${esc(l.text)}</span>${rm?.[i] ? `<span class="rm">${esc(rm[i])}</span>` : ''}${tr?.[i] && tr[i] !== l.text ? `<span class="tl">${esc(tr[i])}</span>` : ''}</span>` : '';
+  return `<div class="lvwrap"><div class="viewport"><div class="list">${ly.lines.map((l, i) => `<div class="s ln" data-i="${i}">${SOFT_LYRICS ? `<span class="sh">${line(l, i)}</span>` : line(l, i)}${soft(l, i)}</div>`).join('')}</div></div>
     <button class="lback" data-lback hidden><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 3v10M4 9l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Back to the song</button></div>`;
 }
 
@@ -2328,9 +2351,9 @@ function openStage(mode = 'now') {
         ${trHTML('s')}
         <span class="modewrap">
           <button class="ib${mode === 'lyrics' ? ' on' : ''}" data-s="mode" aria-label="Lyrics">${icon.lyrics()}<span class="lbl">Lyrics</span></button>
-          <button class="ib imb" data-s="im" aria-pressed="false" title="Light each word as it is sung" hidden>ImLyrics</button>
         </span>
         <button class="ib" data-s="more" aria-label="More">${icon.more()}<span class="lbl">More</span></button>
+        ${hangHTML('s')}
       </div>
     </div><div class="content"></div>`;
   layer.appendChild(el);
@@ -2723,7 +2746,9 @@ async function trProbe() {
   })();
   try { await trProbing; } finally { trProbing = null; }
 }
-const trHTML = k => `<span class="trwrap"><button class="ib" data-${k}="tr" aria-pressed="false" aria-label="Translate" hidden>${icon.translate()}<span class="lbl">Translate</span></button><button class="ib imb trb" data-${k}="trto" hidden></button></span>`;
+const trHTML = k => `<button class="ib" data-${k}="tr" aria-pressed="false" aria-label="Translate" hidden>${icon.translate()}<span class="lbl">Translate</span></button>`;
+// the choices that hang below the bar sit in one row, in the order of their buttons, so they never overlap
+const hangHTML = k => `<div class="hang"><button class="ib imb trb" data-${k}="trto" hidden></button><button class="ib imb" data-${k}="im" aria-pressed="false" title="Light each word as it is sung" hidden>ImLyrics</button></div>`;
 const lyrBtns = name => [stage?.el, concertUI?.el].filter(Boolean).flatMap(r => $$(`[data-s="${name}"], [data-c="${name}"]`, r));
 const shownIn = r => (r === stage?.el ? stage.mode === 'lyrics' : !!concertUI?.lyrics);
 // Translate, the language below it, and ImLyrics, wherever lyrics are showing
@@ -2750,6 +2775,8 @@ function lyricButtons() {
     b.setAttribute('aria-disabled', String(!two)); // shown at full strength: it tells which language the song goes into
     b.title = two ? `Into ${TARGETS[trTo()]}. Click for ${TARGETS[otherTo(trTo())]}` : `This song is in ${TARGETS[otherTo(trTo())]}, so it goes into ${TARGETS[trTo()]}`;
   }
+  // on phones the song's name sits right under the bar: it keeps clear of the choices hanging there
+  requestAnimationFrame(() => { const hg = stage && $('.hang', stage.el); if (hg) stage.el.style.setProperty('--hangw', `${hg.offsetWidth}px`); });
 }
 // fromClick: a first use downloads the language pack, which the browser only allows after a click
 async function ensureTranslation(fromClick) {
@@ -2763,8 +2790,18 @@ async function ensureTranslation(fromClick) {
   if (info.state === 'download') toast(`Downloading ${TARGETS[to]} for translation, once. After that it works offline.`);
   const lines = lyr.lyrics.lines.map(l => l.text);
   try {
-    trCache.set(key, await translateLines(lines, info.source, to, info.steps));
-    if (lyr.track?.id === t.id) lyr.trInfo = { ...info, state: 'ready' };
+    let out = await translateLines(lines, info.source, to, info.steps);
+    // Came back unchanged: the song is already in this language (its language was misread). Translate
+    // it into the other one instead, from this language.
+    if (sameShare(lines, out) >= 0.6 && (to === 'en' || to === 'id')) {
+      const other = otherTo(to);
+      out = await translateLines(lines, to, other);
+      if (lyr.track?.id === t.id) { lyr.trTo = other; lyr.trInfo = { ...info, source: to, state: 'ready' }; }
+      trCache.set(trKey(), out);
+    } else {
+      trCache.set(key, out);
+      if (lyr.track?.id === t.id) lyr.trInfo = { ...info, state: 'ready' };
+    }
   } catch (err) {
     // The browser may refuse a start that is not straight from a click, or still be finishing the download.
     // Look again: if the language is ready by now, translate at once; if not, keep it on and wait for a click.
@@ -2774,7 +2811,11 @@ async function ensureTranslation(fromClick) {
       try { trCache.set(key, await translateLines(lines, again.source, to, again.steps)); ok = true; } catch { /* below */ }
     }
     if (lyr.track?.id === t.id) lyr.trInfo = ok ? { ...again, state: 'ready' } : { ...info, state: 'download', needClick: true };
-    if (!ok) toast(`${TARGETS[to]} is not downloaded yet. Click Translate once more to start it.`);
+    if (!ok) {
+      const why = err?.name === 'NotAllowedError' || err?.name === 'InvalidStateError' ? `${TARGETS[to]} is not downloaded yet. Click Translate once more to start it.`
+        : `This song could not be translated into ${TARGETS[to]} (${err?.name || 'error'}${err?.message ? ': ' + String(err.message).slice(0, 80) : ''}).`;
+      toast(why);
+    }
     console.warn('[translate]', err);
   }
   trLoading = false;
@@ -2879,9 +2920,8 @@ function liftIn(pane) {
   const vp = $('.lyrics .viewport', pane);
   let words;
   if (vp) {
-    const box = vp.getBoundingClientRect();
-    const seen = $$('.ln', vp).filter(l => { const r = l.getBoundingClientRect(); return r.bottom > box.top && r.top < box.bottom; });
-    words = [...$$('.lyrics .col > .eyebrow', pane), ...seen, ...$$('.lyrics .col > .lsrc', pane)];
+    // the lines move by CSS; the viewport carries their entrance as one piece
+    words = [...$$('.lyrics .col > .eyebrow', pane), vp, ...$$('.lyrics .col > .lsrc', pane)];
   } else words = $$('.lyrics .col > *, .np .info > *', pane);
   for (const w of words) w.style.willChange = 'transform, opacity';
   gsap.from(words, { autoAlpha: 0, y: 28, duration: 0.7, delay: 0.09, stagger: 0.055, ease: 'cozy', overwrite: 'auto',
@@ -2996,10 +3036,10 @@ function concertHTML() {
         ${trHTML('c')}
         <span class="modewrap">
           <button class="ib" data-c="lyrics" aria-pressed="false">${icon.lyrics()}<span class="lbl">Lyrics</span></button>
-          <button class="ib imb" data-c="im" aria-pressed="false" title="Light each word as it is sung" hidden>ImLyrics</button>
         </span>
         <button class="ib" data-c="eq" aria-label="Equaliser">${icon.eq()}<span class="lbl">EQ</span></button>
         <button class="ib on" data-c="exit" aria-label="Exit concert">${icon.x()}<span class="lbl">Exit concert</span></button>
+        ${hangHTML('c')}
       </div>
     </div>
     <div class="cbody">
@@ -3042,6 +3082,11 @@ function openConcert() {
   el.innerHTML = concertHTML();
   layer.appendChild(el);
   concertUI = { el, venue: null, lyrics: false };
+  // the buttons at the top step back after a few still seconds, as in Immersive; any movement brings them back
+  let idleT = 0;
+  const wake = () => { el.classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => el.classList.add('idle'), 3000); };
+  for (const ev of ['pointermove', 'pointerdown', 'keydown', 'wheel']) el.addEventListener(ev, wake, { passive: true });
+  wake();
   lyrFor(t);
   lyricScrolling(el);
   fillConcertBar();
@@ -3078,7 +3123,7 @@ function openConcert() {
   landFlights();
   concertUI.intro = gsap.timeline()
     .fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.5, ease: 'power2.out' })
-    .from($$('.top > *, .varts:not([hidden]), .clyr:not([hidden]), .vtexts, .vseg, .cbar', el), { autoAlpha: 0, y: 14, stagger: 0.05, duration: 0.9 }, 0.12)
+    .from($$('.top > *, .varts:not([hidden]), .clyr:not([hidden]), .vtexts, .vseg, .cbar', el), { autoAlpha: 0, y: 14, stagger: 0.05, duration: 0.9, clearProps: 'opacity,visibility,transform' }, 0.12)
     // once ImConcert covers it, Now Playing below stops being drawn at all
     .add(() => { if (stage && concertUI?.el === el) stage.el.style.visibility = 'hidden'; }, 0.5);
   if (!stage) flight($('.dock .now .cover'), $('.cbar .now .cover', el), { duration: 1 });
@@ -3555,12 +3600,31 @@ function fadeEdges(vp, y = lv(vp).y) {
 function readStyle(vp, dur = 0.35) {
   const v = lv(vp), lines = vp.firstElementChild?.children || [];
   const rest = REST_SCALE();
-  for (let i = 0; i < lines.length; i++) {
-    gsap.to(lines[i], { opacity: i === v.idx ? 1 : 0.62, scale: i === v.idx ? 1 : rest, color: i === v.idx ? tc.accent : tc.text,
-      ...(SOFT_LYRICS ? { filter: 'blur(0px)' } : {}), duration: dur, overwrite: 'auto' });
+  for (let i = 0; i < lines.length; i++) lineTo(lines[i], i === v.idx ? 1 : 0.62, 0, i === v.idx ? 1 : rest, i === v.idx ? tc.accent : tc.text, dur);
+}
+// The lyrics move with CSS transitions on transform, opacity and filter, which the browser runs on its
+// compositor: the page sets each line once per change instead of on every frame, so nothing on the
+// page (a busy moment, a cover loading) can make the words stutter.
+const LY_EASE = 'cubic-bezier(.215, .61, .355, 1)';   // the app's 'cozy' (power3.out)
+function moveTo(list, y, dur, ease = LY_EASE) {
+  list.style.transition = dur ? `transform ${dur}s ${ease}` : 'none';
+  list.style.transform = `translate3d(0, ${y}px, 0)`;
+}
+const SOFT_MAX = 3;   // the soft copy's blur, px; a line at blur b shows b/3 of it
+function lineTo(el, o, b, sc, c, dur) {
+  const t = dur ? `opacity ${dur}s ${LY_EASE}, transform ${dur}s ${LY_EASE}, color ${Math.min(dur, 0.6)}s ${LY_EASE}` : 'none';
+  if (el.style.transition !== t) el.style.transition = t;
+  el.style.opacity = o;
+  el.style.transform = sc === 1 ? 'none' : `scale(${sc})`;
+  el.style.color = c;
+  if (SOFT_LYRICS && el.lastElementChild?.classList.contains('bl')) {
+    const k = Math.min(1, b / SOFT_MAX), sh = el.firstElementChild, bl = el.lastElementChild;
+    const ft = dur ? `opacity ${dur}s ${LY_EASE}` : 'none';
+    if (sh.style.transition !== ft) { sh.style.transition = ft; bl.style.transition = ft; }
+    sh.style.opacity = (1 - k).toFixed(3);
+    bl.style.opacity = k.toFixed(3);
   }
 }
-// "Back to the song" points up or down, to where the sung line is now
 function paintBack(vp) {
   const v = lv(vp), b = vp.parentElement?.querySelector('[data-lback]');
   if (!b) return;
@@ -3600,7 +3664,7 @@ function moveList(vp, to, dur) {
   v.y = Math.max(lo, Math.min(hi, to));
   fadeEdges(vp);
   paintBack(vp);
-  gsap.to(list, { y: v.y, duration: dur, ease: 'power3.out', overwrite: true });
+  moveTo(list, v.y, dur);
 }
 
 function paintLyrics(time) {
@@ -3623,12 +3687,10 @@ function paintView(vp, idx) {
   const snap = v.snap;
   v.snap = false;
   const dur = snap ? 0 : jump ? 0.7 : 1.15;
-  const go = snap ? gsap.set : gsap.to;
   if (v.free) { paintBack(vp); readStyle(vp, 0.5); return; }
   v.y = centreOf(vp, target);
   fadeEdges(vp);
-  if (snap) gsap.set(list, { y: v.y });
-  else gsap.to(list, { y: v.y, duration: dur, overwrite: true });
+  moveTo(list, v.y, dur);
   // only the lines near the focus change; the rest stay dim (a fresh list sets every line once)
   const all = snap || jump;
   const from = all ? 0 : Math.max(0, focus - 4), to = all ? lines.length : Math.min(lines.length, focus + 5);
@@ -3637,14 +3699,11 @@ function paintView(vp, idx) {
     const d = Math.abs(i - idx);
     // lines three or more away rest dim and soft; only the few near the sung line are eased
     const far = d >= 3 && !all;
-    (far ? gsap.set : go)(lines[i], {
-      opacity: i === idx ? 1 : idx < 0 && i === 0 ? 0.45 : d === 1 ? 0.42 : d === 2 ? 0.24 : 0.12,
-      // past and coming lines soften a little more the further they are from the one being sung
-      ...(SOFT_LYRICS ? { filter: `blur(${i === idx ? 0 : idx < 0 && i === 0 ? 1 : d === 1 ? 1.2 : d === 2 ? 2.2 : 3}px)` } : {}),
-      scale: i === idx ? 1 : rest,
-      color: i === idx ? tc.accent : tc.text,
-      ...(far ? {} : { duration: dur, overwrite: 'auto' }),
-    });
+    // past and coming lines soften a little more the further they are from the one being sung
+    lineTo(lines[i],
+      i === idx ? 1 : idx < 0 && i === 0 ? 0.45 : d === 1 ? 0.42 : d === 2 ? 0.24 : 0.12,
+      i === idx ? 0 : idx < 0 && i === 0 ? 1 : d === 1 ? 1.2 : d === 2 ? 2.2 : 3,
+      i === idx ? 1 : rest, i === idx ? tc.accent : tc.text, far ? 0 : dur);
   }
 }
 
@@ -3656,7 +3715,6 @@ function lyricScrolling(root) {
     e.preventDefault();
     const v = lv(vp);
     const dy = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * vp.clientHeight : e.deltaY;
-    if (!v.free) v.y = gsap.getProperty(vp.firstElementChild, 'y');
     letGo(vp);
     moveList(vp, v.y - dy, 0.45);
   }, { passive: false });
@@ -3665,7 +3723,7 @@ function lyricScrolling(root) {
     const vp = e.target.closest('.viewport');
     if (!vp || !lyr.lyrics?.synced || !vp.firstElementChild) return;
     const v = lv(vp), list = vp.firstElementChild;
-    const y0 = gsap.getProperty(list, 'y'), p0 = e.clientY;
+    const y0 = v.y, p0 = e.clientY;
     let last = e.clientY, lastT = performance.now(), vel = 0, moved = false;
     v.held = true;
     v.dragged = false;
@@ -3673,13 +3731,13 @@ function lyricScrolling(root) {
       if (ev.pointerId !== e.pointerId) return;
       const d = ev.clientY - p0;
       if (!moved && Math.abs(d) < 6) return;
-      if (!moved) { moved = true; v.dragged = true; letGo(vp); gsap.killTweensOf(list, 'y'); }
+      if (!moved) { moved = true; v.dragged = true; letGo(vp); }
       const now = performance.now();
       vel = (ev.clientY - last) / Math.max(1, now - lastT) * 1000;
       last = ev.clientY; lastT = now;
       const [lo, hi] = lyricBounds(vp, list);
       v.y = Math.max(lo - 60, Math.min(hi + 60, y0 + d));
-      gsap.set(list, { y: v.y });
+      moveTo(list, v.y, 0);
       fadeEdges(vp);
       paintBack(vp);
     };

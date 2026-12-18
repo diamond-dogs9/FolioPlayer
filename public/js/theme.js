@@ -44,6 +44,8 @@ export function colorsOf(st) {
 // ---------- the pointer ----------
 let cursorUrls = [];
 function cursors(c) {
+  cursorColors = c;
+  if (!dprWatch) watchScale();
   const g = c.ground, t = c.text, a = c.accent;
   const arrow = (fill, extra) => `<svg xmlns="http://www.w3.org/2000/svg" width="26" height="26" viewBox="0 0 26 26" shape-rendering="geometricPrecision"><path d="M5.5 3.6v15.6c0 .7.8 1 1.3.6l3.5-3.2 2.7 5.6c.2.5.8.7 1.3.5l1.7-.8c.5-.2.7-.8.4-1.3l-2.7-5.5 4.8-.3c.7 0 1-.9.5-1.3L6.8 3c-.5-.5-1.3-.1-1.3.6z" fill="${fill}" stroke="${g}" stroke-width="1.5" stroke-linejoin="round"/>${extra}</svg>`;
   // the arrow carries a small accent dot, the "now playing" mark; over something you can press it gains a ring
@@ -60,24 +62,35 @@ function cursors(c) {
 // A browser draws an SVG pointer once at 1x and then scales it to the screen, so on a scaled display
 // (125%, 150%, 200%) the dot and ring came out blocky, most visibly on White. The pointer is also
 // drawn here, smoothed, at 1x, 2x and 3x, and the screen picks the size it needs.
-let cursorTurn = 0, cursorPngs = [];
+let cursorTurn = 0, cursorPngs = [], cursorColors = null;
+// Windows scales a pointer image that does not match the screen, and that scaling left blocky edges
+// and a faint box. The pointer is also drawn at the screen's exact scale (1.25x, 1.5x, …), so it is
+// shown pixel for pixel; it is drawn again when the window moves to a screen with another scale.
+const SCALES = () => [...new Set([1, 2, 3, Math.round((devicePixelRatio || 1) * 100) / 100])].sort((a, b) => a - b);
+let dprWatch = null;
+function watchScale() {
+  dprWatch?.removeEventListener('change', onScale);
+  dprWatch = matchMedia(`(resolution: ${devicePixelRatio || 1}dppx)`);
+  dprWatch.addEventListener('change', onScale);
+}
+function onScale() { watchScale(); if (cursorColors) cursors(cursorColors); }
 async function sharpen(urls, turn) {
   try {
     const sets = await Promise.all(urls.map(async u => {
       const img = new Image();
       img.src = u;
       await img.decode();
-      return Promise.all([1, 2, 3].map(k => new Promise(res => {
+      return Promise.all(SCALES().map(k => new Promise(res => {
         const cv = document.createElement('canvas');
-        cv.width = cv.height = 26 * k;
+        cv.width = cv.height = Math.round(26 * k);
         const g = cv.getContext('2d');
         g.imageSmoothingQuality = 'high';
-        g.drawImage(img, 0, 0, 26 * k, 26 * k);
+        g.drawImage(img, 0, 0, cv.width, cv.height);
         cv.toBlob(b => res(b ? URL.createObjectURL(b) : null), 'image/png');
       })));
     }));
     if (turn !== cursorTurn || sets.some(s => s.includes(null))) { sets.flat().forEach(u => u && URL.revokeObjectURL(u)); return; }
-    const set = s => `image-set(url("${s[0]}") 1x, url("${s[1]}") 2x, url("${s[2]}") 3x)`;
+    const set = s => `image-set(${SCALES().map((k, i) => `url("${s[i]}") ${k}x`).join(', ')})`;
     const r = document.documentElement.style;
     if (!CSS.supports('cursor', `${set(sets[0])} 6 4, default`)) { sets.flat().forEach(u => URL.revokeObjectURL(u)); return; }
     r.setProperty('--cur', `${set(sets[0])} 6 4, default`);

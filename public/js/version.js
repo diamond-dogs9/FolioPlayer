@@ -2,9 +2,31 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '2.2.5',
+    date: '2026-12-18',
+    tag: 'Patch · latest',
+    note: 'A patch for computers: every window size, steadier ImConcert, Translate for Indonesian songs. Android is not updated.',
+    new: [
+      'In ImConcert, the buttons at the top step back after three still seconds, as in Immersive. Any movement brings them back',
+      'Translate has a simpler icon',
+    ],
+    fixed: [
+      'Translate still failed on some songs. When a song comes back unchanged (its language was misread), FolioPlayer now translates it the other way. The song is sent in small groups, one after another, when the browser will not take it whole. An unchanged copy kept by an older version is no longer reused. A real failure now says why',
+      'The lyrics move on the browser\'s compositor (CSS transitions), and the soft focus fades between each line and a soft copy of it instead of redrawing the blur. A busy moment on the page no longer makes them stutter',
+      'The page paints only when something on it is due to change, not on every frame',
+      'The row of started albums snapped back and left the last album half cut in narrow windows. It now snaps gently and reaches the end',
+      'ImLyrics and the Translate language overlapped on phones and narrow windows. They now sit in one row below the bar',
+      'Album titles ran into each other under "Or try next"',
+      'The player bar on tablet widths squeezed the seek bar to nothing',
+      'Lyrics and ImConcert in short windows (400 to 560 px tall) overlapped',
+      'Settings rows on very narrow windows let their text run out',
+      'The pointer is drawn at your screen\'s exact scale, so Windows no longer scales it and leaves a blocky edge or a faint box',
+    ],
+  },
+  {
     version: '2.2.4',
     date: '2026-12-18',
-    tag: 'Patch + Update · latest',
+    tag: 'Patch + Update',
     note: 'Smoother ImConcert and lyrics, five custom themes, and a tidy layout at every window size. Android is not updated.',
     new: [
       'Up to five custom theme presets',
