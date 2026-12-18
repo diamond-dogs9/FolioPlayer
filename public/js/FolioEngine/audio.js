@@ -7,37 +7,40 @@
 // limiter with it, because boosting bands or adding a room can push peaks past full scale.
 import { audioCtx, rates } from '../sounds.js';
 import { makeVenue, loadConcert, calibrate, calibration, venue as venueOf, VENUES } from './concert.js';
+import { PEQ_MAX, cleanBand, hasGain, qForNode, parseEq, toApoText, response, peakDb, pointsToBands } from './eqfile.js';
+export { PEQ_MAX, PEQ_TYPES, hasGain, response, FREQS } from './eqfile.js';
 
 // ISO octave centres, the usual ten bands of a graphic equaliser
 export const BANDS = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
 export const BAND_LABELS = ['31', '62', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'];
 export const MAX_DB = 12;
 
-// FolioPlayer's own curves, written from what the common players describe each preset as doing
-// (Apple Music, Spotify and others publish the names and intent, not the numbers). Kept within
-// ±6 dB: genre presets are a starting point, and big boosts mostly add distortion.
+// Where a published preset exists, each curve is the majority of the published curves and our own
+// (v2.2.0) curve, mapped onto these ten bands on a log-frequency scale and averaged:
+//   - Android's built-in equaliser presets (AOSP, 5 bands: 60, 230, 910, 3600, 14000 Hz)
+//   - Winamp's built-in presets (10 bands: 60 Hz to 16 kHz)
+// Rock and Pop draw on both; Classical on both; Electronic on Winamp's Techno and Dance and
+// Android's Dance; Hip-hop, Jazz and Acoustic (Folk) on Android; Laptop speakers, Bass booster,
+// Treble booster and Loudness (Full Bass and Treble) on Winamp. The boosters keep only their
+// boosted side; the reducers mirror them. Presets with no published curve to check against were
+// removed in v2.2.3 (Small speakers, Vocal booster, Spoken word, Late night, R&B).
 export const PRESETS = [
   { id: 'flat', name: 'Flat', group: 'device', gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
-  { id: 'laptop', name: 'Laptop speakers', group: 'device', gains: [-6, -3, 2, 3, 1, 0, 1, 2, 1, 0] },
-  { id: 'small', name: 'Small speakers', group: 'device', gains: [0, 3, 3, 2, 1, 0, -1, -2, -3, -3] },
-  { id: 'bassup', name: 'Bass booster', group: 'device', gains: [6, 5, 4, 2, 1, 0, 0, 0, 0, 0] },
-  { id: 'bassdown', name: 'Bass reducer', group: 'device', gains: [-6, -5, -4, -2, -1, 0, 0, 0, 0, 0] },
-  { id: 'trebleup', name: 'Treble booster', group: 'device', gains: [0, 0, 0, 0, 0, 1, 2, 3, 4, 5] },
-  { id: 'trebledown', name: 'Treble reducer', group: 'device', gains: [0, 0, 0, 0, 0, -1, -2, -3, -4, -5] },
-  { id: 'vocal', name: 'Vocal booster', group: 'situation', gains: [-2, -2, -1, 0, 2, 3, 3, 2, 0, -1] },
-  { id: 'spoken', name: 'Spoken word', group: 'situation', gains: [-4, -3, -1, 0, 2, 3, 3, 2, 1, 0] },
-  { id: 'loudness', name: 'Loudness', group: 'situation', gains: [5, 4, 2, 0, -1, -1, 0, 2, 3, 3] },
-  { id: 'night', name: 'Late night', group: 'situation', gains: [-2, -1, 0, 1, 2, 2, 1, 0, -1, -2], compress: true },
-  { id: 'acoustic', name: 'Acoustic', group: 'genre', gains: [3, 3, 2, 1, 1, 1, 2, 2, 2, 1] },
-  { id: 'classical', name: 'Classical', group: 'genre', gains: [3, 2, 1, 0, -1, -1, 0, 1, 2, 3] },
-  { id: 'electronic', name: 'Electronic', group: 'genre', gains: [4, 4, 1, 0, -1, 1, 0, 1, 3, 4] },
-  { id: 'hiphop', name: 'Hip-hop', group: 'genre', gains: [5, 4, 2, 3, -1, -1, 1, 0, 1, 2] },
-  { id: 'jazz', name: 'Jazz', group: 'genre', gains: [3, 2, 1, 2, -1, -1, 0, 1, 2, 3] },
-  { id: 'pop', name: 'Pop', group: 'genre', gains: [-1, 0, 1, 2, 3, 3, 2, 0, -1, -1] },
-  { id: 'rnb', name: 'R&B', group: 'genre', gains: [3, 5, 4, 1, -2, -1, 2, 2, 3, 3] },
-  { id: 'rock', name: 'Rock', group: 'genre', gains: [4, 3, 2, 1, -1, -1, 0, 2, 3, 4] },
+  { id: 'laptop', name: 'Laptop speakers', group: 'device', gains: [-1.5, 0, 4, 4, 0, -1, 0.5, 2, 2.5, 4.5] },
+  { id: 'bassup', name: 'Bass booster', group: 'device', gains: [6, 5.5, 5, 4, 2.5, 0.5, 0, 0, 0, 0] },
+  { id: 'bassdown', name: 'Bass reducer', group: 'device', gains: [-6, -5.5, -5, -4, -2.5, -0.5, 0, 0, 0, 0] },
+  { id: 'trebleup', name: 'Treble booster', group: 'device', gains: [0, 0, 0, 0, 0, 1.5, 3.5, 5.5, 7, 8] },
+  { id: 'trebledown', name: 'Treble reducer', group: 'device', gains: [0, 0, 0, 0, 0, -1.5, -3.5, -5.5, -7, -8] },
+  { id: 'loudness', name: 'Loudness', group: 'device', gains: [5, 4, 3, 0.5, -2, -2, 0, 2.5, 4.5, 5] },
+  { id: 'acoustic', name: 'Acoustic', group: 'genre', gains: [3, 3, 1.5, 0.5, 0.5, 0.5, 1.5, 2, 1, 0] },
+  { id: 'classical', name: 'Classical', group: 'genre', gains: [2.5, 2.5, 1.5, 1, -0.5, -1, 0.5, 1, 0.5, 0.5] },
+  { id: 'electronic', name: 'Electronic', group: 'genre', gains: [5, 5, 3, 1, -0.5, 0, 0, 0.5, 1.5, 2.5] },
+  { id: 'hiphop', name: 'Hip-hop', group: 'genre', gains: [5, 4.5, 3, 3, 0, -0.5, 1, 0.5, 1.5, 2.5] },
+  { id: 'jazz', name: 'Jazz', group: 'genre', gains: [3.5, 3, 2, 2, -0.5, -1.5, 0, 1.5, 3, 4] },
+  { id: 'pop', name: 'Pop', group: 'genre', gains: [-1, -0.5, 1, 2.5, 4, 3.5, 2, 0, -1, -1.5] },
+  { id: 'rock', name: 'Rock', group: 'genre', gains: [4.5, 4.5, 3, 1, -1.5, -1.5, 0.5, 3, 4.5, 5] },
 ];
-export const GROUPS = [['device', 'For your speakers'], ['situation', 'For the moment'], ['genre', 'By genre'], ['mine', 'Your presets']];
+export const GROUPS = [['device', 'For your speakers'], ['genre', 'By genre'], ['mine', 'Your presets']];
 
 const clampDb = x => Math.max(-MAX_DB, Math.min(MAX_DB, Math.round(Number(x) * 2) / 2 || 0));
 
@@ -46,7 +49,9 @@ const state = {
   eqOn: false,
   preset: 'flat',                      // a preset id, a saved preset id ('u:<n>'), or 'custom'
   gains: BANDS.map(() => 0),
-  mine: [],                            // [{ id, name, gains }]
+  mode: 'graphic',                     // 'graphic' (ten bands) | 'parametric'
+  peq: { preamp: null, bands: [] },    // parametric: bands [{ type, f, g, q, on }], preamp from a file or null (automatic)
+  mine: [],                            // [{ id, name, kind: 'graphic', gains } | { id, name, kind: 'parametric', peq }]
   concert: null,                       // venue id or null
 };
 audio.state = state;
@@ -69,8 +74,18 @@ function graph() {
   bus.connect(plain).connect(c.destination);
   bus.connect(toChain);
 
+  // The EQ has three slots fed at once, and only one is heard: the ten graphic bands, and two
+  // parametric slots (A and B). A parametric change of shape (a band added, removed or retyped)
+  // is built in the silent slot and crossfaded, because retyping a live filter is a click.
+  const eqIn = c.createGain();
+  toChain.connect(eqIn);
   const preamp = c.createGain();
-  toChain.connect(preamp);
+  eqIn.connect(preamp);
+  const gOut = c.createGain(); gOut.gain.value = 1;
+  const eqSum = c.createGain();
+  gOut.connect(eqSum);
+  const slot = () => { const pre = c.createGain(), out = c.createGain(); pre.gain.value = 0; out.gain.value = 0; eqIn.connect(pre); out.connect(eqSum); pre.connect(out); return { pre, out, filters: [], sig: '' }; };
+  const pslots = [slot(), slot()];
   const filters = BANDS.map((f, i) => {
     const b = c.createBiquadFilter();
     b.type = i === 0 ? 'lowshelf' : i === BANDS.length - 1 ? 'highshelf' : 'peaking';
@@ -79,24 +94,11 @@ function graph() {
     b.gain.value = 0;
     return b;
   });
-  // Late night: a compressor with fixed settings on a path of its own. Switching presets only fades
-  // between the plain path and this one; the compressor's settings are never changed while music
-  // plays, because the browser steps them block by block and every step was a click (measured).
-  // The plain path waits 6 ms, the compressor's own look-ahead, so the two stay in line.
-  const comp = c.createDynamicsCompressor();
-  comp.threshold.value = -26; comp.knee.value = 12; comp.ratio.value = 3;
-  comp.attack.value = 0.03; comp.release.value = 0.4;
-  const nightUp = c.createGain();
-  nightUp.gain.value = Math.pow(10, 5 / 20);
-  const nightMix = c.createGain(); nightMix.gain.value = 0;
-  const plainDelay = c.createDelay(0.05); plainDelay.delayTime.value = 0.006;
-  const plainMix = c.createGain(); plainMix.gain.value = 1;
-  const makeup = c.createGain();                 // where the two meet
+  const makeup = c.createGain();
   preamp.connect(filters[0]);
   filters.reduce((a, b) => a.connect(b));
-  const lastBand = filters[filters.length - 1];
-  lastBand.connect(plainDelay).connect(plainMix).connect(makeup);
-  lastBand.connect(comp).connect(nightUp).connect(nightMix).connect(makeup);
+  filters[filters.length - 1].connect(gOut);
+  eqSum.connect(makeup);
 
   const concertIn = c.createGain();
   const concertDirect = c.createGain();          // the plain path, faded against the venue
@@ -118,7 +120,7 @@ function graph() {
   concertOut.connect(limiter).connect(limTrim).connect(clamp).connect(limitOut);
   limitOut.connect(c.destination);
 
-  g = { c, bus, plain, toChain, preamp, filters, comp, nightMix, plainMix, makeup, concertIn, concertDirect, concertOut, limiter, limitOut };
+  g = { c, bus, plain, toChain, preamp, filters, gOut, pslots, pslot: 0, makeup, concertIn, concertDirect, concertOut, limiter, limitOut };
   startWatch();
   applyEq(true);
   setRoute(wanted(), true);
@@ -194,52 +196,163 @@ function glide(param, v, t, tc) {
   if (tc) param.setTargetAtTime(v, t, tc); else param.setValueAtTime(v, t);
 }
 
+// The automatic preamp: the true peak of the whole curve, worked out the way the browser filters
+// do (neighbouring bands add up, so the biggest single band is not enough). It leaves 1.5 dB of
+// that peak to the safety limiter, which only rarely has anything to catch: a fully cautious
+// preamp made every boosted preset sound quieter, and quieter reads as duller.
+const HEADROOM_LEFT = 1.5;
+const graphicFilters = gains => BANDS.map((f, i) => ({ type: i === 0 ? 'lowshelf' : i === BANDS.length - 1 ? 'highshelf' : 'peaking', f, g: gains[i], q: 1.41 }));
+const peqFilters = bands => bands.filter(b => b.on !== false).map(b => ({ type: b.type, f: b.f, g: hasGain(b.type) ? b.g : 0, q: qForNode(b.type, b.q) }));
+// the curve the current settings make (drawn even while the EQ is off, dimmed)
+export function curveNow() {
+  return state.mode === 'parametric' ? response(peqFilters(state.peq.bands)) : response(graphicFilters(state.gains));
+}
+function autoPre(curve) { return Math.pow(10, -Math.max(0, peakDb(curve) - HEADROOM_LEFT) / 20); }
+
+function buildSlot(sl, bands) {
+  for (const f of sl.filters) { try { f.disconnect(); } catch {} }
+  try { sl.pre.disconnect(); } catch {}
+  const c = g.c;
+  sl.filters = peqFilters(bands).map(x => {
+    const n = c.createBiquadFilter();
+    n.type = x.type; n.frequency.value = x.f; n.Q.value = x.q;
+    if (hasGain(x.type)) n.gain.value = x.g;
+    return n;
+  });
+  let head = sl.pre;
+  for (const n of sl.filters) { head.connect(n); head = n; }
+  head.connect(sl.out);
+  sl.sig = sig(bands);
+}
+const sig = bands => bands.filter(b => b.on !== false).map(b => b.type).join(',');
+
 function applyEq(instant = false) {
   if (!g) return;
   const t = g.c.currentTime, tc = instant ? 0 : 0.04;
-  const gains = activeGains();
+  const para = state.eqOn && state.mode === 'parametric';
+  // graphic slot: flat whenever it is not the one in use, so switching never jumps
+  const gains = state.eqOn && !para ? state.gains : BANDS.map(() => 0);
   g.filters.forEach((f, i) => glide(f.gain, gains[i], t, tc));
-  // automatic preamp: turn down by the biggest boost so the EQ itself cannot clip
-  const boost = Math.max(0, ...gains);
-  glide(g.preamp.gain, Math.pow(10, -boost / 20), t, tc);
-  const night = state.eqOn && presetOf(state.preset)?.compress;
-  if (night !== g.night) {
-    g.night = night;
-    glide(g.nightMix.gain, night ? 1 : 0, t, tc || 0.04);
-    glide(g.plainMix.gain, night ? 0 : 1, t, tc || 0.04);
+  glide(g.preamp.gain, autoPre(response(graphicFilters(gains))), t, tc);
+  let live = g.pslots[g.pslot];
+  if (para) {
+    const bands = state.peq.bands;
+    if (live.sig !== sig(bands) || !live.filters.length && bands.some(b => b.on !== false)) {
+      // a new shape: build it in the silent slot and fade over
+      const next = 1 - g.pslot, sl = g.pslots[next];
+      buildSlot(sl, bands);
+      glide(live.out.gain, 0, t, 0.02);
+      g.pslot = next; live = sl;
+    } else {
+      peqFilters(bands).forEach((x, i) => {
+        const n = live.filters[i];
+        glide(n.frequency, x.f, t, tc); glide(n.Q, x.q, t, tc);
+        if (hasGain(x.type)) glide(n.gain, x.g, t, tc);
+      });
+    }
+    const curve = response(peqFilters(bands));
+    const auto = autoPre(curve);
+    const fromFile = state.peq.preamp != null ? Math.pow(10, state.peq.preamp / 20) : 1;
+    glide(live.pre.gain, Math.min(auto, fromFile), t, tc);
+    glide(live.out.gain, 1, t, 0.02);
+    glide(g.gOut.gain, 0, t, 0.02);
+  } else {
+    glide(live.out.gain, 0, t, 0.02);
+    glide(g.gOut.gain, 1, t, 0.02);
   }
 }
 
 const changed = () => audio.dispatchEvent(new Event('change'));
 
 // ---------- EQ ----------
-export function setEq(on) {
-  state.eqOn = !!on;
-  if (g) { applyEq(); setRoute(wanted()); }
-  changed();
-}
+const apply = () => { if (g) { applyEq(); setRoute(wanted()); } changed(); };
+export function setEq(on) { state.eqOn = !!on; apply(); }
 export function usePreset(id) {
   const p = presetOf(id);
   if (!p) return;
   state.preset = id;
-  state.gains = p.gains.map(clampDb);
+  if (p.kind === 'parametric') { state.mode = 'parametric'; state.peq = clonePeq(p.peq); }
+  else { state.mode = 'graphic'; state.gains = p.gains.map(clampDb); }
   state.eqOn = true;
-  if (g) { applyEq(); setRoute(wanted()); }
-  changed();
+  apply();
 }
 export function setBand(i, db) {
   if (i < 0 || i >= BANDS.length) return;
   state.gains = state.gains.slice();
   state.gains[i] = clampDb(db);
   state.preset = 'custom';
+  state.mode = 'graphic';
   state.eqOn = true;
-  if (g) { applyEq(); setRoute(wanted()); }
-  changed();
+  apply();
 }
+const clonePeq = q => ({ preamp: q?.preamp ?? null, bands: (q?.bands || []).slice(0, PEQ_MAX).map(cleanBand) });
+// switching to Parametric for the first time starts from what the graphic EQ does now
+export function setMode(mode) {
+  if (mode !== 'graphic' && mode !== 'parametric') return;
+  if (mode === 'parametric' && !state.peq.bands.length) {
+    state.peq = { preamp: null, bands: graphicFilters(state.gains).map(x => cleanBand({ ...x, q: x.type === 'peaking' ? 1.41 : 0.71 })) };
+  }
+  state.mode = mode;
+  state.preset = 'custom';
+  state.eqOn = true;
+  apply();
+}
+export function setPeqBand(i, patch) {
+  const b = state.peq.bands[i];
+  if (!b) return;
+  state.peq = { ...state.peq, bands: state.peq.bands.map((x, k) => (k === i ? cleanBand({ ...x, ...patch }) : x)) };
+  state.preset = 'custom';
+  apply();
+}
+export function addPeqBand() {
+  if (state.peq.bands.length >= PEQ_MAX) return false;
+  state.peq = { ...state.peq, bands: [...state.peq.bands, cleanBand({ type: 'peaking', f: 1000, g: 0, q: 1 })] };
+  state.preset = 'custom';
+  apply();
+  return true;
+}
+export function removePeqBand(i) {
+  state.peq = { ...state.peq, bands: state.peq.bands.filter((_, k) => k !== i) };
+  state.preset = 'custom';
+  apply();
+}
+export function setPeqPreamp(db) { state.peq = { ...state.peq, preamp: db == null ? null : Math.max(-30, Math.min(10, Number(db) || 0)) }; apply(); }
+
+// Import: returns { ok, kind, bands, skipped } or { ok: false }
+export function importEq(text, name) {
+  const r = parseEq(text);
+  if (!r) return { ok: false };
+  if (r.kind === 'graphic') {
+    const gains = pointsToBands(r.points, BANDS);
+    const top = Math.max(...gains);
+    state.gains = gains.map(x => clampDb(x - Math.max(0, top - MAX_DB)));
+    state.mode = 'graphic';
+  } else {
+    state.peq = { preamp: r.preamp, bands: r.bands };
+    state.mode = 'parametric';
+  }
+  state.preset = 'custom';
+  state.eqOn = true;
+  apply();
+  if (name) savePreset(name);
+  return { ok: true, kind: r.kind, bands: r.kind === 'parametric' ? r.bands.length : BANDS.length, skipped: r.skipped || 0 };
+}
+export function exportEq() {
+  if (state.mode === 'parametric') {
+    const pre = state.peq.preamp ?? 20 * Math.log10(autoPre(response(peqFilters(state.peq.bands))));
+    return toApoText(state.peq.bands, pre);
+  }
+  const bands = graphicFilters(state.gains).map(x => cleanBand({ ...x, q: x.type === 'peaking' ? 1.41 : 0.71 }));
+  return toApoText(bands, 20 * Math.log10(autoPre(response(graphicFilters(state.gains)))));
+}
+
 export function savePreset(name) {
   const clean = String(name || '').trim().slice(0, 40) || `My preset ${state.mine.length + 1}`;
-  const id = `u:${Date.now().toString(36)}`;
-  state.mine = [...state.mine, { id, name: clean, gains: state.gains.slice() }];
+  const id = `u:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}`;
+  const item = state.mode === 'parametric'
+    ? { id, name: clean, kind: 'parametric', peq: clonePeq(state.peq) }
+    : { id, name: clean, kind: 'graphic', gains: state.gains.slice() };
+  state.mine = [...state.mine, item];
   state.preset = id;
   changed();
   return id;
@@ -297,17 +410,25 @@ function fadeTo(v) {
 
 // ---------- saved state ----------
 export function exportState() {
-  return { eqOn: state.eqOn, preset: state.preset, gains: state.gains.slice(), mine: state.mine.map(p => ({ ...p, gains: p.gains.slice() })), concert: state.concert };
+  return {
+    eqOn: state.eqOn, preset: state.preset, gains: state.gains.slice(), mode: state.mode, peq: clonePeq(state.peq),
+    mine: state.mine.map(p => (p.kind === 'parametric' ? { ...p, peq: clonePeq(p.peq) } : { ...p, gains: p.gains.slice() })),
+    concert: state.concert,
+  };
 }
 export function importState(s) {
   if (!s || typeof s !== 'object') return;
   if (Array.isArray(s.gains) && s.gains.length === BANDS.length) state.gains = s.gains.map(clampDb);
   if (Array.isArray(s.mine)) {
     state.mine = s.mine
-      .filter(p => p && typeof p.id === 'string' && p.id.startsWith('u:') && Array.isArray(p.gains) && p.gains.length === BANDS.length)
+      .filter(p => p && typeof p.id === 'string' && p.id.startsWith('u:') && (p.kind === 'parametric' ? p.peq && Array.isArray(p.peq.bands) : Array.isArray(p.gains) && p.gains.length === BANDS.length))
       .slice(0, 50)
-      .map(p => ({ id: p.id.slice(0, 24), name: String(p.name || 'My preset').slice(0, 40), gains: p.gains.map(clampDb) }));
+      .map(p => (p.kind === 'parametric'
+        ? { id: p.id.slice(0, 24), name: String(p.name || 'My preset').slice(0, 40), kind: 'parametric', peq: clonePeq(p.peq) }
+        : { id: p.id.slice(0, 24), name: String(p.name || 'My preset').slice(0, 40), kind: 'graphic', gains: p.gains.map(clampDb) }));
   }
+  if (s.peq && Array.isArray(s.peq.bands)) state.peq = clonePeq(s.peq);
+  state.mode = s.mode === 'parametric' ? 'parametric' : 'graphic';
   state.preset = typeof s.preset === 'string' && (s.preset === 'custom' || presetOf(s.preset)) ? s.preset : 'custom';
   state.eqOn = !!s.eqOn;
   state.concert = s.concert && venueOf(s.concert) ? s.concert : null;

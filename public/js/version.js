@@ -2,9 +2,26 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '2.2.3',
+    date: '2026-12-18',
+    tag: 'Patch + Update · latest',
+    note: 'An update for computers: a parametric equaliser, lyrics in ImConcert and lyrics you can scroll. Android is not updated.',
+    new: [
+      'Parametric EQ: next to On in the equaliser. Add up to 20 filters, drag them on the curve, or type the numbers. Import a file from Equalizer APO, Squiglink or AutoEQ, and export yours',
+      'The equaliser presets follow published curves (Android and Winamp). Presets with no published curve to check against are gone: Small speakers, Vocal booster, Spoken word, Late night and R&B. Your own presets stay',
+      'One Translate button in Lyrics, in place of the two language buttons. It shows lyrics in another script in Latin letters, then translates them into English or Indonesian, whichever the song is not in. The language hangs below the button; for a song in neither, click it to switch',
+      'Lyrics in ImConcert: a Lyrics button next to EQ, with ImLyrics below it. The words take the venue\'s place, and the venue shrinks to one line',
+      'Lyrics scroll, in Now Playing and in ImConcert: with the wheel, or drag on a phone or tablet. "Back to the song" points up or down to the line being sung, and the lyrics go back on their own after 8 seconds',
+      'The line being sung always rests in the middle, and the edges fade only where more lines go on past them',
+    ],
+    fixed: [
+      'The ImConcert venue names sat too high in their buttons. They are now in the middle',
+    ],
+  },
+  {
     version: '2.2.2',
     date: '2026-12-18',
-    tag: 'Patch · latest',
+    tag: 'Patch',
     note: 'A patch for computers, all about steady sound. Android is not updated.',
     new: [
       'Works the same on every output: above 96 kHz (some DACs run at 192 or 384 kHz) FolioPlayer processes at 96 kHz and the system raises it to your device. Settings › Folio Engine › FolioAudio › Output shows both',
