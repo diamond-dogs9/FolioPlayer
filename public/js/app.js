@@ -531,7 +531,7 @@ function renderShell() {
     <div class="body">
       <aside class="sidebar">
         <div class="s brand">FolioPlayer</div>
-        <label class="search">${icon.search()}<input type="search" placeholder="Search" aria-label="Search songs" autocomplete="off" spellcheck="false"><kbd class="mo">/</kbd></label>
+        <label class="search">${icon.search()}<input type="search" placeholder="Search" aria-label="Search songs, albums, artists and folders" autocomplete="off" spellcheck="false"><kbd class="mo">/</kbd></label>
         <nav class="nav"><div class="pill"></div>${NAV.map(([k, l]) => `<button class="n" data-nav="${k}"><span class="ni">${icon[k]()}</span><span class="nl">${l}</span></button>`).join('')}</nav>
         <div class="side-foot">
           <div class="meta"></div>
@@ -692,6 +692,7 @@ async function showView(r, first = false) {
   mountView(main, r);
   main.scrollTop = 0;
   if (pendingGroup != null) requestAnimationFrame(focusPendingGroup);
+  if (pendingFolder != null && r === 'folders') requestAnimationFrame(focusPendingFolder);
   const v = main.firstElementChild;
   gsap.timeline()
     .from($('.title', v), { autoAlpha: 0, y: 14, duration: 0.9 })
@@ -917,7 +918,7 @@ function viewFolders() {
   return `${head('Folders')}${lib.folders.map(f => {
     const g = addList(f.tracks, null);
     const head = `<div class="gt"><div class="s t">${esc(f.name)}</div><div class="m num">${f.parent ? esc(f.parent) + ' · ' : ''}${plural(f.tracks.length, 'track')}</div></div>`;
-    return groupHTML(g, head, f.tracks.map((t, i) => rowHTML(t, g, i, { sub: t.artist })).join(''));
+    return groupHTML(g, head, f.tracks.map((t, i) => rowHTML(t, g, i, { sub: t.artist })).join(''), 'folder:' + f.dir);
   }).join('')}`;
 }
 
@@ -1713,6 +1714,7 @@ function bindSearch(input) {
     if (row) gsap.fromTo(row, { scale: 0.97 }, { scale: 1, duration: 0.4, ease: 'cozy', transformOrigin: '50% 50%', clearProps: 'transform' });
     if (pill) gsap.fromTo(pill, { backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'var(--panel-hi)', duration: 0.5 });
     if (it.kind === 'song') { sfx('play'); playTrack(it.t); }
+    else if (it.kind === 'folder') { sfx('nav'); goToFolder(it.f.dir); }
     else { sfx('nav'); goToGroup(it.kind === 'album' ? 'albums' : 'artists', it.kind === 'album' ? it.a.key : it.a.name); }
     setTimeout(done, 160); // long enough to see the press
   };
@@ -1732,6 +1734,7 @@ function bindSearch(input) {
     srItems = [
       ...res.artists.map(a => ({ kind: 'artist', a })),
       ...res.albums.map(a => ({ kind: 'album', a })),
+      ...res.folders.map(f => ({ kind: 'folder', f })),
       ...res.songs.map(t => ({ kind: 'song', t })),
     ];
     srActive = 0;
@@ -1765,15 +1768,16 @@ function bindSearch(input) {
     srEl.style.top = r.bottom + 8 + 'px';
     let last = '';
     srEl.innerHTML = `<div class="sr-pill"></div>` + (srItems.length ? srItems.map((it, i) => {
-      const headRow = it.kind !== last ? `<div class="sr-h">${{ artist: 'Artists', album: 'Albums', song: 'Songs' }[it.kind]}</div>` : '';
+      const headRow = it.kind !== last ? `<div class="sr-h">${{ artist: 'Artists', album: 'Albums', folder: 'Folders', song: 'Songs' }[it.kind]}</div>` : '';
       last = it.kind;
       if (it.kind === 'artist') {
         const n = it.a.albums.reduce((x, al) => x + al.tracks.length, 0);
         return `${headRow}<button class="sr-row" data-sr="${i}" role="option">${cover(it.a.albums[0])}<span class="tt"><span>${esc(it.a.name)}</span><small>Artist · ${plural(it.a.albums.length, 'album')} · ${plural(n, 'song')}</small></span></button>`;
       }
+      if (it.kind === 'folder') return `${headRow}<button class="sr-row" data-sr="${i}" role="option"><span class="cover srf">${icon.folders(20)}</span><span class="tt"><span>${esc(it.f.name)}</span><small>Folder${it.f.parent ? ' · ' + esc(it.f.parent) : ''} · ${plural(it.f.tracks.length, 'song')}</small></span></button>`;
       if (it.kind === 'album') return `${headRow}<button class="sr-row" data-sr="${i}" role="option">${cover(it.a)}<span class="tt"><span>${esc(it.a.title)}</span><small>Album · ${esc(it.a.artist)}${it.a.year ? ' · ' + esc(it.a.year) : ''}</small></span></button>`;
       return `${headRow}<button class="sr-row" data-sr="${i}" role="option">${cover(lib.albumMap.get(it.t.albumKey))}<span class="tt"><span>${esc(it.t.title)}</span><small>${esc(it.t.artist)} · ${esc(it.t.album)}</small></span><span class="d num">${fmt(it.t.duration)}</span></button>`;
-    }).join('') : `<div class="sr-empty">Nothing matches. Try a song, an artist or an album</div>`);
+    }).join('') : `<div class="sr-empty">Nothing matches. Try a song, an artist, an album or a folder</div>`);
     hydrateCovers(srEl);
     pill = $('.sr-pill', srEl);
     mark(true);
@@ -1845,6 +1849,16 @@ function queueToast(n, next) {
 // What a song, an album or an artist offers
 function openItemMenu(it, x, y, after) {
   const items = [];
+  if (it.kind === 'folder') {
+    const ids = it.f.tracks.map(t => t.id);
+    items.push({ label: 'Play folder', icon: icon.play(16), run: () => { sfx('play'); playQueue(ids, 0); } });
+    items.push({ label: 'Add to Up next', icon: icon.qadd(16), run: () => { ids.forEach(addToQueue); sfx('toggle'); queueToast(ids.length); } });
+    items.push({ label: 'Add to playlist…', icon: icon.pladd(16), run: () => openPlaylistPicker(ids) });
+    items.push('-');
+    items.push({ label: 'Go to folder', icon: icon.folders(16), run: () => goToFolder(it.f.dir) });
+    openMenu(x, y, items, after);
+    return;
+  }
   if (it.kind === 'song') {
     const t = it.t, a = lib.albumMap.get(t.albumKey);
     items.push({ label: 'Play', icon: icon.play(16), run: () => { sfx('play'); playTrack(t); } });
@@ -1872,6 +1886,27 @@ function openItemMenu(it, x, y, after) {
 
 // Open an album's or an artist's page, and point out one song on it when one is given
 let pendingGroup = null;
+// from search: Folders opens at the folder, which is brought into view and lit for a moment
+let pendingFolder = null;
+function goToFolder(dir) {
+  pendingFolder = dir;
+  if (viewRoute === 'folders') focusPendingFolder(); else location.hash = '#/folders';
+}
+function focusPendingFolder() {
+  if (pendingFolder == null) return;
+  const dir = pendingFolder;
+  pendingFolder = null;
+  const main = $('.main');
+  main.classList.add('measured');            // every group laid out for real, so the jump lands exactly
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const g = $$('.group', main).find(x => x.dataset.gkey === 'folder:' + dir);
+    if (!g) return;
+    const mr = main.getBoundingClientRect(), gr = g.getBoundingClientRect();
+    main.scrollTo({ top: Math.max(0, main.scrollTop + (gr.top - mr.top) - 16), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    const gh = $('.gh', g);
+    if (gh) gsap.fromTo(gh, { backgroundColor: 'var(--accent-soft)' }, { backgroundColor: 'rgba(0,0,0,0)', duration: 1.8, delay: 0.45, ease: 'power2.out', clearProps: 'backgroundColor' });
+  }));
+}
 function goToGroup(view, key, songId = null) {
   const kind = view === 'albums' ? 'album' : 'artist';
   pendingGroup = { songId };
@@ -1954,19 +1989,21 @@ function press(el) {
 
 let scrubTo = null;
 function bindSeek(el) {
+  quietSideButtons(el);
   let dragging = false;
   const at = e => { const r = el.getBoundingClientRect(); return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)); };
   el.addEventListener('pointerdown', e => {
-    if (!player.current()) return;
-    dragging = true;
+    // only the main button (left click, a finger, a pen tip) seeks; right, middle and side buttons do nothing
+    if (!player.current() || e.button !== 0 || !e.isPrimary) return;
+    dragging = e.pointerId;
     el.classList.add('drag');
     el.setPointerCapture(e.pointerId);
     scrubTo = at(e);
     kick();
   });
-  el.addEventListener('pointermove', e => { if (dragging) scrubTo = at(e); });
+  el.addEventListener('pointermove', e => { if (dragging === e.pointerId) scrubTo = at(e); });
   el.addEventListener('pointerup', e => {
-    if (!dragging) return;
+    if (dragging !== e.pointerId) return;
     dragging = false;
     el.classList.remove('drag');
     seek(at(e) * player.duration());
@@ -2205,23 +2242,34 @@ function paintWave(w, p) {
   for (let i = a; i < b; i++) bars[i].classList.toggle('p', i < n);
 }
 
+// The side buttons of a mouse (back, forward) do nothing over the waveform and the seek bar: the browser
+// would otherwise go back a page and close Now Playing from under the pointer.
+function quietSideButtons(el) {
+  for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'auxclick']) el.addEventListener(t, e => { if (e.button === 3 || e.button === 4) { e.preventDefault(); e.stopPropagation(); } });
+}
 function bindWave(w) {
+  quietSideButtons(w);
   w.addEventListener('pointerdown', e => {
-    const move = ev => { const r = w.getBoundingClientRect(); scrubTo = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)); };
+    // only the main button (left click, a finger, a pen tip) seeks; right, middle and side buttons do nothing
+    if (e.button !== 0 || !e.isPrimary || !player.current()) return;
+    const move = ev => { if (ev.pointerId !== e.pointerId) return; const r = w.getBoundingClientRect(); scrubTo = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)); };
     move(e);
     kick();
     w.setPointerCapture(e.pointerId);
+    const done = ev => { w.removeEventListener('pointermove', move); w.removeEventListener('pointerup', up); w.removeEventListener('pointercancel', cancel); };
     const up = ev => {
+      if (ev.pointerId !== e.pointerId) return;
       move(ev);
       seek(scrubTo * player.duration());
       scrubTo = null;
       sfx('soft');
       kick();
-      w.removeEventListener('pointermove', move);
-      w.removeEventListener('pointerup', up);
+      done();
     };
+    const cancel = ev => { if (ev.pointerId !== e.pointerId) return; scrubTo = null; kick(); done(); };   // nothing moves if the press is taken away
     w.addEventListener('pointermove', move);
     w.addEventListener('pointerup', up);
+    w.addEventListener('pointercancel', cancel);
   });
   w.addEventListener('keydown', e => {
     if (e.key === 'ArrowRight') { seek(player.time() + 5); e.preventDefault(); e.stopPropagation(); kick(); }
@@ -3717,12 +3765,13 @@ function paintView(vp, idx) {
   for (let i = from; i < to; i++) {
     const d = Math.abs(i - idx);
     // lines three or more away rest dim and soft; only the few near the sung line are eased
-    const far = d >= 3 && !all;
-    // past and coming lines soften a little more the further they are from the one being sung
+    // Past and coming lines soften a little more the further they are from the one being sung, the same
+    // on both sides. The depth settles quickly (0.6 s) while the list glides: a slower settle left the
+    // line just sung clearer than the one coming for a second after every change.
     lineTo(lines[i],
       i === idx ? 1 : idx < 0 && i === 0 ? 0.45 : d === 1 ? 0.42 : d === 2 ? 0.24 : 0.12,
       i === idx ? 0 : idx < 0 && i === 0 ? 1 : d === 1 ? 1.2 : d === 2 ? 2.2 : 3,
-      i === idx ? 1 : rest, i === idx ? tc.accent : tc.text, far ? 0 : dur);
+      i === idx ? 1 : rest, i === idx ? tc.accent : tc.text, Math.min(dur, 0.6));
   }
 }
 
@@ -3906,25 +3955,29 @@ function openSearchSheet() {
   const el = document.createElement('div');
   el.className = 'msheet';
   el.innerHTML = `<div class="mtop"><button class="ib" data-close aria-label="Back">${icon.left(20)}</button>
-    <label class="search">${icon.search()}<input type="search" placeholder="Search songs" aria-label="Search songs" autocomplete="off" spellcheck="false"></label></div>
+    <label class="search">${icon.search()}<input type="search" placeholder="Search songs and folders" aria-label="Search songs and folders" autocomplete="off" spellcheck="false"></label></div>
     <div class="mcount"></div><div class="mres"></div>`;
   layer.appendChild(el);
   const close = () => gsap.to(el, { autoAlpha: 0, y: 12, duration: 0.35, ease: 'drift', onComplete: () => el.remove() });
   pushLayer(close);
   gsap.fromTo(el, { autoAlpha: 0, y: 12 }, { autoAlpha: 1, y: 0, duration: 0.5 });
   const input = $('input', el), out = $('.mres', el), count = $('.mcount', el);
-  let items = [];
+  let items = [], folders = [];
   const draw = () => {
     items = search(input.value, 40);
+    folders = input.value.trim() ? searchAll(input.value, { artists: 0, albums: 0, folders: 3, songs: 0 }).folders : [];
     const q = input.value.trim();
-    count.innerHTML = q ? `<span>${plural(items.length, 'song')}</span><span>Tap one and it plays</span>` : '<span>Title, artist or album. Romaji works too.</span>';
-    out.innerHTML = items.map((t, i) => `<button class="sr-row" data-sr="${i}">${cover(lib.albumMap.get(t.albumKey))}<span class="tt"><span>${esc(t.title)}</span><small>${esc(t.artist)} · ${esc(t.album)}</small></span><span class="d num">${t.duration ? fmt(t.duration) : '–'}</span></button>`).join('');
+    count.innerHTML = q ? `<span>${plural(items.length, 'song')}${folders.length ? ' · ' + plural(folders.length, 'folder') : ''}</span><span>Tap one and it plays</span>` : '<span>Title, artist, album or folder. Romaji works too.</span>';
+    out.innerHTML = folders.map((f, i) => `<button class="sr-row" data-mf="${i}"><span class="cover srf">${icon.folders(20)}</span><span class="tt"><span>${esc(f.name)}</span><small>Folder${f.parent ? ' · ' + esc(f.parent) : ''} · ${plural(f.tracks.length, 'song')}</small></span></button>`).join('')
+      + items.map((t, i) => `<button class="sr-row" data-sr="${i}">${cover(lib.albumMap.get(t.albumKey))}<span class="tt"><span>${esc(t.title)}</span><small>${esc(t.artist)} · ${esc(t.album)}</small></span><span class="d num">${t.duration ? fmt(t.duration) : '–'}</span></button>`).join('');
     hydrateCovers(out);
   };
   input.addEventListener('input', draw);
   input.addEventListener('keydown', e => { if (e.key === 'Enter' && items[0]) { sfx('play'); playTrack(items[0]); requestClose(); } });
   el.addEventListener('click', e => {
     if (e.target.closest('[data-close]')) { requestClose(); return; }
+    const mf = e.target.closest('[data-mf]');
+    if (mf) { sfx('nav'); const f = folders[+mf.dataset.mf]; input.blur(); requestClose(); setTimeout(() => goToFolder(f.dir), 380); return; }
     const b = e.target.closest('[data-sr]');
     if (b) { sfx('play'); playTrack(items[+b.dataset.sr]); input.blur(); requestClose(); }
   });

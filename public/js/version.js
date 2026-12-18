@@ -10,6 +10,7 @@ self.FOLIO_RELEASES = [
       'Press Translate to start. Below it hang English, Indonesian and Latin (for songs in another script): choose the language, or press the chosen one again for no translation, and turn Latin letters on or off',
       'Hold Translate, or right-click it, to turn Translate off',
       'Settings › Dictionaries has a Translate section: download English and Indonesian ahead of time, and see what is on this device',
+      'Search finds folders too, and takes you to the folder in Folders',
     ],
     fixed: [
       'Translate is rebuilt: one request at a time, the song in groups whose lines must come back intact, a result that comes back unchanged is never kept, and a song that turns out to be in the other language goes the other way once. Everything still happens on this device',
@@ -18,6 +19,10 @@ self.FOLIO_RELEASES = [
       'Text in the ImConcert empty state and in the row below Translate was off centre',
       'Long titles and names stop at two lines or shorten with an ellipsis instead of running out of their box',
       'Lyrics centre again when their view changes size',
+      'Immersive faded nothing at the top: every button but Immersive and Lyrics now steps back again',
+      'On phones and narrow windows Immersive could not be left, because its button sits under More, which Immersive hides. The Immersive button stays in the bar while it is on',
+      'The waveform and the seek bar answer only the main button (left click, a finger or a pen). Right, middle and side buttons do nothing, and the side buttons no longer go back a page from there',
+      'The soft focus on the lines above and below the one being sung is now the same at every moment, not only once it has settled',
     ],
   },
   {
