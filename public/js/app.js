@@ -55,7 +55,7 @@ const uiSize = () => (UI_SIZES[localStorage.getItem('folio.size')] ? localStorag
 function applyUiSize(key = uiSize()) { document.documentElement.style.fontSize = UI_SIZES[key] === 1 ? '' : `${16 * UI_SIZES[key]}px`; }
 applyUiSize();
 
-const settings = { sounds: true, fades: true, gapless: true, replaygain: true, drop: true, dedupe: true, romaji: false, autoLyrics: false, termsAccepted: false,
+const settings = { sounds: true, fades: true, gapless: true, replaygain: true, drop: true, dedupe: true, autoLyrics: false, termsAccepted: false,
   artistInfo: true, translate: false, translateTo: (navigator.language || '').toLowerCase().startsWith('id') ? 'id' : 'en', immersive: false, imLyrics: false,
   audio: null, concertLast: 'hall' };
 const isMobile = matchMedia('(max-width: 760px)');
@@ -161,7 +161,7 @@ function sheetDrag(el) {
 let tc = colorsOf(loadTheme());
 window.addEventListener('folio-theme', e => {
   tc = e.detail;
-  if (stage) { stage.lyricIdx = -2; stage.snap = true; paint(); }
+  resetLyricViews(); paint();
 });
 
 // Artwork already seen once is drawn at once, with no fade: a cover that is rebuilt never blinks.
@@ -1289,8 +1289,8 @@ function viewSettings(sub) {
       <div class="set"><div class="grow"><div class="t">Gentle fades</div><div class="m">Music eases in and out on play and pause</div></div>${toggleBtn('fades', settings.fades)}</div>`)}
     ${sgroup('Lyrics', `
       <div class="set"><div class="grow"><div class="t">Find lyrics automatically</div><div class="m">Songs without lyrics are looked up when you open Lyrics</div></div>${toggleBtn('autoLyrics', settings.autoLyrics)}</div>
-      <div class="set"><div class="grow"><div class="t">Latin letters</div><div class="m">Lyrics in other scripts also shown in Latin letters</div></div>${toggleBtn('romaji', settings.romaji)}</div>
-      <div class="set"><div class="grow"><div class="t">Translate into</div><div class="m">${translatorSupported() ? 'Made on this device. Turn it on with the button in Lyrics' : FIREFOX ? 'Not available in Firefox. Use Edge or Chrome for this' : 'Needs Edge 148 or Chrome 138 or newer'}</div></div>
+      <div class="set"><div class="grow"><div class="t">Translate</div><div class="m">Other scripts turn into Latin letters, then the words into English or Indonesian, whichever the song is not in</div></div>${toggleBtn('translate', settings.translate)}</div>
+      <div class="set"><div class="grow"><div class="t">For songs in other languages</div><div class="m">${translatorSupported() ? 'Made on this device. Change it any time below Translate in Lyrics' : FIREFOX ? 'Translation is not available in Firefox, so Translate shows Latin letters only. Use Edge or Chrome for both' : 'Translation needs Edge 148 or Chrome 138 or newer. Latin letters work everywhere'}</div></div>
         <div class="seg" role="group" aria-label="Translate lyrics into">${Object.entries(TARGETS).map(([k, n]) => `<button class="${settings.translateTo === k ? 'on' : ''}" data-trto="${k}" aria-pressed="${settings.translateTo === k}" ${translatorSupported() ? '' : 'disabled'}>${n}</button>`).join('')}</div></div>
       <a class="set link" href="#/settings/language"><div class="grow"><div class="t">Dictionaries</div><div class="m">${langCount} languages · ${waiting.length ? `${waiting.join(', ')} not downloaded` : 'all on this device'}</div></div><span class="go">Manage${icon.left(16)}</span></a>`,
       'Lyrics come from the file first, then a .lrc file beside it, then Folio Engine, then the internet when allowed. Synced lyrics win over plain ones.')}
@@ -1562,7 +1562,7 @@ document.addEventListener('click', async e => {
     if (k === 'dedupe') { lib.dedupe = settings.dedupe; rebuild(); renderMeta(); }
     if (k === 'autoLyrics') { saveSettings(); refreshView(); sfx('toggle'); return; }
     if (k === 'artistInfo') { saveSettings(); refreshView(); sfx('toggle'); return; }
-    if (k === 'romaji') { saveSettings(); romanButton(); if (stage) { if (settings.romaji) ensureRoman(); else redrawLyrics(); } }
+    if (k === 'translate') { saveSettings(); lyricButtons(); if (settings.translate) startTranslate(); else redrawLyrics(); }
     saveSettings();
     sfx('toggle');
     gsap.timeline()
@@ -2036,8 +2036,8 @@ function paint() {
   }
   if (stage) {
     $$('.wave', stage.el).forEach(w => paintWave(w, p));
-    if (stage.mode === 'lyrics') { paintLyrics(time); if (settings.imLyrics) paintWords(time - (stage.offset || 0)); }
   }
+  if (lyricsShown()) { paintLyrics(time); if (settings.imLyrics) paintWords(time - (lyr.offset || 0)); }
 }
 
 // =====================================================================
@@ -2227,22 +2227,29 @@ function npHTML(t, a) {
   </div>`;
 }
 
-function lyricsCol(t, ly) {
-  const rm = settings.romaji && ly ? romanCache.get(ly.lines.map(l => l.text).join('\n')) : null;
+// the lyric lines themselves, the same in Now Playing and in ImConcert
+function lyricsBody(ly, where) {
+  const rm = settings.translate && ly ? romanCache.get(ly.lines.map(l => l.text).join('\n')) : null;
   const tr = settings.translate && ly ? trCache.get(trKey()) : null;
   const words = settings.imLyrics && ly?.synced ? imTimes() : null;
   const oText = (l, i) => words?.[i] ? words[i].map((w, j) => `<span class="wd" data-w="${j}">${esc(w.text)}</span>${esc(w.tail)}`).join('') : esc(l.text);
   const line = (l, i) => `<span class="o">${oText(l, i)}</span>${rm?.[i] ? `<span class="rm">${esc(rm[i])}</span>` : ''}${tr?.[i] && tr[i] !== l.text ? `<span class="tl">${esc(tr[i])}</span>` : ''}`;
-  let body;
-  if (!ly && stage?.lsrc?.hidden) body = `<div class="none"><h2 class="s">Lyrics removed</h2><p>Folio Engine will not look for them again on its own. Find lyrics brings them back.</p><button class="btn ghost sm" data-s="find">${icon.search()}Find lyrics</button></div>`;
-  else if (!ly) body = `<div class="none"><h2 class="s">There's no lyrics, I know you recognized the lyric :)</h2><p>Lyrics are read from the file's metadata. This one has none.</p><button class="btn ghost sm" data-s="find">${icon.search()}Find lyrics</button></div>`;
-  else if (!ly.synced) body = `<div class="free">${ly.lines.map((l, i) => `<div class="s ln">${line(l, i)}</div>`).join('')}</div>`;
-  else body = `<div class="viewport"><div class="list">${ly.lines.map((l, i) => `<div class="s ln" data-i="${i}">${line(l, i)}</div>`).join('')}</div></div>`;
-  const off = stage?.offset || 0;
+  const find = where === 'stage' ? `<button class="btn ghost sm" data-s="find">${icon.search()}Find lyrics</button>` : '';
+  if (!ly && lyr.lsrc?.hidden) return `<div class="none"><h2 class="s">Lyrics removed</h2><p>Folio Engine will not look for them again on its own. Find lyrics brings them back.</p>${find}</div>`;
+  if (!ly) return where === 'stage'
+    ? `<div class="none"><h2 class="s">There's no lyrics, I know you recognized the lyric :)</h2><p>Lyrics are read from the file's metadata. This one has none.</p>${find}</div>`
+    : `<div class="none"><h2 class="s">No lyrics for this song</h2><p>Find lyrics in Now Playing, then they show here too.</p></div>`;
+  if (!ly.synced) return `<div class="free">${ly.lines.map((l, i) => `<div class="s ln">${line(l, i)}</div>`).join('')}</div>`;
+  return `<div class="lvwrap"><div class="viewport"><div class="list">${ly.lines.map((l, i) => `<div class="s ln" data-i="${i}">${line(l, i)}</div>`).join('')}</div></div>
+    <button class="lback" data-lback hidden><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 3v10M4 9l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Back to the song</button></div>`;
+}
+
+function lyricsCol(t, ly) {
+  const off = lyr.offset || 0;
   const timing = ly?.synced ? `<span class="loff"><button class="ib" data-off="-0.5" aria-label="Lyrics earlier">−0.5</button><span class="mo" data-offv>${offLabel(off)}</span><button class="ib" data-off="0.5" aria-label="Lyrics later">+0.5</button></span>` : '';
-  const src = ly && stage?.lsrc ? `<div class="lsrc"><span class="lsrc-t"><span>${esc(sourceText(stage.lsrc))}</span></span>${timing}</div>` : '';
+  const src = ly && lyr.lsrc ? `<div class="lsrc"><span class="lsrc-t"><span>${esc(sourceText(lyr.lsrc))}</span></span>${timing}</div>` : '';
   const a = lib.albumMap.get(t.albumKey);
-  return `<div class="lhead">${cover(a)}<div><div class="t">${esc(t.title)}</div><div class="m"><button class="lnk" data-goartist="${esc(t.artist)}">${esc(t.artist)}</button> · <button class="lnk" data-goalbum="${esc(t.albumKey)}">${esc(t.album)}</button></div></div></div><div class="eyebrow">Lyrics · ${esc(t.title)} · <button class="lnk" data-goartist="${esc(t.artist)}">${esc(t.artist)}</button></div>${body}${src}`;
+  return `<div class="lhead">${cover(a)}<div><div class="t">${esc(t.title)}</div><div class="m"><button class="lnk" data-goartist="${esc(t.artist)}">${esc(t.artist)}</button> · <button class="lnk" data-goalbum="${esc(t.albumKey)}">${esc(t.album)}</button></div></div></div><div class="eyebrow">Lyrics · ${esc(t.title)} · <button class="lnk" data-goartist="${esc(t.artist)}">${esc(t.artist)}</button></div>${lyricsBody(ly, 'stage')}${src}`;
 }
 
 const offLabel = v => (v ? `Timing ${v > 0 ? '+' : ''}${v.toFixed(1)} s` : 'Timing 0.0 s');
@@ -2255,23 +2262,23 @@ const sourceText = r => {
 
 // Folio Engine decides which lyrics to show; the stage asks again after a save
 async function refreshLyrics(autoFind = true) {
-  if (!stage) return;
-  const t = stage.track;
+  const t = player.current();
+  if (!t || (!stage && !concertUI)) return;
+  lyrFor(t);
   const r = await resolveLyrics(t);
-  if (stage?.track.id !== t.id) return;
+  if (lyr.track?.id !== t.id) return;
   if (!r.lyrics && !r.hidden && autoFind && settings.autoLyrics && navigator.onLine) {
     const hit = await getExact(t);
     if (hit) { await saveLyrics(t, hit.raw, 'lrclib', hit.id); return refreshLyrics(false); }
   }
-  stage.lyrics = r.lyrics;
-  stage.lsrc = r;
-  stage.offset = await getOffset(t);
-  stage.lang = r.lyrics ? lyricLang(r.lyrics.lines.map(l => l.text).join('\n')) : null;
-  romanButton();
-  imButton();
-  stage.trInfo = null;
-  trButton();
-  if (stage.mode === 'lyrics') { redrawLyrics(); ensureRoman(); if (settings.translate) ensureTranslation(false); }
+  lyr.lyrics = r.lyrics;
+  lyr.lsrc = r;
+  lyr.offset = await getOffset(t);
+  lyr.lang = r.lyrics ? lyricLang(r.lyrics.lines.map(l => l.text).join('\n')) : null;
+  lyr.trInfo = null;
+  lyr.trTo = null;
+  lyricButtons();
+  if (lyricsShown()) { redrawLyrics(); if (settings.translate) { ensureRoman(); ensureTranslation(false); } }
 }
 
 function lyricsHTML(t, a, ly) {
@@ -2285,7 +2292,7 @@ function lyricsHTML(t, a, ly) {
 function stageInner(mode) {
   const t = stage.track;
   const a = lib.albumMap.get(t.albumKey);
-  return mode === 'lyrics' ? lyricsHTML(t, a, stage.lyrics) : npHTML(t, a);
+  return mode === 'lyrics' ? lyricsHTML(t, a, lyr.lyrics) : npHTML(t, a);
 }
 
 const artSel = mode => (mode === 'lyrics' ? '.lyrics .art .cover' : '.np .art .cover');
@@ -2300,8 +2307,7 @@ function openStage(mode = 'now') {
       <button class="ib" data-s="close" aria-label="Close">${icon.down()}<span class="lbl">Close</span></button>
       <span class="mid">Now playing</span>
       <div class="right">
-        <button class="ib" data-s="roman" hidden></button>
-        <button class="ib" data-s="tr" hidden></button>
+        ${trHTML('s')}
         <button class="ib" data-s="pladd" aria-label="Add to playlist">${icon.pladd()}<span class="lbl">Add to playlist</span></button>
         <button class="ib" data-s="tags" aria-label="Tag editor">${icon.edit()}<span class="lbl">Tag editor</span></button>
         <button class="ib" data-s="find" aria-label="Lyric editor">${icon.lyred()}<span class="lbl">Lyric editor</span></button>
@@ -2318,11 +2324,12 @@ function openStage(mode = 'now') {
     </div><div class="content"></div>`;
   layer.appendChild(el);
   el.classList.toggle('is-lyrics', mode === 'lyrics');
-  stage = { el, mode, track: t, lyrics: parseLyrics(t.lyrics), lyricIdx: -2, lsrc: null, offset: 0 };
+  stage = { el, mode, track: t };
+  lyrFor(t);
   stageGestures(el);
+  lyricScrolling(el);
   setImmersive(settings.immersive, true);
   paintAudioButtons();
-  stage.lang = stage.lyrics ? lyricLang(stage.lyrics.lines.map(l => l.text).join('\n')) : null;
   const pane = document.createElement('div');
   pane.className = 'pane';
   pane.innerHTML = stageInner(mode);
@@ -2351,8 +2358,8 @@ function wireStage(grow = true) {
       if (a === 'close') requestClose();
       if (a === 'mode') toggleLyrics();
       if (a === 'queue') openQueue();
-      if (a === 'roman') toggleRoman();
       if (a === 'tr') toggleTranslate();
+      if (a === 'trto') chooseTarget();
       if (a === 'im') toggleIm();
       if (a === 'droplyr') removeSongLyrics();
       if (a === 'tags') openTagEditor([stage.track.id]);
@@ -2373,57 +2380,52 @@ function wireStage(grow = true) {
     const off = e.target.closest('[data-off]');
     if (off) {
       const t = stage.track;
-      setOffset(t, (stage.offset || 0) + parseFloat(off.dataset.off)).then(v => {
+      setOffset(t, (lyr.offset || 0) + parseFloat(off.dataset.off)).then(v => {
         if (stage?.track.id !== t.id) return;
-        stage.offset = v;
+        lyr.offset = v;
         const lbl = $('[data-offv]', stage.pane);
         if (lbl) lbl.textContent = offLabel(v);
-        stage.lyricIdx = -2;
+        resetLyricViews(false);
         paint();
       });
       sfx('soft');
       return;
     }
-    const ln = e.target.closest('.viewport .ln');
-    if (ln && stage.lyrics?.synced) { seek(stage.lyrics.lines[+ln.dataset.i].t + (stage.offset || 0)); sfx('soft'); kick(); }
+    lyricClick(e);
   };
   $$('.wave', stage.pane).forEach(w => { bindWave(w); fillWave(w, stage.track, grow); });
   hydrateCovers(stage.pane);
   syncPP();
-  stage.lyricIdx = -2;
-  stage.snap = true; // the first lyrics paint lands in place, it does not scroll in
   lastSec = -1;
   paint();
-  romanButton();
-  ensureRoman();
+  lyricButtons();
+  if (settings.translate) ensureRoman();
 }
 
 // ---------- romaji ----------
 const romanCache = new Map(); // lyrics text -> romanised lines
 let romanLoading = false;
 
-const romanKey = () => stage?.lyrics ? stage.lyrics.lines.map(l => l.text).join('\n') : '';
-
-function romanButton() {
-  const b = stage && $('[data-s="roman"]', stage.el);
-  if (!b) return;
-  const show = stage.mode === 'lyrics' && !!stage.lang;
-  b.hidden = !show;
-  b.textContent = langLabel(stage.lang) + (romanLoading ? ' ·' : '');
-  b.title = `${LANGS[stage.lang]?.name || ''} in Latin letters`;
-  b.classList.toggle('on', settings.romaji);
+// the lyrics of the song playing, shared by Lyrics in Now Playing and by ImConcert
+const lyr = { track: null, lyrics: null, lsrc: null, offset: 0, lang: null, trInfo: null, trTo: null, imFor: null, im: null };
+// what the file's own tags hold, shown at once while Folio Engine decides which lyrics to use
+function lyrFor(t) {
+  if (lyr.track?.id === t.id) return;
+  Object.assign(lyr, { track: t, lyrics: parseLyrics(t.lyrics), lsrc: null, offset: 0, trInfo: null, trTo: null });
+  lyr.lang = lyr.lyrics ? lyricLang(lyr.lyrics.lines.map(l => l.text).join('\n')) : null;
 }
+const romanKey = () => lyr.lyrics ? lyr.lyrics.lines.map(l => l.text).join('\n') : '';
 
 async function ensureRoman() {
-  if (!stage || !settings.romaji || !stage.lang || stage.mode !== 'lyrics' || romanCache.has(romanKey())) return;
-  const t = stage.track;
+  if (!settings.translate || !lyr.lang || !lyr.lyrics || !lyricsShown() || romanCache.has(romanKey())) return;
+  const t = lyr.track;
   romanLoading = true;
-  romanButton();
+  lyricButtons();
   const key = romanKey();
-  const kanji = stage.lang === 'ja' && /[\u4e00-\u9fff]/.test(key) && !dictionaryLoaded();
+  const kanji = lyr.lang === 'ja' && /[\u4e00-\u9fff]/.test(key) && !dictionaryLoaded();
   const slow = kanji && setTimeout(() => toast('Opening the Japanese dictionary. Only slow the first time.'), 600);
   try {
-    romanCache.set(key, await romanize(stage.lyrics.lines.map(l => l.text), stage.lang));
+    romanCache.set(key, await romanize(lyr.lyrics.lines.map(l => l.text), lyr.lang));
     if (kanji) setSearchRomanizer(romanizeText);
   } catch (err) {
     if (err instanceof NeedsPack) toast(`Pinyin needs the Chinese dictionary (${PACKS.find(p => p.id === err.pack).size}).`, 'Download', () => getPack(err.pack).then(ok => ok && ensureRoman()));
@@ -2431,23 +2433,23 @@ async function ensureRoman() {
   }
   clearTimeout(slow);
   romanLoading = false;
-  romanButton();
-  if (stage?.track.id === t.id) redrawLyrics();
+  lyricButtons();
+  if (lyr.track?.id === t.id) redrawLyrics();
 }
 
 function redrawLyrics() {
-  const col = stage && $('.lyrics .col', stage.pane);
-  if (!col) return;
-  gsap.to(col, {
-    autoAlpha: 0, duration: 0.25, ease: 'drift', overwrite: true, onComplete: () => {
-      if (!stage || !col.isConnected) return;
-      col.innerHTML = lyricsCol(stage.track, stage.lyrics);
-      stage.lyricIdx = -2;
-      stage.snap = true;
-      paintLyrics(player.time());
-      gsap.to(col, { autoAlpha: 1, duration: 0.6 });
-    },
-  });
+  const col = stage?.mode === 'lyrics' && $('.lyrics .col', stage.pane);
+  if (col) {
+    gsap.to(col, {
+      autoAlpha: 0, duration: 0.25, ease: 'drift', overwrite: true, onComplete: () => {
+        if (!stage || !col.isConnected) return;
+        col.innerHTML = lyricsCol(stage.track, lyr.lyrics);
+        paintLyrics(player.time());
+        gsap.to(col, { autoAlpha: 1, duration: 0.6 });
+      },
+    });
+  }
+  if (concertUI?.lyrics) redrawConcertLyrics();
 }
 
 // ---------- Folio Engine lists in Settings: saved and removed lyrics, tag changes, history ----------
@@ -2489,12 +2491,11 @@ async function openEngineList(kind) {
 
 // ---------- ImLyrics: each word lights and rises as it is sung ----------
 function imTimes() {
-  const ly = stage?.lyrics;
+  const ly = lyr.lyrics;
   if (!ly?.synced) return null;
-  if (stage.imFor !== ly) { stage.imFor = ly; stage.im = wordTimes(ly.lines, stage.lang); }
-  return stage.im;
+  if (lyr.imFor !== ly) { lyr.imFor = ly; lyr.im = wordTimes(ly.lines, lyr.lang); }
+  return lyr.im;
 }
-let imLine = -1;
 // The audio clock moves in uneven steps (it is read when the sound card asks for more), which made the
 // words stutter. ImLyrics follows a steady clock instead, gently pulled back to the audio if they drift.
 const imClock = { base: 0, at: 0 };
@@ -2508,41 +2509,42 @@ function steadyTime(audio) {
 const DIM = 0.45, LIFT = 0.1; // unsung words at 45%; a word rises by a tenth of its height
 const setWord = (w, b, l) => { w.style.opacity = (DIM + (1 - DIM) * b).toFixed(3); w.style.transform = l > 0.001 ? `translateY(${(-l * LIFT).toFixed(4)}em)` : ''; };
 function paintWords(audioTime) {
-  const ly = stage?.lyrics, wt = imTimes();
+  const ly = lyr.lyrics, wt = imTimes();
   if (!ly || !wt) return;
   const time = steadyTime(audioTime);
   const idx = lyricIndex(ly.lines, time);
-  const list = $('.lyrics .list', stage.pane);
-  if (!list) return;
-  if (imLine !== idx) {
-    // the line just left rests lit, and leaves its own layer; only the line being sung changes each frame
-    const old = list.children[imLine];
-    if (old) { old.classList.remove('imcur'); for (const w of old.querySelectorAll('.wd')) w.style.cssText = ''; }
-    imLine = idx;
-    list.children[idx]?.classList.add('imcur');
-    // the coming line waits unlit, so its words do not dim all at once when it starts
-    for (const w of list.children[idx + 1]?.querySelectorAll('.wd') || []) setWord(w, 0, 0);
-  }
-  const el = list.children[idx], words = wt[idx];
-  if (!el || !words) return;
-  const spans = el.querySelectorAll('.wd');
-  for (let j = 0; j < spans.length && j < words.length; j++) {
-    const [b, l] = wordState(words[j], time);
-    setWord(spans[j], b, l);
+  for (const vp of lyricViewports()) {
+    const list = $('.list', vp);
+    if (!list) continue;
+    if (list._im !== idx) {
+      // the line just left rests lit, and leaves its own layer; only the line being sung changes each frame
+      const old = list.children[list._im];
+      if (old) { old.classList.remove('imcur'); for (const w of old.querySelectorAll('.wd')) w.style.cssText = ''; }
+      list._im = idx;
+      list.children[idx]?.classList.add('imcur');
+      // the coming line waits unlit, so its words do not dim all at once when it starts
+      for (const w of list.children[idx + 1]?.querySelectorAll('.wd') || []) setWord(w, 0, 0);
+    }
+    const el = list.children[idx], words = wt[idx];
+    if (!el || !words) continue;
+    const spans = el.querySelectorAll('.wd');
+    for (let j = 0; j < spans.length && j < words.length; j++) {
+      const [b, l] = wordState(words[j], time);
+      setWord(spans[j], b, l);
+    }
   }
 }
 function imButton() {
-  const b = stage && $('[data-s="im"]', stage.el);
-  if (!b) return;
-  b.hidden = !(stage.mode === 'lyrics' && stage.lyrics?.synced);
-  b.classList.toggle('on', settings.imLyrics);
-  b.setAttribute('aria-pressed', String(settings.imLyrics));
+  for (const b of lyrBtns('im')) {
+    b.hidden = !(shownIn(b.closest('.stage, .concert')) && lyr.lyrics?.synced);
+    b.classList.toggle('on', settings.imLyrics);
+    b.setAttribute('aria-pressed', String(settings.imLyrics));
+  }
 }
 function toggleIm() {
   settings.imLyrics = !settings.imLyrics;
   saveSettings();
   sfx('toggle');
-  imLine = -1;
   imButton();
   redrawLyrics();
 }
@@ -2666,73 +2668,132 @@ async function openArtistPhoto(name) {
   ]);
 }
 
-// ---------- translation (the browser's on-device translator; English or Indonesian) ----------
+// ---------- Translate: lyrics in another script turn into Latin letters, then the words into
+// English or Indonesian (the browser's on-device translator), whichever the song is not in ----------
 const trCache = new Map();
 let trLoading = false, trPct = 0;
-const onTrProgress = loaded => { trPct = loaded; trButton(); };
-const trKey = () => (stage?.lyrics ? `${settings.translateTo}\n${romanKey()}` : '');
-async function trButton() {
-  const b = stage && $('[data-s="tr"]', stage.el);
-  if (!b) return;
-  if (stage.mode !== 'lyrics' || !stage.lyrics || !translatorSupported()) { b.hidden = true; return; }
-  if (!stage.trInfo) {
-    const t = stage.track;
-    const info = await translationState(romanKey(), stage.lang, settings.translateTo);
-    if (stage?.track.id !== t.id) return;
-    stage.trInfo = info;
+const onTrProgress = loaded => { trPct = loaded; lyricButtons(); };
+const otherTo = k => (k === 'id' ? 'en' : 'id');
+const baseLang = l => String(l || '').toLowerCase().split('-')[0];
+const trTo = () => lyr.trTo || settings.translateTo;
+const trKey = () => (lyr.lyrics ? `${trTo()}\n${romanKey()}` : '');
+// a song in English can only go into Indonesian and the other way round; any other language can go into either
+const trChoices = () => { const s = baseLang(lyr.trInfo?.source); return s === 'en' || s === 'id' ? [trTo()] : ['en', 'id']; };
+const canTranslate = () => !!lyr.trInfo && lyr.trInfo.state !== 'unsupported' && lyr.trInfo.state !== 'same';
+let trProbing = null;
+// finds the song's language and the target that differs from it (Indonesian for an English song)
+async function trProbe() {
+  if (lyr.trInfo || !lyr.lyrics) return;
+  if (!translatorSupported()) { lyr.trInfo = { state: 'unsupported' }; return; }
+  if (trProbing) return trProbing;
+  const t = lyr.track, text = romanKey();
+  trProbing = (async () => {
+    // a browser that never answers (its language model missing) counts as no translator, after 5 s
+    const look = to => Promise.race([translationState(text, lyr.lang, to), new Promise(r => setTimeout(r, 5000, { state: 'unsupported' }))]).catch(() => ({ state: 'unsupported' }));
+    let to = settings.translateTo, info = await look(to);
+    if (info.state === 'same') { to = otherTo(to); info = await look(to); }
+    if (lyr.track?.id === t?.id && romanKey() === text) { lyr.trInfo = info; lyr.trTo = to; }
+  })();
+  try { await trProbing; } finally { trProbing = null; }
+}
+const trHTML = k => `<span class="trwrap"><button class="ib" data-${k}="tr" aria-pressed="false" aria-label="Translate" hidden>${icon.translate()}<span class="lbl">Translate</span></button><button class="ib imb trb" data-${k}="trto" hidden></button></span>`;
+const lyrBtns = name => [stage?.el, concertUI?.el].filter(Boolean).flatMap(r => $$(`[data-s="${name}"], [data-c="${name}"]`, r));
+const shownIn = r => (r === stage?.el ? stage.mode === 'lyrics' : !!concertUI?.lyrics);
+// Translate, the language below it, and ImLyrics, wherever lyrics are showing
+function lyricButtons() {
+  imButton();
+  // Latin letters are known at once; whether the words can be translated is looked up, then painted again
+  if (lyr.lyrics && !lyr.trInfo) { const t = lyr.track; trProbe().then(() => { if (lyr.track?.id === t?.id && lyr.trInfo) lyricButtons(); }); }
+  const latin = !!lyr.lang, words = canTranslate();
+  const busy = trLoading || romanLoading;
+  for (const b of lyrBtns('tr')) {
+    const r = b.closest('.stage, .concert');
+    b.hidden = !(shownIn(r) && lyr.lyrics && (latin || words));
+    const lb = $('.lbl', b);
+    lb.textContent = 'Translate' + (busy ? (trLoading && trPct > 0 && trPct < 1 ? ` ${Math.round(trPct * 100)}%` : ' ·') : settings.translate && lyr.trInfo?.needClick ? ' · start' : '');
+    b.title = words ? (latin ? `Latin letters, then ${TARGETS[trTo()]}` : `Translate into ${TARGETS[trTo()]}`) : 'Show in Latin letters';
+    b.classList.toggle('on', settings.translate);
+    b.setAttribute('aria-pressed', String(settings.translate));
   }
-  const st = stage.trInfo.state;
-  b.hidden = st === 'same' || st === 'unsupported';
-  // while a language downloads, the button counts it up
-  b.textContent = (settings.translateTo === 'id' ? 'Indonesian' : 'English') + (trLoading ? (trPct > 0 && trPct < 1 ? ` ${Math.round(trPct * 100)}%` : ' ·') : settings.translate && stage.trInfo.needClick ? ' · start' : '');
-  b.title = `Translate the lyrics into ${TARGETS[settings.translateTo]}`;
-  b.classList.toggle('on', settings.translate);
+  const two = trChoices().length > 1;
+  for (const b of lyrBtns('trto')) {
+    const r = b.closest('.stage, .concert');
+    b.hidden = !(shownIn(r) && lyr.lyrics && settings.translate && words);
+    b.textContent = TARGETS[trTo()];
+    b.disabled = !two;
+    b.title = two ? `Into ${TARGETS[trTo()]}. Click for ${TARGETS[otherTo(trTo())]}` : `This song is in ${TARGETS[otherTo(trTo())]}, so it goes into ${TARGETS[trTo()]}`;
+  }
 }
 // fromClick: a first use downloads the language pack, which the browser only allows after a click
 async function ensureTranslation(fromClick) {
-  if (!stage?.lyrics || !settings.translate || trCache.has(trKey())) return;
-  const t = stage.track, key = trKey();
-  if (!stage.trInfo) await trButton();
-  const info = stage?.trInfo;
-  if (!info || info.state === 'same' || info.state === 'unsupported') return;
+  if (!lyr.lyrics || !settings.translate || !lyricsShown()) return;
+  await trProbe();
+  const info = lyr.trInfo, key = trKey(), to = trTo(), t = lyr.track;
+  if (!canTranslate() || trCache.has(key)) return;
   if (info.state === 'download' && !fromClick) return; // waits for a click on the button
-  trLoading = true; trButton();
-  trPct = 0;
-  if (info.state === 'download') toast(`Downloading ${TARGETS[settings.translateTo]} for translation, once. After that it works offline.`);
-  const lines = stage.lyrics.lines.map(l => l.text);
+  trLoading = true; trPct = 0; lyricButtons();
+  if (info.state === 'download') toast(`Downloading ${TARGETS[to]} for translation, once. After that it works offline.`);
+  const lines = lyr.lyrics.lines.map(l => l.text);
   try {
-    trCache.set(key, await translateLines(lines, info.source, settings.translateTo, info.steps));
-    if (stage) stage.trInfo = { ...info, state: 'ready' };
+    trCache.set(key, await translateLines(lines, info.source, to, info.steps));
+    if (lyr.track?.id === t.id) lyr.trInfo = { ...info, state: 'ready' };
   } catch (err) {
     // The browser may refuse a start that is not straight from a click, or still be finishing the download.
     // Look again: if the language is ready by now, translate at once; if not, keep it on and wait for a click.
-    const again = await translationState(lines.join('\n'), stage?.lang, settings.translateTo).catch(() => null);
+    const again = await translationState(lines.join('\n'), lyr.lang, to).catch(() => null);
     let ok = false;
     if (again?.state === 'ready') {
-      try { trCache.set(key, await translateLines(lines, again.source, settings.translateTo, again.steps)); ok = true; } catch { /* below */ }
+      try { trCache.set(key, await translateLines(lines, again.source, to, again.steps)); ok = true; } catch { /* below */ }
     }
-    if (stage) stage.trInfo = ok ? { ...again, state: 'ready' } : { ...info, state: 'download', needClick: true };
-    if (!ok) toast(`${TARGETS[settings.translateTo]} is not downloaded yet. Click ${settings.translateTo === 'id' ? 'Indonesian' : 'English'} once more to start it.`);
+    if (lyr.track?.id === t.id) lyr.trInfo = ok ? { ...again, state: 'ready' } : { ...info, state: 'download', needClick: true };
+    if (!ok) toast(`${TARGETS[to]} is not downloaded yet. Click Translate once more to start it.`);
     console.warn('[translate]', err);
   }
   trLoading = false;
-  trButton();
-  if (stage?.track.id === t.id) redrawLyrics();
+  lyricButtons();
+  if (lyr.track?.id === t.id) redrawLyrics();
+}
+// what Translate still has to make for this song before it can show
+const trPending = () => (!!lyr.lang && !romanCache.has(romanKey())) || (canTranslate() && !trCache.has(trKey()));
+function startTranslate() {
+  // start the download inside the click itself; after an await the browser would refuse it
+  if (lyr.lyrics && translatorSupported() && canTranslate()) { try { warm(lyr.trInfo.source || lyr.lang || 'en', trTo(), onTrProgress); } catch { /* checked again below */ } }
+  if ('LanguageDetector' in self) self.LanguageDetector.create().catch(() => {}); // its own model may need the click too
+  const pending = trPending();
+  ensureRoman();
+  ensureTranslation(true);
+  if (!pending) redrawLyrics();
 }
 function toggleTranslate() {
-  // while the language downloads, a click does not turn it off again (that is what made it look broken)
-  if (trLoading) { toast(`Getting ${TARGETS[settings.translateTo]} ready${trPct > 0 && trPct < 1 ? ` · ${Math.round(trPct * 100)}%` : ''}. It shows up on its own when done.`); return; }
+  // while a language downloads, a click does not turn it off again (that is what made it look broken)
+  if (trLoading) { toast(`Getting ${TARGETS[trTo()]} ready${trPct > 0 && trPct < 1 ? ` · ${Math.round(trPct * 100)}%` : ''}. It shows up on its own when done.`); return; }
   // a click on a translation that is on but still waiting for its download starts the download, not "off"
-  if (settings.translate && stage?.trInfo?.needClick) settings.translate = false;
+  if (settings.translate && lyr.trInfo?.needClick) settings.translate = false;
   settings.translate = !settings.translate;
-  if (settings.translate && 'LanguageDetector' in self) self.LanguageDetector.create().catch(() => {}); // its own model may need the click too
-  // start the download inside the click itself; after an await the browser would refuse it
-  if (settings.translate && stage?.lyrics) { try { warm(stage.trInfo?.source || stage.lang || 'en', settings.translateTo, onTrProgress); } catch { /* checked again below */ } }
   saveSettings();
   sfx('toggle');
-  trButton();
-  if (settings.translate && !trCache.has(trKey())) ensureTranslation(true);
+  lyricButtons();
+  if (settings.translate) startTranslate();
   else redrawLyrics();
+}
+// the language below Translate: for a song in neither English nor Indonesian, a click swaps the two
+function chooseTarget() {
+  if (trLoading || trChoices().length < 2) return;
+  settings.translateTo = otherTo(trTo());
+  lyr.trTo = settings.translateTo;
+  const source = lyr.trInfo?.source;
+  lyr.trInfo = source ? { state: 'download', source } : null; // looked at again below, for the new language
+  saveSettings();
+  sfx('toggle');
+  if (translatorSupported() && source) { try { warm(source, settings.translateTo, onTrProgress); } catch { /* checked below */ } }
+  const t = lyr.track;
+  translationState(romanKey(), lyr.lang, settings.translateTo).catch(() => null).then(info => {
+    if (!info || lyr.track?.id !== t?.id) return;
+    lyr.trInfo = info;
+    lyricButtons();
+    if (trCache.has(trKey())) redrawLyrics(); else ensureTranslation(true);
+  });
+  lyricButtons();
 }
 
 // ---------- immersive: only the artwork and the words (and in Now Playing, the waveform) ----------
@@ -2751,15 +2812,6 @@ function setImmersive(on, quiet = false) {
   el.onpointermove = on ? () => { el.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => stage?.el.classList.add('idle'), 2500); } : null;
   if (!on) { el.classList.remove('idle'); clearTimeout(idleTimer); }
   else el.onpointermove();
-}
-
-function toggleRoman() {
-  settings.romaji = !settings.romaji;
-  saveSettings();
-  sfx('toggle');
-  romanButton();
-  if (settings.romaji && !romanCache.has(romanKey())) ensureRoman();
-  else redrawLyrics();
 }
 
 // Now Playing and Lyrics: the new layout is laid under the old one, the artwork travels to its
@@ -2814,10 +2866,8 @@ function switchStage(mode) {
   stage.mode = mode;
   stage.el.classList.toggle('is-lyrics', mode === 'lyrics');
   $('[data-s="mode"]', stage.el).classList.toggle('on', mode === 'lyrics');
-  romanButton();
-  imButton();
-  trButton();
-  if (mode === 'lyrics' && settings.translate) ensureTranslation(false);
+  lyricButtons();
+  if (mode === 'lyrics' && settings.translate) { ensureRoman(); ensureTranslation(false); }
   swapPane();
 }
 
@@ -2826,11 +2876,8 @@ function refreshStageTrack() {
   const t = player.current();
   if (!t || t.id === stage.track.id) return;
   stage.track = t;
-  stage.lyrics = parseLyrics(t.lyrics);
-  stage.lang = stage.lyrics ? lyricLang(stage.lyrics.lines.map(l => l.text).join('\n')) : null;
-  stage.lsrc = null;
+  lyrFor(t);
   swapPane({ travel: false });
-  refreshLyrics();
 }
 
 // Lyrics sit one layer above Now Playing: closing them (button, Back, swipe) returns there.
@@ -2916,12 +2963,18 @@ function concertHTML() {
   return `<div class="top">
       <button class="ib" data-c="close" aria-label="Close. ImConcert stays on">${icon.down()}<span class="lbl">Close</span></button>
       <div class="right">
+        ${trHTML('c')}
+        <span class="modewrap">
+          <button class="ib" data-c="lyrics" aria-pressed="false">${icon.lyrics()}<span class="lbl">Lyrics</span></button>
+          <button class="ib imb" data-c="im" aria-pressed="false" title="Light each word as it is sung" hidden>ImLyrics</button>
+        </span>
         <button class="ib" data-c="eq" aria-label="Equaliser">${icon.eq()}<span class="lbl">EQ</span></button>
         <button class="ib on" data-c="exit" aria-label="Exit concert">${icon.x()}<span class="lbl">Exit concert</span></button>
       </div>
     </div>
     <div class="cbody">
       <div class="varts">${VENUES.map(venueSvg).join('')}</div>
+      <div class="clyr lyrics" hidden><div class="col"></div></div>
       <div class="vtexts" aria-live="polite">${VENUES.map(v => `<div class="vt" data-v="${v.id}"><div class="eyebrow">ImConcert</div><div class="vn s">${esc(v.name)}</div><div class="vl">${esc(v.line)}</div><div class="vm num">${esc(v.meta)}</div></div>`).join('')}</div>
       <div class="seg vseg" role="group" aria-label="Venue"><div class="vpill"></div>${VENUES.map(v => `<button data-venue="${v.id}" aria-pressed="false"><span>${esc(v.name)}</span></button>`).join('')}</div>
     </div>
@@ -2958,16 +3011,23 @@ function openConcert() {
   el.className = 'concert';
   el.innerHTML = concertHTML();
   layer.appendChild(el);
-  concertUI = { el, venue: null };
+  concertUI = { el, venue: null, lyrics: false };
+  lyrFor(t);
+  lyricScrolling(el);
   fillConcertBar();
   syncPP();
   bindSeek($('.cbar .seek', el));
   el.addEventListener('click', e => {
     const v = e.target.closest('[data-venue]');
     if (v) { if (v.dataset.venue !== audio.state.concert) { sfx('toggle'); settings.concertLast = v.dataset.venue; setConcert(v.dataset.venue); showVenue(v.dataset.venue); } return; }
+    if (lyricClick(e)) return;
     const b = e.target.closest('[data-c]');
     if (!b) return;
     const a = b.dataset.c;
+    if (a === 'lyrics') { toggleConcertLyrics(); return; }
+    if (a === 'im') { toggleIm(); return; }
+    if (a === 'tr') { toggleTranslate(); return; }
+    if (a === 'trto') { chooseTarget(); return; }
     if (a === 'close') requestClose();
     if (a === 'exit') { sfx('toggle'); concertUI.exiting = true; setConcert(null); requestClose(); }
     if (a === 'eq') { sfx('tap'); openEq(); }
@@ -2979,6 +3039,8 @@ function openConcert() {
   pushLayer(closeConcert);
   sfx('open');
   showVenue(audio.state.concert, true);
+  if (settings.concertLyrics) setConcertLyrics(true, true);
+  refreshLyrics();
   lastSec = -1;
   paint();
   kick();
@@ -2986,7 +3048,7 @@ function openConcert() {
   landFlights();
   concertUI.intro = gsap.timeline()
     .fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.5, ease: 'power2.out' })
-    .from($$('.top > *, .varts, .vtexts, .vseg, .cbar', el), { autoAlpha: 0, y: 14, stagger: 0.05, duration: 0.9 }, 0.12);
+    .from($$('.top > *, .varts:not([hidden]), .clyr:not([hidden]), .vtexts, .vseg, .cbar', el), { autoAlpha: 0, y: 14, stagger: 0.05, duration: 0.9 }, 0.12);
   if (!stage) flight($('.dock .now .cover'), $('.cbar .now .cover', el), { duration: 1 });
   addEventListener('resize', placeVenuePill);
 }
@@ -3003,6 +3065,57 @@ function closeConcert() {
   if (!stage) flight($('.cbar .now .cover', el), $('.dock .now .cover'), { duration: 0.8 });
   gsap.to(el, { autoAlpha: 0, duration: 0.42, ease: 'power2.out', overwrite: true, onComplete: () => el.remove() });
   if (!exiting && audio.state.concert) setTimeout(() => toast(`ImConcert is still on · ${venueName(audio.state.concert)}`, 'Turn off', () => setConcert(null)), 350);
+}
+
+// Lyrics in ImConcert: the words take the venue's place in the middle, and the venue folds into one line
+function setConcertLyrics(on, instant = false) {
+  if (!concertUI) return;
+  const el = concertUI.el;
+  concertUI.lyrics = on;
+  const b = $('[data-c="lyrics"]', el);
+  b.classList.toggle('on', on);
+  b.setAttribute('aria-pressed', String(on));
+  const art = $('.varts', el), ly = $('.clyr', el);
+  const swap = () => {
+    el.classList.toggle('lyr', on);
+    art.hidden = on;
+    ly.hidden = !on;
+    if (on) redrawConcertLyrics(true);
+    placeVenuePill(true);
+    lyricButtons();
+  };
+  if (instant) { swap(); return; }
+  gsap.to([art, ly, $('.vtexts', el)], { autoAlpha: 0, duration: 0.25, ease: 'drift', overwrite: true, onComplete: () => {
+    swap();
+    gsap.fromTo([on ? ly : art, $('.vtexts', el)], { autoAlpha: 0, y: 10 }, { autoAlpha: 1, y: 0, duration: 0.7, stagger: 0.06, overwrite: true });
+    if (!on) showVenue(audio.state.concert, true);
+  } });
+}
+function toggleConcertLyrics() {
+  settings.concertLyrics = !concertUI.lyrics;
+  saveSettings();
+  sfx('nav');
+  setConcertLyrics(settings.concertLyrics);
+  if (settings.concertLyrics && settings.translate) { ensureRoman(); ensureTranslation(false); }
+}
+function redrawConcertLyrics(instant = false) {
+  const col = concertUI && $('.clyr .col', concertUI.el);
+  if (!col) return;
+  const fill = () => { col.innerHTML = lyricsBody(lyr.lyrics, 'concert'); concertUI.drawn = lyr.track?.id; paintLyrics(player.time()); };
+  if (instant) { fill(); return; }
+  gsap.to(col, { autoAlpha: 0, duration: 0.25, ease: 'drift', overwrite: true, onComplete: () => {
+    if (!concertUI || !col.isConnected) return;
+    fill();
+    gsap.to(col, { autoAlpha: 1, duration: 0.6 });
+  } });
+}
+function refreshConcertTrack() {
+  if (!concertUI) return;
+  const t = player.current();
+  if (!t) return;
+  lyrFor(t);
+  if (concertUI.lyrics && concertUI.drawn !== t.id) redrawConcertLyrics();
+  lyricButtons();
 }
 
 function placeVenuePill(instant) {
@@ -3368,28 +3481,101 @@ const SOFT_LYRICS = !NATIVE && matchMedia('(pointer: fine)').matches;
 // Lines are set at the size of the line being sung and the others are drawn smaller. The sung line
 // therefore rests at its natural size, sharp, and nothing is re-drawn bigger when it settles.
 const REST_SCALE = () => (isMobile.matches ? 1 / 1.12 : 0.8);
+
+// ---------- lyric views: Lyrics in Now Playing and in ImConcert follow the song the same way.
+// The sung line always rests in the middle. Scroll or drag to read ahead or back: the view lets go
+// of the song, "Back to the song" points to where the sung line is, and the view returns after a while.
+// The edges fade only where there are more lines beyond them. ----------
+const lyricsShown = () => stage?.mode === 'lyrics' || !!concertUI?.lyrics;
+function lyricViewports() {
+  const out = [];
+  if (stage?.mode === 'lyrics') { const v = $('.lyrics .viewport', stage.pane); if (v) out.push(v); }
+  if (concertUI?.lyrics) { const v = $('.clyr .viewport', concertUI.el); if (v) out.push(v); }
+  return out;
+}
+const lv = vp => vp._ly || (vp._ly = { idx: -2, snap: true, free: false, y: 0, timer: 0 });
+function resetLyricViews(snap = true) { for (const vp of lyricViewports()) { const v = lv(vp); v.idx = -2; if (snap) v.snap = true; } }
+const RETURN_AFTER = 8000;     // a view let go by scrolling follows the song again after 8 s
+const lineMid = el => el.offsetTop + el.offsetHeight / 2;
+const centreOf = (vp, el) => Math.round(vp.clientHeight / 2 - lineMid(el));
+// how far the list may move: any line can be brought to the middle, no further
+function lyricBounds(vp, list) {
+  const n = list.children;
+  return n.length ? [centreOf(vp, n[n.length - 1]), centreOf(vp, n[0])] : [0, 0];
+}
+// the edges fade only where lines go on past them
+function fadeEdges(vp) {
+  const list = vp.firstElementChild;
+  if (!list) return;
+  const y = gsap.getProperty(list, 'y'), h = vp.clientHeight, f = h * 0.16;
+  const top = Math.max(0, Math.min(f, -y));
+  const bottom = Math.max(0, Math.min(f, y + list.offsetHeight - h));
+  vp.style.setProperty('--ft', `${top.toFixed(1)}px`);
+  vp.style.setProperty('--fb', `${bottom.toFixed(1)}px`);
+}
+// "Back to the song" points up or down, to where the sung line is now
+function paintBack(vp) {
+  const v = lv(vp), b = vp.parentElement?.querySelector('[data-lback]');
+  if (!b) return;
+  const list = vp.firstElementChild, line = list?.children[Math.max(0, v.idx)];
+  if (v.free && line) {
+    const up = gsap.getProperty(list, 'y') + lineMid(line) < vp.clientHeight / 2;
+    b.classList.toggle('up', up);
+    b.setAttribute('aria-label', `Back to the song, ${up ? 'above' : 'below'}`);
+  }
+  if (b.hidden === !v.free) return;
+  if (v.free) { b.hidden = false; gsap.fromTo(b, { autoAlpha: 0, y: 6 }, { autoAlpha: 1, y: 0, duration: 0.35, overwrite: true }); }
+  else gsap.to(b, { autoAlpha: 0, y: 6, duration: 0.25, ease: 'drift', overwrite: true, onComplete: () => { b.hidden = true; } });
+}
+function follow(vp, instant = false) {
+  const v = lv(vp), list = vp.firstElementChild;
+  clearTimeout(v.timer);
+  v.free = false;
+  paintBack(vp);
+  const line = list?.children[Math.max(0, v.idx)];
+  if (!line) return;
+  v.y = centreOf(vp, line);
+  gsap.to(list, { y: v.y, duration: instant ? 0 : 0.9, overwrite: true, onUpdate: () => fadeEdges(vp), onComplete: () => fadeEdges(vp) });
+}
+function letGo(vp) {
+  const v = lv(vp);
+  v.free = true;
+  clearTimeout(v.timer);
+  v.timer = setTimeout(() => { if (vp.isConnected && v.free && !v.held) follow(vp); }, RETURN_AFTER);
+}
+function moveList(vp, to, dur) {
+  const v = lv(vp), list = vp.firstElementChild;
+  const [lo, hi] = lyricBounds(vp, list);
+  v.y = Math.max(lo, Math.min(hi, to));
+  gsap.to(list, { y: v.y, duration: dur, ease: 'power3.out', overwrite: true, onUpdate: () => { fadeEdges(vp); paintBack(vp); }, onComplete: () => fadeEdges(vp) });
+}
+
 function paintLyrics(time) {
-  const ly = stage?.lyrics;
+  const ly = lyr.lyrics;
   if (!ly?.synced) return;
-  const idx = lyricIndex(ly.lines, time - (stage.offset || 0));
-  if (idx === stage.lyricIdx) return;
-  const jump = Math.abs(idx - stage.lyricIdx) > 2;
-  stage.lyricIdx = idx;
-  const vp = $('.lyrics .viewport', stage.pane);
-  const list = vp && $('.list', vp);
+  const idx = lyricIndex(ly.lines, time - (lyr.offset || 0));
+  for (const vp of lyricViewports()) paintView(vp, idx);
+}
+function paintView(vp, idx) {
+  const v = lv(vp);
+  if (idx === v.idx) return;
+  const jump = Math.abs(idx - v.idx) > 2;
+  v.idx = idx;
+  const list = vp.firstElementChild;
   if (!list) return;
   const lines = list.children;
   const focus = Math.max(0, idx);
   const target = lines[focus];
   if (!target) return;
-  // phones read from the top (focus a little above a third), desktops keep it on the artwork's centre line
-  const anchor = isMobile.matches ? vp.clientHeight * 0.3 : vp.clientHeight / 2;
-  const y = Math.round(-(target.offsetTop + target.offsetHeight / 2 - anchor));
-  const snap = stage.snap;
-  stage.snap = false;
+  const snap = v.snap;
+  v.snap = false;
   const dur = snap ? 0 : jump ? 0.7 : 1.15;
   const go = snap ? gsap.set : gsap.to;
-  go(list, { y, duration: dur, overwrite: true });
+  if (!v.free) {
+    v.y = centreOf(vp, target);
+    if (snap) { gsap.set(list, { y: v.y }); fadeEdges(vp); }
+    else gsap.to(list, { y: v.y, duration: dur, overwrite: true, onUpdate: () => fadeEdges(vp), onComplete: () => fadeEdges(vp) });
+  } else paintBack(vp);
   // only the lines near the focus change; the rest stay dim (a fresh list sets every line once)
   const all = snap || jump;
   const from = all ? 0 : Math.max(0, focus - 4), to = all ? lines.length : Math.min(lines.length, focus + 5);
@@ -3407,11 +3593,75 @@ function paintLyrics(time) {
   }
 }
 
+// scrolling the lyrics: the wheel anywhere, dragging with a finger or pen (a mouse click on a line seeks)
+function lyricScrolling(root) {
+  root.addEventListener('wheel', e => {
+    const vp = e.target.closest('.viewport');
+    if (!vp || !lyr.lyrics?.synced || !vp.firstElementChild) return;
+    e.preventDefault();
+    const v = lv(vp);
+    const dy = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaMode === 2 ? e.deltaY * vp.clientHeight : e.deltaY;
+    if (!v.free) v.y = gsap.getProperty(vp.firstElementChild, 'y');
+    letGo(vp);
+    moveList(vp, v.y - dy, 0.45);
+  }, { passive: false });
+  root.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse') return;
+    const vp = e.target.closest('.viewport');
+    if (!vp || !lyr.lyrics?.synced || !vp.firstElementChild) return;
+    const v = lv(vp), list = vp.firstElementChild;
+    const y0 = gsap.getProperty(list, 'y'), p0 = e.clientY;
+    let last = e.clientY, lastT = performance.now(), vel = 0, moved = false;
+    v.held = true;
+    v.dragged = false;
+    const move = ev => {
+      if (ev.pointerId !== e.pointerId) return;
+      const d = ev.clientY - p0;
+      if (!moved && Math.abs(d) < 6) return;
+      if (!moved) { moved = true; v.dragged = true; letGo(vp); gsap.killTweensOf(list, 'y'); }
+      const now = performance.now();
+      vel = (ev.clientY - last) / Math.max(1, now - lastT) * 1000;
+      last = ev.clientY; lastT = now;
+      const [lo, hi] = lyricBounds(vp, list);
+      v.y = Math.max(lo - 60, Math.min(hi + 60, y0 + d));
+      gsap.set(list, { y: v.y });
+      fadeEdges(vp);
+      paintBack(vp);
+    };
+    const end = ev => {
+      if (ev.pointerId !== e.pointerId) return;
+      removeEventListener('pointermove', move);
+      removeEventListener('pointerup', end);
+      removeEventListener('pointercancel', end);
+      v.held = false;
+      if (moved) { moveList(vp, v.y + vel * 0.25, 0.8); letGo(vp); }
+    };
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', end);
+    addEventListener('pointercancel', end);
+  });
+}
+// a click on a line plays from it; a click on "Back to the song" follows the song again
+function lyricClick(e) {
+  const back = e.target.closest('[data-lback]');
+  if (back) { const vp = back.parentElement.querySelector('.viewport'); if (vp) { sfx('soft'); follow(vp); } return true; }
+  const ln = e.target.closest('.viewport .ln');
+  if (!ln || !lyr.lyrics?.synced) return false;
+  const vp = ln.closest('.viewport');
+  if (vp._ly?.dragged) { vp._ly.dragged = false; return true; }
+  seek(lyr.lyrics.lines[+ln.dataset.i].t + (lyr.offset || 0));
+  sfx('soft');
+  kick();
+  follow(vp);
+  return true;
+}
+
 let resizeTimer = 0;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
-    if (stage) { $$('.wave', stage.pane).forEach(w => fillWave(w, stage.track, false)); stage.lyricIdx = -2; stage.snap = true; paint(); }
+    if (stage) { $$('.wave', stage.pane).forEach(w => fillWave(w, stage.track, false)); }
+    resetLyricViews(); paint();
     if (shellReady) movePill(NAV_OF[route()] || route(), true);
   }, 200);
 });
@@ -3419,7 +3669,7 @@ window.addEventListener('resize', () => {
 // ---------- phone gestures on the stage ----------
 // Pull down: Lyrics back to Now Playing, Now Playing closed. Swipe the artwork sideways: next or previous.
 function stageGestures(el) {
-  const zone = t => t.closest('.top, .np .art, .lhead, .lyrics .viewport, .np h1, .np .sub') && !t.closest('button, .wave');
+  const zone = t => t.closest('.top, .np .art, .lhead, .np h1, .np .sub') && !t.closest('button, .wave');
   let artX = false;
   drag(el, {
     filter: e => isMobile.matches && zone(e.target),
@@ -3575,7 +3825,7 @@ function openFind(t, mode = 'search') {
     <div class="hint">${icon.globe()}Only title, artist and length leave this device</div>
     <div class="results"></div>
     <div class="paste" hidden><textarea spellcheck="false" placeholder="Paste lyrics. Lines like [01:23.45] make them synced."></textarea><button class="btn sm" data-savepaste>Save to Folio</button></div>
-    <div class="foot"><button class="textlink" data-pastemode>Paste lyrics</button><button class="textlink" data-lrc>Load a .lrc file</button>${stage?.track.id === t.id && stage.lyrics ? '<button class="textlink danger" data-dropl>Remove lyrics</button>' : ''}<span class="sp"></span><button class="textlink" data-close>Close</button></div>`, 'find');
+    <div class="foot"><button class="textlink" data-pastemode>Paste lyrics</button><button class="textlink" data-lrc>Load a .lrc file</button>${stage?.track.id === t.id && lyr.lyrics ? '<button class="textlink danger" data-dropl>Remove lyrics</button>' : ''}<span class="sp"></span><button class="textlink" data-close>Close</button></div>`, 'find');
   const input = $('input', el), out = $('.results', el);
   let found = [];
   const saved = async (raw, source, ref) => {
@@ -3704,7 +3954,7 @@ function showEnd(album) {
 // =====================================================================
 // Player events
 // =====================================================================
-player.addEventListener('track', () => { updateDock(); updateTrackHighlights(); refreshStageTrack(); lastSec = -1; kick(); });
+player.addEventListener('track', () => { updateDock(); updateTrackHighlights(); refreshStageTrack(); refreshConcertTrack(); refreshLyrics(); lastSec = -1; kick(); });
 // Folio Engine keeps what you listen to, for Yourself on Home (only on this device)
 player.addEventListener('track', () => listens.begin(player.current()));
 setInterval(() => listens.tick(player.playing()), 1000);
@@ -3861,6 +4111,8 @@ async function boot() {
     }, { once: true });
   }
   Object.assign(settings, (await db.get('kv', 'settings').catch(() => null)) || {});
+  // v2.2.3: Latin letters and translation became one Translate button
+  if ('romaji' in settings) { if (settings.romaji) settings.translate = true; delete settings.romaji; }
   setSoundsEnabled(settings.sounds);
   setFades(settings.fades);
   setOption('replaygain', settings.replaygain);

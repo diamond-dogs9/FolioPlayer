@@ -22,30 +22,25 @@ export const MAX_DB = 12;
 // Rock and Pop draw on both; Classical on both; Electronic on Winamp's Techno and Dance and
 // Android's Dance; Hip-hop, Jazz and Acoustic (Folk) on Android; Laptop speakers, Bass booster,
 // Treble booster and Loudness (Full Bass and Treble) on Winamp. The boosters keep only their
-// boosted side; the reducers mirror them. Presets no one publishes numbers for (Vocal booster,
-// Spoken word, Late night, Small speakers, R&B) keep our curves.
+// boosted side; the reducers mirror them. Presets with no published curve to check against were
+// removed in v2.2.3 (Small speakers, Vocal booster, Spoken word, Late night, R&B).
 export const PRESETS = [
   { id: 'flat', name: 'Flat', group: 'device', gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
   { id: 'laptop', name: 'Laptop speakers', group: 'device', gains: [-1.5, 0, 4, 4, 0, -1, 0.5, 2, 2.5, 4.5] },
-  { id: 'small', name: 'Small speakers', group: 'device', gains: [0, 3, 3, 2, 1, 0, -1, -2, -3, -3] },
   { id: 'bassup', name: 'Bass booster', group: 'device', gains: [6, 5.5, 5, 4, 2.5, 0.5, 0, 0, 0, 0] },
   { id: 'bassdown', name: 'Bass reducer', group: 'device', gains: [-6, -5.5, -5, -4, -2.5, -0.5, 0, 0, 0, 0] },
   { id: 'trebleup', name: 'Treble booster', group: 'device', gains: [0, 0, 0, 0, 0, 1.5, 3.5, 5.5, 7, 8] },
   { id: 'trebledown', name: 'Treble reducer', group: 'device', gains: [0, 0, 0, 0, 0, -1.5, -3.5, -5.5, -7, -8] },
-  { id: 'vocal', name: 'Vocal booster', group: 'situation', gains: [-2, -2, -1, 0, 2, 3, 3, 2, 0, -1] },
-  { id: 'spoken', name: 'Spoken word', group: 'situation', gains: [-4, -3, -1, 0, 2, 3, 3, 2, 1, 0] },
-  { id: 'loudness', name: 'Loudness', group: 'situation', gains: [5, 4, 3, 0.5, -2, -2, 0, 2.5, 4.5, 5] },
-  { id: 'night', name: 'Late night', group: 'situation', gains: [-2, -1, 0, 1, 2, 2, 1, 0, -1, -2], compress: true },
+  { id: 'loudness', name: 'Loudness', group: 'device', gains: [5, 4, 3, 0.5, -2, -2, 0, 2.5, 4.5, 5] },
   { id: 'acoustic', name: 'Acoustic', group: 'genre', gains: [3, 3, 1.5, 0.5, 0.5, 0.5, 1.5, 2, 1, 0] },
   { id: 'classical', name: 'Classical', group: 'genre', gains: [2.5, 2.5, 1.5, 1, -0.5, -1, 0.5, 1, 0.5, 0.5] },
   { id: 'electronic', name: 'Electronic', group: 'genre', gains: [5, 5, 3, 1, -0.5, 0, 0, 0.5, 1.5, 2.5] },
   { id: 'hiphop', name: 'Hip-hop', group: 'genre', gains: [5, 4.5, 3, 3, 0, -0.5, 1, 0.5, 1.5, 2.5] },
   { id: 'jazz', name: 'Jazz', group: 'genre', gains: [3.5, 3, 2, 2, -0.5, -1.5, 0, 1.5, 3, 4] },
   { id: 'pop', name: 'Pop', group: 'genre', gains: [-1, -0.5, 1, 2.5, 4, 3.5, 2, 0, -1, -1.5] },
-  { id: 'rnb', name: 'R&B', group: 'genre', gains: [3, 5, 4, 1, -2, -1, 2, 2, 3, 3] },
   { id: 'rock', name: 'Rock', group: 'genre', gains: [4.5, 4.5, 3, 1, -1.5, -1.5, 0.5, 3, 4.5, 5] },
 ];
-export const GROUPS = [['device', 'For your speakers'], ['situation', 'For the moment'], ['genre', 'By genre'], ['mine', 'Your presets']];
+export const GROUPS = [['device', 'For your speakers'], ['genre', 'By genre'], ['mine', 'Your presets']];
 
 const clampDb = x => Math.max(-MAX_DB, Math.min(MAX_DB, Math.round(Number(x) * 2) / 2 || 0));
 
@@ -99,25 +94,11 @@ function graph() {
     b.gain.value = 0;
     return b;
   });
-  // Late night: a compressor with fixed settings on a path of its own. Switching presets only fades
-  // between the plain path and this one; the compressor's settings are never changed while music
-  // plays, because the browser steps them block by block and every step was a click (measured).
-  // The plain path waits 6 ms, the compressor's own look-ahead, so the two stay in line.
-  const comp = c.createDynamicsCompressor();
-  comp.threshold.value = -26; comp.knee.value = 12; comp.ratio.value = 3;
-  comp.attack.value = 0.03; comp.release.value = 0.4;
-  const nightUp = c.createGain();
-  nightUp.gain.value = Math.pow(10, 5 / 20);
-  const nightMix = c.createGain(); nightMix.gain.value = 0;
-  const plainDelay = c.createDelay(0.05); plainDelay.delayTime.value = 0.006;
-  const plainMix = c.createGain(); plainMix.gain.value = 1;
-  const makeup = c.createGain();                 // where the two meet
+  const makeup = c.createGain();
   preamp.connect(filters[0]);
   filters.reduce((a, b) => a.connect(b));
   filters[filters.length - 1].connect(gOut);
-  const lastBand = eqSum;
-  lastBand.connect(plainDelay).connect(plainMix).connect(makeup);
-  lastBand.connect(comp).connect(nightUp).connect(nightMix).connect(makeup);
+  eqSum.connect(makeup);
 
   const concertIn = c.createGain();
   const concertDirect = c.createGain();          // the plain path, faded against the venue
@@ -139,7 +120,7 @@ function graph() {
   concertOut.connect(limiter).connect(limTrim).connect(clamp).connect(limitOut);
   limitOut.connect(c.destination);
 
-  g = { c, bus, plain, toChain, preamp, filters, gOut, pslots, pslot: 0, comp, nightMix, plainMix, makeup, concertIn, concertDirect, concertOut, limiter, limitOut };
+  g = { c, bus, plain, toChain, preamp, filters, gOut, pslots, pslot: 0, makeup, concertIn, concertDirect, concertOut, limiter, limitOut };
   startWatch();
   applyEq(true);
   setRoute(wanted(), true);
@@ -278,12 +259,6 @@ function applyEq(instant = false) {
   } else {
     glide(live.out.gain, 0, t, 0.02);
     glide(g.gOut.gain, 1, t, 0.02);
-  }
-  const night = state.eqOn && !para && presetOf(state.preset)?.compress;
-  if (night !== g.night) {
-    g.night = night;
-    glide(g.nightMix.gain, night ? 1 : 0, t, tc || 0.04);
-    glide(g.plainMix.gain, night ? 0 : 1, t, tc || 0.04);
   }
 }
 
