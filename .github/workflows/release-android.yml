@@ -131,7 +131,7 @@ jobs:
           title="FolioPlayer v$NAME"
           [ "$BUILD" != "1" ] && title="$title (build $BUILD)"
           intro='Signed APK for Android.'
-          [ "$PRE" = "true" ] && { title="$title · Android beta"; intro='Android nightly: a beta test build, signed like a release. Windows stays the stable version.'; }
+          [ "$PRE" = "true" ] && { title="$title · Android nightly"; intro='Android nightly: an early build of the next patch, signed like a release. It installs over the stable version, and the next stable release installs over it.'; }
           printf '%s\n\nSHA-256: `%s`\n\nCheck where it was built: `gh attestation verify FolioPlayer-v%s.apk -R %s`\n' "$intro" "$SHA" "$NAME" "$GITHUB_REPOSITORY" > notes.md
           # Draft first, then publish: an immutable release locks once it is published
           url=$(gh release create "$TAG" "FolioPlayer-v$NAME.apk" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file notes.md --verify-tag --draft)

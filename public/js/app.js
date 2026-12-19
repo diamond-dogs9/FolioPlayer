@@ -170,7 +170,7 @@ document.addEventListener('dragstart', e => { if (!e.target.closest?.('.qh')) e.
 // ---------- gestures ----------
 const SHEET_HOLD = 260;   // how long a finger rests before a hold takes over from a tap or a scroll
 // One small helper: locks to the first axis the finger moves along, then reports moves and the release.
-function drag(el, { filter, onStart, onMove, onEnd }) {
+function drag(el, { filter, onStart, onMove, onEnd, slop = 8 }) {
   let st = null;
   el.addEventListener('pointerdown', e => {
     if (e.button > 0 || (filter && !filter(e))) return;
@@ -180,7 +180,7 @@ function drag(el, { filter, onStart, onMove, onEnd }) {
     if (!st || e.pointerId !== st.id) return;
     const dx = e.clientX - st.x, dy = e.clientY - st.y;
     if (!st.axis) {
-      if (Math.hypot(dx, dy) < 8) return;
+      if (Math.hypot(dx, dy) < (typeof slop === 'function' ? slop(st.target) : slop)) return;
       st.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
       if (onStart?.(st.axis, st.target) === false) { st = null; return; }
       el.setPointerCapture(e.pointerId);
@@ -706,7 +706,7 @@ function renderShell() {
   const shell = $('.shell');
   $('.sidebar', shell).addEventListener('click', e => {
     const b = e.target.closest('[data-nav]');
-    if (b) { sfx('nav'); location.hash = '#/' + b.dataset.nav; }
+    if (b) { if (menuEl?.dataset.from === 'navmore') closeMenu(); sfx('nav'); location.hash = '#/' + b.dataset.nav; }
     const more = e.target.closest('[data-navmore]');
     if (more) { sfx('tap'); openNavMore(more); }
     if (e.target.closest('[data-reconnect]')) reconnect();
@@ -849,15 +849,16 @@ function applyNavBar() {
   nav.style.setProperty('--ncols', shown.length + (more ? 1 : 0));
   movePill(route(), true);
 }
+// More opens and closes its menu, every press, however quick. A tap elsewhere leaves it open; picking a
+// section, another section in the bar, or Back closes it.
 function openNavMore(btn) {
-  // a second press on More closes the menu it opened (the press itself already closed it)
   if (menuEl?.dataset.from === 'navmore') { closeMenu(); return; }
-  if (menuShut.from === 'navmore' && performance.now() - menuShut.at < 500) return;
   const shown = navShown();
   const r = btn.getBoundingClientRect();
-  openMenu(r.left + r.width / 2, r.top, NAV.filter(([k]) => !shown.includes(k)).map(([k, l]) => ({ label: l, icon: icon[k](16), run: () => { sfx('nav'); location.hash = '#/' + k; } })));
-  if (menuEl) menuEl.dataset.from = 'navmore';
+  openMenu(r.left + r.width / 2, r.top, NAV.filter(([k]) => !shown.includes(k)).map(([k, l]) => ({ label: l, icon: icon[k](16), run: () => { sfx('nav'); location.hash = '#/' + k; } })), null, { sticky: true });
+  if (menuEl) { menuEl.dataset.from = 'navmore'; btn.classList.add('open'); }
 }
+addEventListener('hashchange', () => { if (menuEl?.dataset.from === 'navmore') closeMenu(); });
 function navBarRow() {
   const shown = navShown();
   return `<div class="set navset"><div class="grow"><div class="t">Menu bar</div><div class="m">Pick the sections in the bar at the bottom. The rest go under More</div>
@@ -2017,15 +2018,14 @@ function bindSearch(input) {
 
 // ---------- the right-click menu ----------
 let menuEl = null;
-let menuShut = { from: null, at: 0 };   // which menu closed last, and when: pressing More again closes its menu
 function closeMenu() {
   if (!menuEl) return;
   const el = menuEl;
   menuEl = null;
-  menuShut = { from: el.dataset.from || null, at: performance.now() };
+  if (el.dataset.from === 'navmore') $('[data-navmore]')?.classList.remove('open');
   gsap.to(el, { autoAlpha: 0, scale: 0.97, duration: 0.15, ease: 'drift', onComplete: () => el.remove() });
 }
-function openMenu(x, y, items, after) {
+function openMenu(x, y, items, after, { sticky = false } = {}) {
   if (performance.now() - pressedLong < 400) feel('long');
   closeMenu();
   const el = document.createElement('div');
@@ -2058,7 +2058,7 @@ function openMenu(x, y, items, after) {
     else if (e.key === 'Enter' && at >= 0) { e.preventDefault(); e.stopPropagation(); rows[at].click(); }
   };
   addEventListener('keydown', key, true);
-  setTimeout(() => {
+  if (!sticky) setTimeout(() => {
     const away = e => { if (!menuEl || !menuEl.contains(e.target)) { closeMenu(); removeEventListener('pointerdown', away, true); removeEventListener('wheel', away, true); } };
     addEventListener('pointerdown', away, true);
     addEventListener('wheel', away, true);
@@ -2201,8 +2201,9 @@ function bindDock() {
   drag($('.dock .now'), {
     filter: () => isMobile.matches && !!player.current(),
     onStart: axis => axis === 'y',
-    onMove: (dx, dy) => gsap.set(dock, { y: Math.min(0, dy) * 0.3 }),
-    onEnd: (dx, dy, axis, vx, vy) => { gsap.to(dock, { y: 0, duration: 0.5 }); if (dy < -40 || vy < -500) openStage('now'); },
+    // a short pull: the bar gives a little under the finger, never more than a few pixels
+    onMove: (dx, dy) => gsap.set(dock, { y: Math.max(-12, Math.min(0, dy) * 0.2) }),
+    onEnd: (dx, dy, axis, vx, vy) => { if (dy < -40 || vy < -500) openStage('now'); else gsap.to(dock, { y: 0, duration: 0.35 }); },
   });
 }
 
@@ -2764,6 +2765,8 @@ function openStage(mode = 'now') {
   if (isMobile.matches) stage.intro.fromTo([$('.top', el), pane], { y: 14 }, { y: 0, duration: 0.7, stagger: 0.06, ease: 'cozy', clearProps: 'transform' }, 0.05);
   else stage.intro.from($$('.info > *, .col, .lyrics-foot > *, .top > *', el), { autoAlpha: 0, y: 14, stagger: 0.04, duration: 0.9 }, 0.12);
   flight($('.dock .now .cover'), $(artSel(mode), pane), { duration: 1 });
+  // phones: the bar is gone at once, before Now Playing has appeared (it never slides back over the controls)
+  if (isMobile.matches) { const d = $('.dock'); gsap.killTweensOf(d); gsap.to(d, { autoAlpha: 0, duration: 0.1, ease: 'none', onComplete: () => gsap.set(d, { y: 0 }) }); }
 }
 
 // "Go to artist", once for each artist of the song (the first few)
@@ -3523,6 +3526,7 @@ function closeStage() {
   sfx('close');
   // a pull-down closes exactly as the Close button and Back do, from wherever the finger left it
   void dragClose;
+  { const d = $('.dock'); gsap.killTweensOf(d); gsap.set(d, { autoAlpha: 1, y: 0 }); }   // back in place under the fading stage
   flight($(artSel(mode), pane), $('.dock .now .cover'), { duration: 0.8 });
   gsap.to(el, { autoAlpha: 0, duration: 0.42, ease: 'power2.out', overwrite: true, onComplete: () => el.remove() });
 }
@@ -3702,7 +3706,7 @@ function closeConcert() {
   sfx('close');
   if (!stage) flight($('.cbar .now .cover', el), $('.dock .now .cover'), { duration: 0.8 });
   gsap.to(el, { autoAlpha: 0, duration: 0.42, ease: 'power2.out', overwrite: true, onComplete: () => el.remove() });
-  if (!exiting && audio.state.concert) setTimeout(() => toast(`ImConcert is still on · ${venueName(audio.state.concert)}`, 'Turn off', () => setConcert(null)), 350);
+  if (!exiting && audio.state.concert) setTimeout(() => toast(`ImConcert on · ${venueName(audio.state.concert)}`, 'Turn off', () => setConcert(null)), 350);
 }
 
 // Lyrics in ImConcert: the words take the venue's place in the middle, and the venue folds into one line
@@ -4399,6 +4403,8 @@ window.addEventListener('resize', () => {
 function stageGestures(el) {
   let sheet = null;
   drag(el, {
+    // a tap that wobbles a little is still a tap: on a button the finger may drift further before it counts as a swipe
+    slop: t => (t.closest('button, [data-s]') ? 24 : stage?.mode === 'now' ? 14 : 8),
     filter: e => isMobile.matches && !e.target.closest('input, textarea') && (stage?.mode === 'lyrics' ? e.target.closest('.top, .lhead') : e.target.closest('.top, .np')),
     onStart: axis => {
       if (axis !== 'y') return false;
@@ -4576,7 +4582,8 @@ function panel(html, cls = '') {
   layer.appendChild(el);
   const close = () => gsap.to(el, { autoAlpha: 0, duration: 0.35, ease: 'drift', onComplete: () => el.remove() });
   pushLayer(close);
-  el.addEventListener('click', e => { if (e.target === el || e.target.closest('[data-close]')) { sfx('close'); requestClose(); } });
+  // a tap beside the panel closes it, except Up next on phones, which closes only by its handle, a hold-pull or Close
+  el.addEventListener('click', e => { if ((e.target === el && !(isMobile.matches && el.classList.contains('queue'))) || e.target.closest('[data-close]')) { sfx('close'); requestClose(); } });
   sheetDrag(el);
   gsap.timeline().fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.45 }).from($('.panel', el), { y: 18, duration: 0.8 }, 0);
   sfx('open');
@@ -4763,7 +4770,12 @@ addEventListener('pagehide', () => listens.flush());
 document.addEventListener('visibilitychange', () => { if (document.hidden) listens.flush(); });
 player.addEventListener('state', () => { syncPP(); updateDock(); kick(); });
 player.addEventListener('seek', kick);
-player.addEventListener('albumend', e => { const wasOpen = !!stage; if (stage) requestClose(stage.mode === 'lyrics' ? 2 : 1); setTimeout(() => showEnd(e.detail), wasOpen ? 800 : 0); });
+// The album ended: whatever covers the page (ImConcert, Lyrics, Now Playing) steps aside, then End of album
+player.addEventListener('albumend', e => {
+  const n = (concertUI ? 1 : 0) + (stage ? (stage.mode === 'lyrics' ? 2 : 1) : 0);
+  if (n) requestClose(n);
+  setTimeout(() => showEnd(e.detail), n ? 800 : 0);
+});
 player.addEventListener('error', e => {
   const r = e.detail?.reason;
   sfx('error');

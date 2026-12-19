@@ -2,6 +2,18 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '3.0.1',
+    date: '2026-12-19',
+    note: 'A patch: small fixes after 3.0.0.',
+    new: [
+      'Settings has a gear icon on computers too',
+    ],
+    fixed: [
+      'The note that ImConcert stays on is short, like the other notes',
+      'In narrow windows, More opens and closes its menu on every press, however quick, and a tap elsewhere no longer closes it',
+    ],
+  },
+  {
     version: '3.0.0',
     date: '2026-12-19',
     note: 'Windows and Android are both stable from this version on. Until now Windows was the stable version and Android a beta.',
@@ -463,6 +475,22 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '3.0.1-nightly.1',
+    date: '2026-12-19',
+    new: [
+      'Pulling the bar up to open Now Playing is a short pull, and the bar is gone the moment you let go',
+    ],
+    fixed: [
+      'Lyrics and the other buttons on Now Playing open with one tap again, even if the finger moves a little',
+      'ImConcert\'s seek bar slides: drag to the moment you want, as on the waveform',
+      'An album that ends while ImConcert is open now shows End of album',
+      'Up next: the page behind no longer scrolls, nothing stretches past the top or bottom, and a tap beside it no longer closes it',
+      'Lists no longer stretch like a web page when you scroll past the top or bottom',
+      'More opens and closes on every press, however quick; a tap elsewhere leaves it open, and it no longer stays lit after closing',
+      'The note that ImConcert stays on is short, like the other notes',
+    ],
+  },
   {
     build: '3.0.0',
     date: '2026-12-19',
