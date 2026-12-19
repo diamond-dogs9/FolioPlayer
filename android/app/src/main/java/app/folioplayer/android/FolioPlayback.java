@@ -189,6 +189,22 @@ public class FolioPlayback extends Plugin {
         withPlayer(call, p -> p.setVolume(g));
     }
 
+    // The level of one song further down the queue, measured after the queue was sent; only that song changes
+    @PluginMethod
+    public void setGainAt(PluginCall call) {
+        int index = Args.whole(call, "index", -1);
+        String id = call.getString("id", "");
+        float g = (float) Math.max(0.0, Math.min(1.0, Args.dec(call, "gain", 1.0)));
+        withPlayer(call, p -> {
+            if (index < 0 || index >= p.getMediaItemCount() || index == p.getCurrentMediaItemIndex()) return;
+            MediaItem it = p.getMediaItemAt(index);
+            if (!it.mediaId.equals(id)) return;
+            Bundle extras = it.mediaMetadata.extras == null ? new Bundle() : new Bundle(it.mediaMetadata.extras);
+            extras.putFloat(FolioPlaybackService.GAIN, g);
+            p.replaceMediaItem(index, it.buildUpon().setMediaMetadata(it.mediaMetadata.buildUpon().setExtras(extras).build()).build());
+        });
+    }
+
     @PluginMethod
     public void stop(PluginCall call) {
         withPlayer(call, p -> { p.stop(); p.clearMediaItems(); });

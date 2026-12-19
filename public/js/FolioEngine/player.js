@@ -599,8 +599,10 @@ async function levelAround() {
   const nt = lib.tracks.get(player.queue[ni]);
   if (ni < 0 || ni === i || !nt) return;
   const before = nt.rg === undefined || nt.autoGain === undefined;
-  await levelNative(ni);
-  if (before && player.index === i) syncNative();
+  const ng = await levelNative(ni);
+  // only that one song is updated in the native queue, never the whole queue
+  const n = nat.map.indexOf(ni);
+  if (before && ng != null && n >= 0 && player.index === i) native.setGainAt(n, nt.mediaId, ng).catch(() => {});
 }
 
 // Up next, shuffle or levels changed: the song playing now carries on untouched

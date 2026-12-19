@@ -8,6 +8,8 @@ import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import java.nio.ByteBuffer;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.nio.ByteOrder;
 import android.database.Cursor;
 import android.net.Uri;
@@ -42,6 +44,21 @@ public class FolioEngineM extends Plugin {
 
     static final String AUDIO = "audio";
     static final String STORAGE = "storage";
+
+    // Capacitor runs every plugin call, Folio's player included, on one thread. Long work there (a scan,
+    // decoding a waveform) made pause and seek wait for seconds, so it runs on threads of its own.
+    private final ExecutorService library = Executors.newSingleThreadExecutor(r -> new Thread(r, "folio-library"));
+    private final ExecutorService decoder = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "folio-waveform");
+        t.setPriority(Thread.NORM_PRIORITY - 1);
+        return t;
+    });
+
+    @Override
+    protected void handleOnDestroy() {
+        library.shutdownNow();
+        decoder.shutdownNow();
+    }
 
     private String alias() {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ? AUDIO : STORAGE;
@@ -79,7 +96,7 @@ public class FolioEngineM extends Plugin {
             call.reject("No permission to read music", "DENIED");
             return;
         }
-        getBridge().execute(() -> {
+        library.execute(() -> {
             try {
                 call.resolve(query());
             } catch (Exception e) {
@@ -196,7 +213,7 @@ public class FolioEngineM extends Plugin {
             call.reject("No song", "DENIED");
             return;
         }
-        getBridge().execute(() -> {
+        decoder.execute(() -> {
             try {
                 call.resolve(decodePeaks(id, count));
             } catch (Exception e) {
@@ -207,6 +224,34 @@ public class FolioEngineM extends Plugin {
 
     private JSObject decodePeaks(long id, int count) throws Exception {
         Uri uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id);
+        double[] sum = new double[count];
+        long[] n = new long[count];
+        // Fast path: a short listen at the start of every slice instead of decoding the whole song.
+        // A 4-minute FLAC decodes about five times less audio; long songs gain even more.
+        boolean sampled = false;
+        try {
+            sampled = decode(uri, count, sum, n, true);
+        } catch (Exception e) {
+            sampled = false;
+        }
+        if (!sampled) {
+            java.util.Arrays.fill(sum, 0);
+            java.util.Arrays.fill(n, 0);
+            decode(uri, count, sum, n, false);
+        }
+        JSArray rms = new JSArray();
+        for (int i = 0; i < count; i++) rms.put(n[i] > 0 ? Math.sqrt(sum[i] / n[i]) : 0);
+        JSObject r = new JSObject();
+        r.put("rms", rms);
+        return r;
+    }
+
+    /**
+     * Decodes the song into `count` slices of mean square loudness. With sample=true it seeks to each
+     * slice and listens to a short window there; it returns false when the file cannot seek well enough,
+     * and the caller decodes everything instead.
+     */
+    private boolean decode(Uri uri, int count, double[] sum, long[] n, boolean sample) throws Exception {
         MediaExtractor ex = new MediaExtractor();
         MediaCodec codec = null;
         try {
@@ -224,71 +269,89 @@ public class FolioEngineM extends Plugin {
             ex.selectTrack(track);
             int sr = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE);
             int ch = Math.max(1, fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
-            boolean floatPcm = false;
+            final boolean[] floatPcm = { false };
 
             codec = MediaCodec.createDecoderByType(fmt.getString(MediaFormat.KEY_MIME));
             codec.configure(fmt, null, null, 0);
             codec.start();
-
-            double[] sum = new double[count];
-            long[] n = new long[count];
             MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-            boolean inDone = false, outDone = false;
             long deadline = System.currentTimeMillis() + 90_000;
-            final int STEP = 4; // every 4th sample is plenty for an outline
-
-            while (!outDone) {
-                if (System.currentTimeMillis() > deadline) throw new IllegalStateException("took too long");
-                if (!inDone) {
-                    int ii = codec.dequeueInputBuffer(10_000);
-                    if (ii >= 0) {
-                        ByteBuffer b = codec.getInputBuffer(ii);
-                        int size = b == null ? -1 : ex.readSampleData(b, 0);
-                        if (size < 0) {
-                            codec.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
-                            inDone = true;
-                        } else {
-                            codec.queueInputBuffer(ii, 0, size, ex.getSampleTime(), 0);
-                            ex.advance();
-                        }
-                    }
+            long sliceUs = durUs / count;
+            // listen to a fifth of each slice, between 0.12 and 0.4 s: enough for a steady level
+            long windowUs = sample ? Math.max(120_000, Math.min(400_000, sliceUs / 5)) : Long.MAX_VALUE;
+            if (sample && windowUs * 2 >= sliceUs) return false; // short song: decoding all of it is as quick
+            int slices = sample ? count : 1;
+            int[] fmtState = { sr, ch };
+            for (int s = 0; s < slices; s++) {
+                long from = sample ? s * sliceUs : 0;
+                long until = sample ? from + windowUs : Long.MAX_VALUE;
+                if (sample) {
+                    ex.seekTo(from, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                    long at = ex.getSampleTime();
+                    if (at < 0 || from - at > 2 * sliceUs) return false; // this file does not seek usefully
+                    codec.flush();
                 }
-                int oi = codec.dequeueOutputBuffer(info, 10_000);
-                if (oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    MediaFormat of = codec.getOutputFormat();
-                    ch = Math.max(1, of.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
-                    sr = of.getInteger(MediaFormat.KEY_SAMPLE_RATE);
-                    floatPcm = of.containsKey(MediaFormat.KEY_PCM_ENCODING) && of.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT;
-                } else if (oi >= 0) {
-                    ByteBuffer ob = codec.getOutputBuffer(oi);
-                    if (ob != null && info.size > 0) {
-                        ob.position(info.offset);
-                        ob.limit(info.offset + info.size);
-                        ByteBuffer le = ob.slice().order(ByteOrder.LITTLE_ENDIAN);
-                        int bytesPerSample = floatPcm ? 4 : 2;
-                        int frames = info.size / (bytesPerSample * ch);
-                        double usPerFrame = 1_000_000.0 / sr;
-                        for (int f = 0; f < frames; f += STEP) {
-                            int at = f * ch * bytesPerSample;
-                            float v = floatPcm ? le.getFloat(at) : le.getShort(at) / 32768f;
-                            long t = info.presentationTimeUs + (long) (f * usPerFrame);
-                            int slice = (int) Math.min(count - 1, Math.max(0, t * count / durUs));
-                            sum[slice] += (double) v * v;
-                            n[slice]++;
+                boolean inDone = false, outDone = false;
+                while (!outDone) {
+                    if (System.currentTimeMillis() > deadline) throw new IllegalStateException("took too long");
+                    if (!inDone) {
+                        int ii = codec.dequeueInputBuffer(10_000);
+                        if (ii >= 0) {
+                            ByteBuffer b = codec.getInputBuffer(ii);
+                            int size = b == null ? -1 : ex.readSampleData(b, 0);
+                            long t = ex.getSampleTime();
+                            if (size < 0 || t > until) {
+                                codec.queueInputBuffer(ii, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                inDone = true;
+                            } else {
+                                codec.queueInputBuffer(ii, 0, size, t, 0);
+                                ex.advance();
+                            }
                         }
                     }
-                    codec.releaseOutputBuffer(oi, false);
-                    if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outDone = true;
+                    int oi = codec.dequeueOutputBuffer(info, 10_000);
+                    if (oi == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        MediaFormat of = codec.getOutputFormat();
+                        fmtState[1] = Math.max(1, of.getInteger(MediaFormat.KEY_CHANNEL_COUNT));
+                        fmtState[0] = of.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                        floatPcm[0] = of.containsKey(MediaFormat.KEY_PCM_ENCODING) && of.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT;
+                    } else if (oi >= 0) {
+                        ByteBuffer ob = codec.getOutputBuffer(oi);
+                        if (ob != null && info.size > 0) {
+                            ob.position(info.offset);
+                            ob.limit(info.offset + info.size);
+                            ByteBuffer le = ob.slice().order(ByteOrder.LITTLE_ENDIAN);
+                            int bps = floatPcm[0] ? 4 : 2;
+                            int c2 = fmtState[1];
+                            int frames = info.size / (bps * c2);
+                            double usPerFrame = 1_000_000.0 / fmtState[0];
+                            final int STEP = 4; // every 4th sample is plenty for an outline
+                            for (int f = 0; f < frames; f += STEP) {
+                                long t = info.presentationTimeUs + (long) (f * usPerFrame);
+                                if (sample && (t < from || t >= until)) continue;
+                                int at = f * c2 * bps;
+                                float v = floatPcm[0] ? le.getFloat(at) : le.getShort(at) / 32768f;
+                                int slice = sample ? s : (int) Math.min(count - 1, Math.max(0, t * count / durUs));
+                                sum[slice] += (double) v * v;
+                                n[slice]++;
+                            }
+                        }
+                        codec.releaseOutputBuffer(oi, false);
+                        if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outDone = true;
+                    }
                 }
             }
-            JSArray rms = new JSArray();
-            for (int i = 0; i < count; i++) rms.put(n[i] > 0 ? Math.sqrt(sum[i] / n[i]) : 0);
-            JSObject r = new JSObject();
-            r.put("rms", rms);
-            return r;
+            if (sample) {
+                // a decoder that needs a run-up after every jump leaves slices empty: decode everything instead
+                int empty = 0;
+                for (int i = 0; i < count; i++) if (n[i] == 0) empty++;
+                if (empty > count / 10) return false;
+            }
+            return true;
         } finally {
             if (codec != null) { try { codec.stop(); } catch (Exception ignored) {} codec.release(); }
             ex.release();
         }
     }
+
 }

@@ -17,7 +17,9 @@ export const isAudio = name => AUDIO_EXT.includes(ext(name));
 
 // One read of the file's head serves every small read after it. On phones each file read
 // crosses into Android's storage layer, so many tiny reads were the slow part of a scan.
-const HEAD = 512 * 1024;
+// Android reads through the app's own file route, where every byte counts: a smaller first read there,
+// and anything bigger (a large cover) is read at its exact place afterwards
+const HEAD = globalThis.Capacitor?.isNativePlatform?.() ? 160 * 1024 : 512 * 1024;
 const heads = new WeakMap();
 async function bytes(file, start, end) {
   end = Math.min(end, file.size);
@@ -493,9 +495,19 @@ export async function readMeta(file, { probe = false } = {}) {
     if (e === 'flac') {
       let start = 0;
       const h = await bytes(file, 0, 10);
-      if (latin1.decode(h.subarray(0, 3)) === 'ID3') start = 10 + syncsafe(h, 6);
-      const sig = await bytes(file, start, start + 4);
-      if (latin1.decode(sig) === 'fLaC') await readFlac(file, meta, start);
+      // an ID3 tag in front of the FLAC (some taggers add one), with its optional 10-byte footer
+      // its tags only fill gaps: the FLAC's own tags come first
+      let id3 = null;
+      if (latin1.decode(h.subarray(0, 3)) === 'ID3') { start = 10 + syncsafe(h, 6) + (h[5] & 0x10 ? 10 : 0); id3 = emptyMeta(file); await readId3(file, id3).catch(() => 0); }
+      let sig = latin1.decode(await bytes(file, start, start + 4));
+      if (sig !== 'fLaC') {
+        // padding or a stray header before the stream: look for it in the first 256 KB
+        const head = await bytes(file, 0, 256 * 1024);
+        const at = latin1.decode(head).indexOf('fLaC');
+        if (at >= 0) { start = at; sig = 'fLaC'; }
+      }
+      if (sig === 'fLaC') await readFlac(file, meta, start);
+      if (id3) for (const k of ['title', 'artist', 'albumArtist', 'album', 'year', 'track', 'disc', 'lyrics', 'picture', 'rg']) if (!meta[k] && id3[k]) meta[k] = id3[k];
     } else if (e === 'mp3' || e === 'aac') {
       const start = await readId3(file, meta);
       if (e === 'mp3') { await mp3Duration(file, meta, start || 0); await readId3v1(file, meta); }

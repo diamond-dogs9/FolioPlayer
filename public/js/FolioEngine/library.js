@@ -133,17 +133,24 @@ function albumKeyOf(t) {
   return (t.album || '').toLowerCase().trim() + '|' + (t.albumArtist || t.dir || '').toLowerCase().trim();
 }
 
+// A picture that cannot be decoded is refused (it would show as an empty square for good), so the
+// next song of the album, or the phone's own picture, gets its turn
 async function toCoverBlob(pic) {
+  const blob = pic instanceof Blob ? pic : new Blob([pic.data], { type: pic.mime });
+  if (!blob.size) throw new Error('empty picture');
+  let bmp;
+  try { bmp = await createImageBitmap(blob); } catch { throw new Error('not a picture'); }
   try {
-    const blob = pic instanceof Blob ? pic : new Blob([pic.data], { type: pic.mime });
-    const bmp = await createImageBitmap(blob, { resizeWidth: 640, resizeQuality: 'high' });
-    const ratio = bmp.height / bmp.width;
-    const canvas = new OffscreenCanvas(640, Math.round(640 * ratio));
-    canvas.getContext('2d').drawImage(bmp, 0, 0, canvas.width, canvas.height);
-    bmp.close();
+    const w = Math.min(640, bmp.width), h = Math.max(1, Math.round(w * bmp.height / bmp.width));
+    const canvas = new OffscreenCanvas(w, h);
+    const g = canvas.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(bmp, 0, 0, w, h);
     return await canvas.convertToBlob({ type: 'image/webp', quality: 0.86 });
   } catch {
-    return pic instanceof Blob ? pic : new Blob([pic.data], { type: pic.mime });
+    return blob;
+  } finally {
+    bmp.close();
   }
 }
 
@@ -558,20 +565,36 @@ export async function coverUrl(key) {
 // An album shown without a picture: look in its first songs once (the phone's own picture of the song,
 // or the picture inside the file) and keep what is found
 async function findCover(key) {
-  const album = lib.albumMap.get(key);
-  if (!album) return null;
-  for (const t of album.tracks.slice(0, 4)) {
+  // a song hidden as a duplicate keeps its own album key: look in every song that carries it
+  const songs = lib.albumMap.get(key)?.tracks || [...lib.tracks.values()].filter(t => t.albumKey === key);
+  for (const t of songs.slice(0, 4)) {
     const file = await getFile(t, false).catch(() => null);
     if (!file) continue;
-    let pic = null;
-    if (file.artUrl) { const r = await fetch(file.artUrl).catch(() => null); if (r?.ok) pic = await r.blob(); }
-    if (!pic) pic = (await readMeta(file).catch(() => null))?.picture || null;
-    if (!pic) continue;
-    const blob = await toCoverBlob(pic);
-    await db.set('covers', key, blob);
-    return blob;
+    // the picture inside the file first (full quality), then the phone's own picture of the song
+    const sources = [async () => (await readMeta(file)).picture, async () => {
+      if (!file.artUrl) return null;
+      const r = await fetch(file.artUrl);
+      return r.ok ? r.blob() : null;
+    }];
+    for (const get of sources) {
+      try {
+        const pic = await get();
+        if (!pic) continue;
+        const blob = await toCoverBlob(pic);
+        await db.set('covers', key, blob);
+        return blob;
+      } catch { /* try the next source */ }
+    }
   }
   return null;
+}
+
+// A saved picture that will not show: forget it, so the next look finds a new one
+export async function forgetCover(key) {
+  const old = lib.coverUrls.get(key);
+  if (old) URL.revokeObjectURL(old);
+  lib.coverUrls.delete(key);
+  await db.del('covers', key);
 }
 
 async function dirFor(segs) {
