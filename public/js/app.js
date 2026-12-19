@@ -1,10 +1,10 @@
 import { loadTheme, switchTheme, applyTheme, colorsOf, contrast, fromAccent, MAX_CUSTOM, BASE } from './theme.js'; // first: the theme is set before anything is drawn
 import { db } from './FolioEngine/db.js';
-import { lib, forgetCover, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, folderMode, sessionRoot, rebuild, search, searchAll, setSearchRomanizer, saveTagEdit, resetTagEdit, EDITABLE } from './FolioEngine/library.js';
+import { lib, forgetCover, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, folderMode, sessionRoot, rebuild, search, searchAll, setSearchRomanizer, saveTagEdit, resetTagEdit, EDITABLE, splitArtists } from './FolioEngine/library.js';
 import { artistInfo, cachedArtist, setArtistPhoto, findRecordings, releaseCover } from './FolioEngine/online.js';
 import { tokenize, wordTimes, wordState } from './FolioEngine/karaoke.js';
 import * as listens from './FolioEngine/history.js';
-import { TARGETS, supported, base, quickSource, sourceOf, pairState, prepare, translate, download as downloadPair } from './FolioEngine/translate.js';
+import { TARGETS, supported, base, quickSource, sourceOf, pairState, songState, prepareSong, translate, download as downloadPair } from './FolioEngine/translate.js';
 import { player, play, toggle, next, prev, seek, playAlbum, playQueue, restore, setFades, setOption, addToQueue, playNext, removeAt, moveItem, jumpTo, clearUpNext, setShuffle, setRepeat } from './FolioEngine/player.js';
 import { parseLyrics, isAudio } from './FolioEngine/meta.js';
 import { sfx, setSoundsEnabled, setTouchFeedback } from './sounds.js';
@@ -107,6 +107,17 @@ const installed = () => NATIVE || (isStandalone() && !PHONE) || (FIREFOX && !PHO
 const RELEASES = self.FOLIO_RELEASES || [];
 const ANDROID_KNOWN = self.FOLIO_ANDROID_KNOWN || [];
 const VERSION = self.FOLIO_VERSION || '1.0.0';
+const ANDROID_NOTES = self.FOLIO_ANDROID_NOTES || [];
+// An APK's version name ("2.2.7-nightly.8") as the versionCode the release workflow gives it
+const apkCode = name => {
+  const m = String(name || '').match(/^v?(\d+)\.(\d+)\.(\d+)(?:-(\d{1,2})|-nightly\.(\d{1,2}))?$/);
+  if (!m) return 0;
+  const base = (+m[1] * 10000 + +m[2] * 100 + +m[3]) * 100;
+  return m[5] ? base - 60 + +m[5] : base + (+m[4] || 1);
+};
+const apkLabel = name => String(name).replace(/-nightly\.(\d+)$/, ' nightly $1');
+// The phone notes in the shape the What's new list shows
+const phoneRelease = n => ({ version: apkLabel(n.build), date: n.date, tag: 'Android', new: n.new, fixed: n.fixed });
 const newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
 const day = d => new Date(d + 'T12:00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const releaseHTML = r => `<div class="rel"><div class="rv"><span class="mo">v${esc(r.version)}</span><span>${day(r.date)}</span>${r.tag ? `<span class="rtag">${esc(r.tag)}</span>` : ''}</div><div class="rl">
@@ -340,6 +351,17 @@ async function checkAndroidUpdate() {
     <div class="placts"><a class="btn" href="${RELEASES_URL}/tag/${esc(tag)}" target="_blank" rel="noopener noreferrer" data-close>Get it on GitHub</a><button class="btn ghost" data-close>Later</button></div>`, 'beta');
 }
 
+// Android: the version stays the same from nightly to nightly, so the phone keeps the APK's own build and
+// shows the phone notes newer than the build you had, once, after a new APK is installed
+async function phoneWhatsNew() {
+  const me = await appInfo();
+  if (!me.code) return;
+  const seen = +localStorage.getItem('folio.seenApk') || 0;
+  localStorage.setItem('folio.seenApk', String(me.code));
+  if (!seen || me.code <= seen) return;
+  const list = ANDROID_NOTES.filter(n => { const c = apkCode(n.build); return c > seen && c <= me.code; });
+  if (list.length) setTimeout(() => showWhatsNew(list.map(phoneRelease), `Updated to ${apkLabel(me.name)}`), 1200);
+}
 function showAndroidBeta() {
   if (!NATIVE || !ANDROID_KNOWN.length || localStorage.getItem('folio.betaSeen') === VERSION) return;
   localStorage.setItem('folio.betaSeen', VERSION);
@@ -989,8 +1011,8 @@ function viewAlbums() {
 function viewArtists() {
   if (!lib.artists.length) return `${head('Artists')}${emptyLibrary()}`;
   return `${head('Artists')}${lib.artists.map(ar => {
-    const tracks = ar.albums.flatMap(a => a.tracks);
-    const g = addList(tracks, ar.albums.length === 1 ? { type: 'album', key: ar.albums[0].key } : null);
+    const tracks = ar.tracks;
+    const g = addList(tracks, ar.albums.length === 1 && ar.albums[0].tracks.length === tracks.length ? { type: 'album', key: ar.albums[0].key } : null);
     const head = `${cover(ar.albums[0])}<div class="gt"><div class="s t">${esc(ar.name)}</div><div class="m num">${plural(ar.albums.length, 'album')} · ${plural(tracks.length, 'track')}</div></div>`;
     return groupHTML(g, head, tracks.map((t, i) => rowHTML(t, g, i, { sub: t.album })).join(''), ar.name);
   }).join('')}`;
@@ -1217,7 +1239,11 @@ function openPlaylistEdit(p) {
 // ---------- album and artist pages ----------
 const albumHref = a => '#/album/' + encodeURIComponent(a.key);
 const artistHref = name => '#/artist/' + encodeURIComponent(name);
-const artistOf = name => lib.artists.find(ar => ar.name === name) || lib.artists.find(ar => fold(ar.name) === fold(name));
+const artistOf = name => lib.artists.find(ar => ar.name === name) || lib.artists.find(ar => fold(ar.name) === fold(name))
+  || (splitArtists(name).length > 1 ? artistOf(splitArtists(name)[0]) : null);
+// Each artist of a song as its own link ("MAN WITH A MISSION", "milet"), not one name
+const artistBtns = name => { const n = splitArtists(name); return (n.length ? n : [name]).map(x => `<button class="lnk" data-goartist="${esc(x)}">${esc(x)}</button>`).join(', '); };
+const artistLinksA = name => { const n = splitArtists(name); return (n.length ? n : [name]).map(x => `<a class="hby" href="${artistHref(x)}">${esc(x)}</a>`).join('<span class="hbysep">, </span>'); };
 const fold = s => String(s || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 const shuffled = ids => { const a = ids.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const albumCard = a => `<a class="card" data-in href="${albumHref(a)}">${cover(a)}<div class="t">${esc(a.title)}</div><div class="m num">${a.year ? esc(a.year) + ' · ' : ''}${plural(a.tracks.length, 'track')}</div></a>`;
@@ -1234,7 +1260,7 @@ function viewAlbum(key) {
       <div class="hinfo">
         <a class="textlink back" href="#/albums">${icon.left(14)}Albums</a>
         <h1 class="s title">${esc(a.title)}</h1>
-        <a class="hby" href="${artistHref(a.artist)}">${esc(a.artist)}</a>
+        <div class="hbys">${a.artist === 'Various artists' ? `<a class="hby" href="${artistHref(a.artist)}">${esc(a.artist)}</a>` : artistLinksA(a.artist)}</div>
         <div class="m num">${a.year ? esc(a.year) + ' · ' : ''}${plural(a.tracks.length, 'track')} · ${mins(a.duration)} min${res(a) ? ' · ' + res(a) : fmts ? ' · ' + esc(fmts) : ''}</div>
         <div class="placts">
           <button class="btn sm" data-playgroup="${g}">${icon.play(16)}Play</button>
@@ -1262,8 +1288,8 @@ function artistPhotoHTML(ar, info) {
 function viewArtist(name) {
   const ar = artistOf(name);
   if (!ar) return `${head('Artists')}<p class="empty" data-in>This artist is not in your library now. <a href="#/artists">See all artists</a>.</p>`;
-  const tracks = ar.albums.flatMap(a => a.tracks);
-  const g = addList(tracks, ar.albums.length === 1 ? { type: 'album', key: ar.albums[0].key } : null);
+  const tracks = ar.tracks;
+  const g = addList(tracks, ar.albums.length === 1 && ar.albums[0].tracks.length === tracks.length ? { type: 'album', key: ar.albums[0].key } : null);
   const dur = tracks.reduce((n, t) => n + (t.duration || 0), 0);
   const looking = settings.artistInfo && navigator.onLine;
   return `<div class="hero artist" data-in>
@@ -1551,7 +1577,7 @@ document.addEventListener('contextmenu', e => {
   const a = lib.albumMap.get(t.albumKey);
   openMenu(e.clientX, e.clientY, [
     ...(a ? [{ label: 'Go to album', icon: icon.albums(16), run: () => stage ? leaveStageTo('#/album/' + encodeURIComponent(a.key)) : goToGroup('albums', a.key, t.id) }] : []),
-    { label: 'Go to artist', icon: icon.artists(16), run: () => stage ? leaveStageTo(artistHref(a?.artist || t.artist)) : goToGroup('artists', a?.artist || t.artist, t.id) },
+    ...goArtistItems(t, a),
     '-',
     { label: 'Add to playlist…', icon: icon.pladd(16), run: () => openPlaylistPicker([t.id]) },
     { label: 'Edit tags…', icon: icon.edit(16), run: () => openTagEditor([t.id]) },
@@ -1726,7 +1752,10 @@ document.addEventListener('click', async e => {
       const f = await pickOne('.json,application/json');
       if (f) { try { const n = await importLyrics(f); toast(`Imported lyrics for ${plural(n, 'song')}`); refreshEngineRows(); } catch { toast('That file is not a Folio lyrics export.'); } }
     }
-    if (st.dataset.set === 'whatsnew') showWhatsNew(RELEASES.slice(0, 1), `FolioPlayer v${VERSION}`);
+    if (st.dataset.set === 'whatsnew') {
+      if (NATIVE && ANDROID_NOTES.length) appInfo().then(me => showWhatsNew(ANDROID_NOTES.slice(0, 3).map(phoneRelease), me.name ? `FolioPlayer ${apkLabel(me.name)}` : 'What changed on phones'));
+      else showWhatsNew(RELEASES.slice(0, 1), `FolioPlayer v${VERSION}`);
+    }
     if (st.dataset.set === 'files') pickFiles();
     if (st.dataset.set === 'folder') {
       const handle = await chooseFolder();
@@ -1955,7 +1984,7 @@ function openItemMenu(it, x, y, after) {
     items.push({ label: 'Song info', icon: icon.info(16), run: () => openInfo(t) });
   } else {
     const isAlbum = it.kind === 'album';
-    const tracks = isAlbum ? it.a.tracks : it.a.albums.flatMap(al => al.tracks);
+    const tracks = isAlbum ? it.a.tracks : it.a.tracks || it.a.albums.flatMap(al => al.tracks);
     const ids = tracks.map(t => t.id);
     items.push({ label: isAlbum ? 'Play album' : 'Play artist', icon: icon.play(16), run: () => { sfx('play'); isAlbum ? playAlbum(it.a, 0) : playQueue(ids, 0); } });
     items.push({ label: 'Play next', icon: icon.queue(16), run: () => { if (!player.current()) { playQueue(ids, 0); return; } playNextAll(ids); sfx('toggle'); queueToast(ids.length, true); } });
@@ -2335,10 +2364,11 @@ function bindWave(w) {
   w.addEventListener('pointerdown', e => {
     // only the main button (left click, a finger, a pen tip) seeks; right, middle and side buttons do nothing
     if (e.button !== 0 || !e.isPrimary || !player.current()) return;
-    // slide to the moment you want and rest there a moment: the song jumps there while you still hold,
-    // so there is no need to keep holding; letting go also jumps
+    // a normal slider: slide to the moment you want and let go, the song starts there. With a mouse, resting
+    // on a moment also jumps there before letting go; a finger only jumps when it lifts.
     let dwell = 0, jumped = -1;
-    const rest = () => { clearTimeout(dwell); dwell = setTimeout(() => { if (scrubTo == null || Math.abs(scrubTo - jumped) < 0.002) return; jumped = scrubTo; seek(scrubTo * player.duration()); sfx('soft'); }, 380); };
+    const touch = e.pointerType !== 'mouse';
+    const rest = () => { clearTimeout(dwell); if (touch) return; dwell = setTimeout(() => { if (scrubTo == null || Math.abs(scrubTo - jumped) < 0.002) return; jumped = scrubTo; seek(scrubTo * player.duration()); sfx('soft'); }, 380); };
     const move = ev => { if (ev.pointerId !== e.pointerId) return; const r = w.getBoundingClientRect(); scrubTo = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)); if (ev !== e) rest(); };
     move(e);
     kick();
@@ -2401,7 +2431,7 @@ function npHTML(t, a) {
     <div class="info">
       <div class="eyebrow">Now playing</div>
       <h1 class="s">${esc(t.title)}</h1>
-      <div class="sub"><button class="lnk" data-goartist="${esc(t.artist)}">${esc(t.artist)}</button> · <button class="lnk" data-goalbum="${esc(t.albumKey)}">${esc(t.album)}</button></div>
+      <div class="sub">${artistBtns(t.artist)} · <button class="lnk" data-goalbum="${esc(t.albumKey)}">${esc(t.album)}</button></div>
       <div class="tags">${tags.map(x => `<span class="tag">${esc(x)}</span>`).join('')}${t.sampleRate ? `<span class="tag on num">${khz(t.sampleRate)} kHz</span>` : ''}</div>
       ${waveHTML()}
       <div class="np-times mo"><span class="tcur">0:00</span><span>${fmt(t.duration)}</span></div>
@@ -2436,7 +2466,7 @@ function lyricsCol(t, ly) {
   const timing = ly?.synced ? `<span class="loff"><button class="ib" data-off="-0.5" aria-label="Lyrics earlier">−0.5</button><span class="mo" data-offv>${offLabel(off)}</span><button class="ib" data-off="0.5" aria-label="Lyrics later">+0.5</button></span>` : '';
   const src = ly && lyr.lsrc ? `<div class="lsrc"><span class="lsrc-t"><span>${esc(sourceText(lyr.lsrc))}</span></span>${timing}</div>` : '';
   const a = lib.albumMap.get(t.albumKey);
-  return `<div class="lhead">${cover(a)}<div><div class="t">${esc(t.title)}</div><div class="m"><button class="lnk" data-goartist="${esc(t.artist)}">${esc(t.artist)}</button> · <button class="lnk" data-goalbum="${esc(t.albumKey)}">${esc(t.album)}</button></div></div></div><div class="eyebrow">Lyrics · ${esc(t.title)} · <button class="lnk" data-goartist="${esc(t.artist)}">${esc(t.artist)}</button></div>${lyricsBody(ly, 'stage')}${src}`;
+  return `<div class="lhead">${cover(a)}<div><div class="t">${esc(t.title)}</div><div class="m">${artistBtns(t.artist)} · <button class="lnk" data-goalbum="${esc(t.albumKey)}">${esc(t.album)}</button></div></div></div><div class="eyebrow">Lyrics · ${esc(t.title)} · ${artistBtns(t.artist)}</div>${lyricsBody(ly, 'stage')}${src}`;
 }
 
 const offLabel = v => (v ? `Timing ${v > 0 ? '+' : ''}${v.toFixed(1)} s` : 'Timing 0.0 s');
@@ -2582,12 +2612,22 @@ function openStage(mode = 'now') {
   flight($('.dock .now .cover'), $(artSel(mode), pane), { duration: 1 });
 }
 
+// "Go to artist", once for each artist of the song (the first few)
+function goArtistItems(t, a) {
+  const names = splitArtists(t.artist);
+  const list = (names.length ? names : [a?.artist || t.artist]).slice(0, 4);
+  return list.map(n => ({ label: list.length > 1 ? `Go to ${n}` : 'Go to artist', icon: icon.artists(16), run: () => stage ? leaveStageTo(artistHref(n)) : goToGroup('artists', artistOf(n)?.name || n, t.id) }));
+}
 // On phones and narrow windows the top bar keeps EQ, ImConcert and Translate; the rest is one tap away here
 function stageMore(b) {
   const r = b.getBoundingClientRect(), go = k => () => $(`[data-s="${k}"]`, stage?.el)?.click();
   const imm = stage.el.classList.contains('immersive');
   sfx('tap');
+  const t = player.current(), a = t && lib.albumMap.get(t.albumKey);
   openMenu(r.right - 220, r.bottom + 6, [
+    ...(a ? [{ label: 'Go to album', icon: icon.albums(16), run: () => leaveStageTo(albumHref(a)) }] : []),
+    ...(t ? goArtistItems(t, a) : []),
+    ...(t ? ['-'] : []),
     { label: 'Add to playlist', icon: icon.pladd(16), run: go('pladd') },
     { label: 'Tag editor', icon: icon.edit(16), run: go('tags') },
     { label: 'Lyric editor', icon: icon.lyred(16), run: go('find') },
@@ -2996,8 +3036,9 @@ async function runTranslation(fromClick) {
   const to = effTarget();
   if (!to || trCache.has(trKey())) { setTr('done'); return; }
   if (!lyr.src) { setTr('error', 'The song\'s language was not recognised'); return; }
-  const state = await pairState(lyr.src, to);
+  const state = await songState(lyr.lyrics.lines.map(l => l.text), lyr.src, to);
   if (lyr.track !== t) return;
+  if (state === 'same') { setTr('done'); return; }
   if (state === 'unsupported') { setTr('error', `${TARGETS[to]} is not available for this song's language in this browser`); return; }
   if (state === 'download' && !fromClick) { setTr('download'); return; }   // the browser only downloads from a press
   setTr('busy');
@@ -3024,7 +3065,7 @@ function startTranslate(fromClick = true) {
   saveSettings();
   if (!lyr.srcAsked && !lyr.src) lyr.src = quickSource(romanKey(), lyr.lang);
   const to = effTarget();
-  if (fromClick && to && lyr.src && supported()) prepare(lyr.src, to, onTrProgress);
+  if (fromClick && to && lyr.src && supported()) prepareSong(lyr.lyrics?.lines.map(l => l.text) || [], lyr.src, to, onTrProgress);
   if (fromClick && !lyr.src && 'LanguageDetector' in self) self.LanguageDetector.create().catch(() => {});
   if (lyr.tr?.status === 'error') lyr.tr = { status: 'idle' };
   lyricButtons();
@@ -4218,6 +4259,30 @@ function openFind(t, mode = 'search') {
   else run();
 }
 
+// The song's own facts from its tags: when it came out, who wrote it, its label and so on (only those it has)
+const released = d => {
+  const m = String(d || '').match(/^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?/);
+  if (!m) return '';
+  if (!m[2]) return m[1];
+  const dt = new Date(Date.UTC(+m[1], +m[2] - 1, +(m[3] || 1)));
+  return dt.toLocaleDateString('en-GB', m[3] ? { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' } : { month: 'long', year: 'numeric', timeZone: 'UTC' });
+};
+function songRows(t, a, row) {
+  const names = splitArtists(t.artist);
+  const rows = [
+    ['Released', released(t.date || t.year)],
+    [names.length > 1 ? 'Artists' : 'Artist', names.length > 1 ? names.map(esc).join(', ') : ''],
+    ['Album artist', t.albumArtist && t.albumArtist !== t.artist ? esc(t.albumArtist) : ''],
+    ['Track', t.track ? `${t.track}${a?.tracks.length > 1 ? ` of ${a.tracks.length}` : ''}${t.disc > 1 ? ` · disc ${t.disc}` : ''}` : ''],
+    ['Genre', t.genre ? esc(t.genre) : ''],
+    ['Composer', t.composer ? esc(t.composer) : ''],
+    ['Label', t.label ? esc(t.label) : ''],
+    ['Copyright', t.copyright ? esc(t.copyright) : ''],
+    ['Tempo', t.bpm ? `${t.bpm} BPM` : ''],
+    ['ISRC', t.isrc ? `<span class="mo">${esc(t.isrc)}</span>` : ''],
+  ].filter(r => r[1]);
+  return rows.length ? `<div class="eyebrow">Song</div>${rows.map(([k, v]) => row(k, v)).join('')}` : '';
+}
 async function openInfo(t) {
   const r = await resolveLyrics(t);
   const copies = lib.copies.get(t.id) || [];
@@ -4226,6 +4291,7 @@ async function openInfo(t) {
   const a = lib.albumMap.get(t.albumKey);
   const { el, close } = panel(`
     <div class="ihead">${cover(a)}<div><h2 class="s">${esc(t.title)}</h2><div class="muted">${esc(t.artist)} · ${esc(t.album)}</div></div></div>
+    ${songRows(t, a, row)}
     <div class="eyebrow">File</div>
     ${row('Format', esc(t.format))}
     ${row('Resolution', [t.bitDepth && t.bitDepth + '-bit', t.sampleRate && khz(t.sampleRate) + ' kHz'].filter(Boolean).join(' · ') || '—', hiRes(t) ? 'accent' : '')}
@@ -4419,7 +4485,8 @@ async function startApp() {
   if (isStandalone()) localStorage.setItem('folio.installed', '1');
   const seen = localStorage.getItem('folio.seen');
   localStorage.setItem('folio.seen', VERSION);
-  if (seen && newer(VERSION, seen)) {
+  if (NATIVE) phoneWhatsNew();
+  else if (seen && newer(VERSION, seen)) {
     const list = RELEASES.filter(r => newer(r.version, seen));
     if (list.length) setTimeout(() => showWhatsNew(list, `Updated to v${VERSION}`), 1200);
   }

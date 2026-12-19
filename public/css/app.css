@@ -475,7 +475,7 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .np .ctrls > .ib:first-child { margin-left: -0.6875rem; } /* icons sit on the text edge */
 .np .clock { margin-left: auto; font-size: 0.8125rem; color: var(--muted); }
 
-.wave { display: flex; align-items: center; gap: 0.1875rem; height: 4.5rem; cursor: var(--cur-hand, pointer); }
+.wave { display: flex; align-items: center; gap: 0.1875rem; height: 4.5rem; cursor: var(--cur-hand, pointer); touch-action: none; }  /* a sideways slide seeks; the page must not take it as a scroll */
 .wave:empty { background: linear-gradient(var(--line), var(--line)) center / 100% 2px no-repeat; }
 .wave i { flex: 1; min-width: 2px; max-width: 0.3125rem; border-radius: 2px; background: var(--line-hi); transform-origin: center; transition: background-color .4s var(--ease); }
 .wave i.p { background: var(--sage); }
@@ -886,6 +886,9 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .hinfo .title { margin: 0 0 0.5rem; max-width: 100%; overflow-wrap: anywhere; }
 .hby { margin-bottom: 0.5rem; font-size: 1rem; color: var(--text); text-decoration: none; }
 .hby:hover { color: var(--sage); }
+.hbys { margin-bottom: 0.5rem; font-size: 1rem; }
+.hbys .hby { margin: 0; }
+.hbysep { color: var(--text); }
 .hinfo .m { font-size: 0.8125rem; color: var(--muted); }
 .adesc { min-height: 1.25rem; margin-bottom: 0.5rem; font-size: 0.9375rem; color: var(--muted); }
 .sh2 { margin: 2.5rem 0 1rem; font-size: 1.125rem; font-weight: 500; letter-spacing: -0.01em; }

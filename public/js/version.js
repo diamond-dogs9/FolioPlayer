@@ -39,6 +39,13 @@ self.FOLIO_RELEASES = [
       'Songs whose tags Folio could not read take the phone\'s own reading of them before falling back to folder names, and a file named "Artist - Title" no longer puts the artist in the title. Every file is read once more after this update',
       'Android: tags, lyrics and pictures that sit further into a file are read correctly. On Android 14 and later every part of a file was read from its very start, so FLAC files with a large picture before their tags showed folder names and the folder picture',
       'Android: new music appears on its own. Folio hears from Android when songs are added or removed, and checks again when you come back to it; only the new files are read',
+      'Lyrics that change language line by line (Japanese verses, an English chorus) are translated line by line, each with its own language. Before, only one of the two languages was translated',
+      'Songs with several artists list each one on their own: "MAN WITH A MISSION & milet" is two artists, each with their own page, links and place in your stats',
+      'Song info shows when the song came out, and its genre, composer, label, copyright, tempo and ISRC when the file has them. Every file is read once more after this update',
+      'Android: the ⋯ menu in Now Playing starts with Go to album and Go to artist',
+      'Android: the waveform works like a normal slider: slide, let go, and the song starts there',
+      'Android: after each new APK, Folio shows what changed on phones, once',
+      'The download page always offers the newest APK, ranked by version rather than by the order GitHub lists releases',
       'Android nightly 3: Latin letters for Japanese lyrics (romaji) work; the dictionary comes with the app',
       'Android nightly 3: songs whose album picture was missing get it from the file itself, and one song without a picture no longer leaves its whole album without one',
       'Text breaks more evenly: no single word left alone on the last line, and nothing runs off the side of a phone, from small to large text sizes',
@@ -431,6 +438,48 @@ self.FOLIO_RELEASES = [
   },
 ];
 self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
+
+// What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
+// entries newer than the build you had, once, after you install a new APK. Newest first.
+self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '2.2.7-nightly.8',
+    date: '2026-12-19',
+    new: [
+      'What\'s new for phones: after each new APK, Folio shows what changed on Android, once',
+      'The ⋯ menu in Now Playing starts with Go to album and Go to artist, for when the album name is long or hidden behind the artists',
+      'Songs with several artists list each one on their own: "MAN WITH A MISSION & milet" is two artists, each with their own page, links and place in your stats',
+      'Song info shows when the song came out, and its genre, composer, label, copyright, tempo and ISRC when the file has them',
+    ],
+    fixed: [
+      'The waveform works like a normal slider: slide to the moment you want, let go, and the song starts there',
+      'The download page always offers the newest APK, ranked by version rather than by the order GitHub lists releases',
+    ],
+  },
+  {
+    build: '2.2.7-nightly.7',
+    date: '2026-12-19',
+    fixed: [
+      'Tags, lyrics and pictures that sit further into a file are read correctly. FLAC files with a large picture before their tags showed folder names and the folder picture on Android 14 and later',
+      'New music appears on its own: Folio hears from Android when songs are added or removed, and checks again when you come back to it',
+    ],
+  },
+  {
+    build: '2.2.7-nightly.6',
+    date: '2026-12-19',
+    new: [
+      'Folio tells you when a newer APK is out, once per build, with a link to it on GitHub',
+      'Always awake in the ⋯ menu keeps the screen on while Folio is open',
+      'Swipe up on Now Playing for Up next; swipe down on the end-of-album screen to close it',
+      'The screen runs at its fastest refresh rate (90 or 120 Hz) where the phone allows it',
+    ],
+    fixed: [
+      'A long title gets smaller type instead of more lines, so the picture, waveform and buttons stay in place from song to song',
+      'Interface sounds are louder',
+      'Songs whose tags could not be read take the phone\'s own reading before folder names',
+    ],
+  },
+];
 
 // Android is a beta. Shown on the download page and once inside the Android app.
 self.FOLIO_ANDROID_KNOWN = [

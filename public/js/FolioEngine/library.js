@@ -179,6 +179,8 @@ async function buildTrack(file, id, src, segs, extra = {}) {
     dir: segs.slice(0, -1).join('/') || src,
     format: m.format, title: m.title, artist: m.artist, albumArtist: m.albumArtist, album: m.album,
     year: m.year, track: m.track, disc: m.disc, duration: m.duration,
+    date: m.date || undefined, genre: m.genre || undefined, composer: m.composer || undefined, label: m.label || undefined,
+    copyright: m.copyright || undefined, bpm: m.bpm || undefined, isrc: m.isrc || undefined,
     sampleRate: m.sampleRate, bitDepth: m.bitDepth, channels: m.channels,
     lyrics: m.lyrics || '', lyricsSrc: m.lyrics ? 'tags' : '', md5: m.md5, addedAt: Date.now(), v: SCHEMA, mv: META_V,
   };
@@ -406,6 +408,30 @@ function dedupe(all) {
 // (tags often separate them with a null character or a semicolon, which shows up as odd gaps).
 const tidy = v => String(v ?? '').replace(/[\u200b-\u200d\u2060\ufeff]/g, '').replace(/[\s\u00a0]+/g, ' ').trim();
 const tidyNames = v => String(v ?? '').split(/\u0000|\s*;\s*|\s+\/\s+/).map(tidy).filter(Boolean).join(', ');
+// One artist per name. Tags join several with commas, "&", "feat.", "x" or "×"; a band whose name has "&" in
+// it ("Simon & Garfunkel", "Mumford & Sons", "… & the Machine") stays whole.
+const KEEP_WHOLE = new Set(['simon & garfunkel', 'hall & oates', 'daryl hall & john oates', 'earth, wind & fire', 'crosby, stills & nash',
+  'crosby, stills, nash & young', 'peter, paul and mary', 'kool & the gang', 'sly & the family stone', 'ike & tina turner',
+  'brooks & dunn', 'big & rich', 'dan + shay', 'chase & status', 'above & beyond', 'chloe x halle', 'tyler, the creator',
+  'emerson, lake & palmer', 'blood, sweat & tears', 'me & my monkey', 'zedd & alessia cara']);
+export const artistKey = n => String(n || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+export function splitArtists(name) {
+  const whole = String(name || '').trim();
+  if (!whole) return [];
+  if (KEEP_WHOLE.has(artistKey(whole))) return [whole];
+  const out = [];
+  for (const part of whole.split(/\s*[,;，、／]\s*|\s+\/\s+|\s+(?:feat\.?|ft\.?|featuring|vs\.?|×|x)\s+(?=\S)/i)) {
+    const p = part.replace(/^[(（\[]|[)）\]]$/g, '').trim();
+    if (!p) continue;
+    if (KEEP_WHOLE.has(artistKey(p))) { out.push(p); continue; }
+    // "A & B" is two people, unless the second half is "the …", "Sons", "Friends", "Co." (a band's name)
+    const amp = p.split(/\s*[&＆]\s*/);
+    const band = amp.length > 1 && amp.slice(1).some(x => /^(the\s|sons\b|friends\b|co\.?$|company\b|his\s|her\s)/i.test(x));
+    out.push(...(amp.length > 1 && !band ? amp : [p]));
+  }
+  const seen = new Set();
+  return out.map(x => x.trim()).filter(x => x && !seen.has(artistKey(x)) && seen.add(artistKey(x)));
+}
 function tidyTrack(t) {
   if (t.__tidy) return;
   t.title = tidy(t.title) || t.title;
@@ -488,12 +514,25 @@ export function rebuild() {
   lib.albums = albums;
   lib.albumMap = new Map(albums.map(a => [a.key, a]));
 
+  // Every artist on their own: "MAN WITH A MISSION & milet" is two artists, each with this album and
+  // its songs. Someone on one song of another artist's album gets that song, and the album under it.
   const artists = new Map();
+  const credit = (name, a, t) => {
+    const k = artistKey(name);
+    if (!k) return;
+    let ar = artists.get(k);
+    if (!ar) { ar = { name, albums: [], tracks: [], seen: new Set() }; artists.set(k, ar); }
+    if (!ar.albums.includes(a)) ar.albums.push(a);
+    if (!ar.seen.has(t.id)) { ar.seen.add(t.id); ar.tracks.push(t); }
+  };
   for (const a of albums) {
-    if (!artists.has(a.artist)) artists.set(a.artist, []);
-    artists.get(a.artist).push(a);
+    const whole = a.artist === 'Various artists' ? ['Various artists'] : splitArtists(a.artist);
+    for (const t of a.tracks) {
+      for (const n of whole) credit(n, a, t);
+      for (const n of splitArtists(t.artist)) credit(n, a, t);
+    }
   }
-  lib.artists = [...artists.entries()].map(([name, list]) => ({ name, albums: list })).sort((x, y) => x.name.localeCompare(y.name));
+  lib.artists = [...artists.values()].map(({ seen, ...ar }) => ar).sort((x, y) => x.name.localeCompare(y.name));
   lib.songs = albums.flatMap(a => a.tracks);
 
   const dirs = new Map();
