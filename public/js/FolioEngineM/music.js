@@ -150,6 +150,9 @@ export async function appInfo() {
 
 // A short vibration (Android follows its own "Touch feedback" setting). kind: tap | confirm | reject | long
 let lastBuzz = 0;
+// the theme's ground, so the app opens on it before the page has drawn
+export function setGround(color) { plugin()?.setGround?.({ color }).catch(() => {}); }
+
 export function touchFeedback(kind = 'tap') {
   const p = plugin();
   if (!p?.haptic) return;

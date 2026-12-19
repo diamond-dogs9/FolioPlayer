@@ -97,13 +97,15 @@ final class FolioConcert {
 
     /** Schroeder allpass in a feedback loop: v = x + g·v[n-D], y = -g·v + v[n-D], with the browser's quantum
      *  either on the way back round (late) or on the delay itself (onDelay). */
+    /** The allpass as concert.js builds it: y = -g·x + (1-g²)·v[n-D], v = x + g·v[n-D], where the browser
+     *  enters the loop through the delay, so its block of lateness always sits on the way back round. */
     static final class Allpass {
         private final Delay d, back; private final double g = 0.5;
-        Allpass(double ms, int sr, boolean onDelay) {
-            d = new Delay(ms / 1000 * sr + (onDelay ? QUANTUM : 0));
-            back = new Delay(onDelay ? 0 : QUANTUM);
+        Allpass(double ms, int sr) {
+            d = new Delay(ms / 1000 * sr);
+            back = new Delay(QUANTUM);
         }
-        double run(double x) { double dv = d.read(); double v = x + g * back.run(dv); d.write(v); return -g * v + dv; }
+        double run(double x) { double dv = d.read(); double v = x + g * back.run(dv); d.write(v); return -g * x + (1 - g * g) * dv; }
     }
 
     /** A comb with a gentle one-pole lowpass in its loop (the browser's IIRFilter [k], [1, -(1-k)]). */
@@ -154,7 +156,7 @@ final class FolioConcert {
             }
             erLpL = new Biquad("lowpass", v.damp0, 0, 0.5, sr); erLpR = new Biquad("lowpass", v.damp0, 0, 0.5, sr);
             pre = new Delay(Math.max(0.001, v.predelay) * sr);
-            apIn = new Allpass[] { new Allpass(AP_IN[0], sr, false), new Allpass(AP_IN[1], sr, false) };
+            apIn = new Allpass[] { new Allpass(AP_IN[0], sr), new Allpass(AP_IN[1], sr) };
             double rt = Math.max(0.1, v.rt60) * RT_FIX;
             combL = new Comb[4]; combR = new Comb[4];
             for (int i = 0; i < 4; i++) {
@@ -162,8 +164,8 @@ final class FolioConcert {
                 combR[i] = new Comb(COMBS_R[i] * v.size / 1000, rt, v.damp1, sr);
             }
             double s = Math.max(0.5, v.size);
-            apL = new Allpass[] { new Allpass(AP_OUT_L[0] * s, sr, true), new Allpass(AP_OUT_L[1] * s, sr, true) };
-            apR = new Allpass[] { new Allpass(AP_OUT_R[0] * s, sr, true), new Allpass(AP_OUT_R[1] * s, sr, true) };
+            apL = new Allpass[] { new Allpass(AP_OUT_L[0] * s, sr), new Allpass(AP_OUT_L[1] * s, sr) };
+            apR = new Allpass[] { new Allpass(AP_OUT_R[0] * s, sr), new Allpass(AP_OUT_R[1] * s, sr) };
             sumG = 0.35 / 4 * 4;
         }
 

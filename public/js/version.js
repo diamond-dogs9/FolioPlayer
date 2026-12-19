@@ -2,6 +2,21 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '3.0.0',
+    date: '2026-12-19',
+    note: 'Windows and Android are both stable from this version on. Until now Windows was the stable version and Android a beta.',
+    new: [
+      'ImConcert sounds the same every time you open FolioPlayer, and the same as on Android. Before, the browser could build each room a little differently from one session to the next',
+      'In narrow windows, pick the sections of the bottom menu bar in Settings, Other. The rest go under More, and pressing More again closes it',
+      'Settings has a gear icon; Size sits with Theme, and interface sounds with Other',
+      'Very wide windows (2560 pixels across and more) grow a little, so the page does not shrink into a corner of the screen',
+    ],
+    fixed: [
+      'The time beside the buttons in Now Playing stays on one line in small windows',
+      'A menu bar section turned off looks off at once',
+    ],
+  },
+  {
     version: '2.2.7',
     date: '2026-12-19',
     tag: 'Android nightly · beta',
@@ -449,6 +464,21 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
   {
+    build: '3.0.0',
+    date: '2026-12-19',
+    new: [
+      'Folio for Android is stable. No more nightlies: from here on, updates are numbered releases, the same as on Windows',
+      'ImConcert now sounds the same as on a computer, room for room',
+      'Swipe down closes Now Playing again. For Up next, hold a finger, then swipe up; in Up next, hold, then pull down to go back',
+      'End of album closes with a swipe down or with Back',
+    ],
+    fixed: [
+      'No grey flash while the app opens or comes back to the front',
+      'Back closes End of album, panels and menus, a layer at a time',
+      'In Settings, Other, a menu bar section turned off looks off at once, and pressing More again closes its menu',
+    ],
+  },
+  {
     build: '2.2.7-nightly.12',
     date: '2026-12-19',
     new: [
@@ -547,9 +577,5 @@ self.FOLIO_ANDROID_NOTES = [
 ];
 
 // Android is a beta. Shown on the download page and once inside the Android app.
-self.FOLIO_ANDROID_KNOWN = [
-  'The equaliser and ImConcert are on computers only for now',
-  'Animations are heavy on some phones, and very fast gestures can make the app stutter',
-  'Album pictures are sometimes missing',
-];
+self.FOLIO_ANDROID_KNOWN = [];   // Android is stable since 3.0.0; known problems, if any, are listed here
 

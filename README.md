@@ -28,7 +28,8 @@ The version lives in two places that must match: `public/js/version.js` and `ver
 3. For the APK: create the tag `v1.0.3` → GitHub builds a signed APK and publishes it under Releases.
    Releases are immutable, so a tag name can be used only once. To rebuild the same version,
    add a build suffix: `v1.0.3-2`, `v1.0.3-3`. The app still says 1.0.3, and the new APK installs over the old one.
-4. Android nightly (beta): **Actions → Nightly Android → Run workflow** (on `main`). It counts the next
+4. Optional Android test build (from v3.0.0 on, Windows and Android are both stable and ship as numbered releases;
+   test builds are rarely needed): **Actions → Nightly Android → Run workflow** (on `main`). It counts the next
    `v1.0.3-nightly.N` (1–59) of the version in `version.js`, tags `main` and starts the signed build, which waits for
    your approval as usual. The APK is a GitHub pre-release, never marked "latest"; its versionCode sits just below the
    `v1.0.3` release, so that release installs over it later.

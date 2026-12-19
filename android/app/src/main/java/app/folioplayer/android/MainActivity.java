@@ -19,10 +19,17 @@ public class MainActivity extends BridgeActivity {
         // Adds /_folio_media_/ on top of Capacitor's own request handling
         bridge.setWebViewClient(new FolioEngineMServer(bridge));
         EdgeToEdge.enable(this);
+        // the theme's ground from last time, painted before the page draws: no grey or white flash
+        paintGround(this, bridge.getWebView(), getSharedPreferences("folio", MODE_PRIVATE).getInt("ground", 0xFF141415));
         preferFastestScreen();
         // Follow the phone's font size (Small to Large) but keep it within what the layout is built for
         float scale = getResources().getConfiguration().fontScale;
         bridge.getWebView().getSettings().setTextZoom(Math.round(Math.max(0.85f, Math.min(1.3f, scale)) * 100));
+    }
+
+    static void paintGround(android.app.Activity a, android.webkit.WebView w, int color) {
+        a.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(color));
+        if (w != null) w.setBackgroundColor(color);
     }
 
     // Ask for the screen's fastest refresh rate (90 or 120 Hz) at its current resolution. Some phones hold apps
