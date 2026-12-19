@@ -2,6 +2,7 @@ package app.folioplayer.android;
 
 import android.content.ContentUris;
 import android.content.res.AssetFileDescriptor;
+import android.os.ParcelFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
@@ -85,10 +86,13 @@ public class FolioEngineMServer extends BridgeWebViewClient {
 
     private WebResourceResponse serve(long id, String range) throws IOException {
         Uri media = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id);
-        AssetFileDescriptor afd = bridge.getContext().getContentResolver().openAssetFileDescriptor(media, "r");
+        // A plain stream on the file descriptor. The stream an AssetFileDescriptor makes keeps its own read
+        // position on newer Android (14 and up), so moving the channel did nothing there and every range came
+        // back from the start of the file: tags and pictures after the first read were garbage.
+        ParcelFileDescriptor afd = bridge.getContext().getContentResolver().openFileDescriptor(media, "r");
         if (afd == null) return deny(404, "Not Found");
-        long total = afd.getLength();
-        FileInputStream in = afd.createInputStream();
+        FileInputStream in = new FileInputStream(afd.getFileDescriptor());
+        long total = afd.getStatSize();
         if (total < 0) total = in.getChannel().size();
         String mime = bridge.getContext().getContentResolver().getType(media);
         if (mime == null) mime = "application/octet-stream";
@@ -98,7 +102,7 @@ public class FolioEngineMServer extends BridgeWebViewClient {
         Matcher m = range == null ? null : RANGE.matcher(range.trim());
         if (m == null || !m.matches() || (m.group(1).isEmpty() && m.group(2).isEmpty())) {
             h.put("Content-Length", String.valueOf(total));
-            return new WebResourceResponse(mime, null, 200, "OK", h, in);
+            return new WebResourceResponse(mime, null, 200, "OK", h, new Bounded(in, total, afd));
         }
         long start, end;
         if (m.group(1).isEmpty()) { // suffix range: last N bytes
@@ -116,6 +120,7 @@ public class FolioEngineMServer extends BridgeWebViewClient {
             return new WebResourceResponse(mime, null, 416, "Range Not Satisfiable", h, new ByteArrayInputStream(new byte[0]));
         }
         in.getChannel().position(start);
+        if (in.getChannel().position() != start) { in.close(); afd.close(); return deny(500, "Seek failed"); }
         long length = end - start + 1;
         h.put("Content-Range", "bytes " + start + "-" + end + "/" + total);
         h.put("Content-Length", String.valueOf(length));
@@ -180,9 +185,9 @@ public class FolioEngineMServer extends BridgeWebViewClient {
     /** Stops after the requested length and closes the file descriptor with the stream. */
     private static final class Bounded extends FilterInputStream {
         private long left;
-        private final AssetFileDescriptor afd;
+        private final java.io.Closeable afd;
 
-        Bounded(InputStream in, long length, AssetFileDescriptor afd) {
+        Bounded(InputStream in, long length, java.io.Closeable afd) {
             super(in);
             this.left = length;
             this.afd = afd;

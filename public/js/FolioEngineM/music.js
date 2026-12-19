@@ -131,6 +131,18 @@ export function nativeRoot() {
   };
 }
 
+// New music on the phone: f() runs when MediaStore changes (after a quiet moment)
+export function watchPhoneMusic(f) {
+  const p = plugin();
+  if (!p?.watch || typeof p.addListener !== 'function') return;
+  p.addListener('libraryChanged', () => f());
+  p.watch().catch(() => {});
+}
+// A one-line fingerprint of the phone's music; '' when it cannot be read
+export async function phoneMusicSignature() {
+  try { return (await plugin().signature()).sig || ''; } catch { return ''; }
+}
+
 // The installed APK's version, { name, code } (code 0 for a development build)
 export async function appInfo() {
   try { return await plugin().appInfo(); } catch { return { name: '', code: 0 }; }

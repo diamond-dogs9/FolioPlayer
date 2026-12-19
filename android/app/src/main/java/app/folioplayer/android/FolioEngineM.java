@@ -54,8 +54,52 @@ public class FolioEngineM extends Plugin {
         return t;
     });
 
+    // New or removed music: Android tells Folio through MediaStore. Bursts (a copy of a whole album) are
+    // gathered into one "libraryChanged" after 3 quiet seconds, so Folio looks once.
+    private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable changed = () -> notifyListeners("libraryChanged", new JSObject());
+    private android.database.ContentObserver observer;
+
+    @PluginMethod
+    public void watch(PluginCall call) {
+        if ("granted".equals(state()) && observer == null) {
+            observer = new android.database.ContentObserver(main) {
+                @Override
+                public void onChange(boolean selfChange) {
+                    main.removeCallbacks(changed);
+                    main.postDelayed(changed, 3000);
+                }
+            };
+            getContext().getContentResolver().registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, observer);
+        }
+        call.resolve();
+    }
+
+    // A fingerprint of the music on the phone (how many songs, the newest id and change), so coming back to
+    // Folio can tell in one small query whether anything changed while it was away
+    @PluginMethod
+    public void signature(PluginCall call) {
+        if (!"granted".equals(state())) { call.reject("No permission", "DENIED"); return; }
+        library.execute(() -> {
+            String where = MediaStore.Audio.Media.IS_MUSIC + " != 0 AND " + MediaStore.Audio.Media.SIZE + " > 0";
+            String[] cols = { "COUNT(*)", "MAX(" + MediaStore.Audio.Media._ID + ")", "MAX(" + MediaStore.Audio.Media.DATE_MODIFIED + ")", "SUM(" + MediaStore.Audio.Media.SIZE + ")" };
+            try (Cursor c = getContext().getContentResolver().query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cols, where, null, null)) {
+                JSObject r = new JSObject();
+                r.put("sig", c != null && c.moveToFirst() ? c.getLong(0) + ":" + c.getLong(1) + ":" + c.getLong(2) + ":" + c.getLong(3) : "");
+                call.resolve(r);
+            } catch (Exception e) {
+                // some phones refuse aggregate columns: an empty fingerprint means "look anyway"
+                JSObject r = new JSObject();
+                r.put("sig", "");
+                call.resolve(r);
+            }
+        });
+    }
+
     @Override
     protected void handleOnDestroy() {
+        if (observer != null) getContext().getContentResolver().unregisterContentObserver(observer);
+        main.removeCallbacks(changed);
         library.shutdownNow();
         decoder.shutdownNow();
     }

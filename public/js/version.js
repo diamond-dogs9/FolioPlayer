@@ -37,6 +37,8 @@ self.FOLIO_RELEASES = [
       'Interface sounds are louder, on phones and computers',
       'Now Playing on phones: a long title gets smaller type instead of more lines, so the picture, waveform and buttons stay exactly where they are from song to song',
       'Songs whose tags Folio could not read take the phone\'s own reading of them before falling back to folder names, and a file named "Artist - Title" no longer puts the artist in the title. Every file is read once more after this update',
+      'Android: tags, lyrics and pictures that sit further into a file are read correctly. On Android 14 and later every part of a file was read from its very start, so FLAC files with a large picture before their tags showed folder names and the folder picture',
+      'Android: new music appears on its own. Folio hears from Android when songs are added or removed, and checks again when you come back to it; only the new files are read',
       'Android nightly 3: Latin letters for Japanese lyrics (romaji) work; the dictionary comes with the app',
       'Android nightly 3: songs whose album picture was missing get it from the file itself, and one song without a picture no longer leaves its whole album without one',
       'Text breaks more evenly: no single word left alone on the last line, and nothing runs off the side of a phone, from small to large text sizes',

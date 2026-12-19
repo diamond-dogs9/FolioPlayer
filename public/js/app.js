@@ -15,7 +15,7 @@ import { dropLyrics, undoDrop, hiddenList, unhide, allSaved, dropByKey } from '.
 import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './FolioEngine/lyrics.js';
 import { LIMITS, PlaylistError, playlists, createPlaylist, renamePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistItem, deletePlaylist, setPlaylistImage, clearPlaylistImage, playlistImageUrl, playlistImageNow } from './FolioEngine/playlists.js';
 import { audio, ensure as ensureAudio, BANDS, BAND_LABELS, MAX_DB, PRESETS, GROUPS, setEq, usePreset, setBand, savePreset, deletePreset, presetName, setMode, setPeqBand, addPeqBand, removePeqBand, importEq, exportEq, curveNow, FREQS, PEQ_MAX, PEQ_TYPES, hasGain, setConcert, exportState, importState, VENUES, rates } from './FolioEngine/audio.js';
-import { NATIVE, touchFeedback, appInfo, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
+import { NATIVE, touchFeedback, appInfo, watchPhoneMusic, phoneMusicSignature, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
 
 // ---------- motion: two named curves, no plugins ----------
 const gsap = window.gsap;
@@ -680,7 +680,23 @@ async function refreshFolder(manual = false) {
   if (added) { sfx('done'); toast(`${plural(added, 'new song')} in ${lib.rootName}`); }
   else if (manual) toast(`${lib.rootName} is up to date`);
 }
+// Android: MediaStore says when music is added or removed, and coming back to Folio checks a small
+// fingerprint of the phone's music; a scan runs only when something changed, and reads only the new files
+let phoneWatched = false, phoneSig = '';
+async function phoneChanged() {
+  if (!NATIVE || !lib.root || scanning) return;
+  const sig = await phoneMusicSignature();
+  if (sig && sig === phoneSig) return;
+  phoneSig = sig;
+  refreshFolder(false);
+}
+if (NATIVE) document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastScanAt > 5000) phoneChanged(); });
 function watchFolder() {
+  if (NATIVE) {
+    observedRoot = lib.root;
+    if (!phoneWatched && lib.root) { phoneWatched = true; watchPhoneMusic(() => phoneChanged()); phoneMusicSignature().then(s => { phoneSig = s; }); }
+    return;
+  }
   observer?.disconnect?.(); observer = null; observedRoot = lib.root;
   if (!lib.root || folderMode !== 'handle' || !('FileSystemObserver' in self)) return;
   try {
