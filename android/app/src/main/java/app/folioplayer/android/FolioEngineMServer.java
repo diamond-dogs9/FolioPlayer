@@ -3,6 +3,8 @@ package app.folioplayer.android;
 import android.content.ContentUris;
 import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.media.MediaMetadataRetriever;
 import android.os.Build;
 import android.util.Size;
 import java.io.ByteArrayOutputStream;
@@ -125,15 +127,42 @@ public class FolioEngineMServer extends BridgeWebViewClient {
      * next to it (Android reads that image itself, so the app needs no photo permission).
      */
     private WebResourceResponse art(long id) throws IOException {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return deny(404, "Not Found");
         Uri media = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id);
-        Bitmap bmp = bridge.getContext().getContentResolver().loadThumbnail(media, new Size(640, 640), null);
+        Bitmap bmp = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try { bmp = bridge.getContext().getContentResolver().loadThumbnail(media, new Size(640, 640), null); }
+            catch (Exception ignored) { /* some phones make no thumbnail for some files: read the picture in the file */ }
+        }
+        if (bmp == null) bmp = embedded(media);
+        if (bmp == null) return deny(404, "Not Found");
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         bmp.compress(Bitmap.CompressFormat.JPEG, 88, out);
         bmp.recycle();
         Map<String, String> h = baseHeaders();
         h.put("Content-Length", String.valueOf(out.size()));
         return new WebResourceResponse("image/jpeg", null, 200, "OK", h, new ByteArrayInputStream(out.toByteArray()));
+    }
+
+    // The picture inside the file, read by Android's own tag reader and scaled down to at most 640 px
+    private Bitmap embedded(Uri media) {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(bridge.getContext(), media);
+            byte[] pic = r.getEmbeddedPicture();
+            if (pic == null) return null;
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(pic, 0, pic.length, o);
+            int sample = 1;
+            while (Math.max(o.outWidth, o.outHeight) / (sample * 2) >= 640) sample *= 2;
+            o = new BitmapFactory.Options();
+            o.inSampleSize = sample;
+            return BitmapFactory.decodeByteArray(pic, 0, pic.length, o);
+        } catch (Exception e) {
+            return null;
+        } finally {
+            try { r.release(); } catch (Exception ignored) { }
+        }
     }
 
     private static Map<String, String> baseHeaders() {

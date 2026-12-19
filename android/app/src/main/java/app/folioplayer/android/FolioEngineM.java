@@ -13,6 +13,7 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.MediaStore;
+import android.view.HapticFeedbackConstants;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -147,6 +148,28 @@ public class FolioEngineM extends Plugin {
     private static String tag(Cursor c, int i) {
         String v = c.isNull(i) ? "" : c.getString(i);
         return v == null || "<unknown>".equals(v) ? "" : v.trim();
+    }
+
+    /**
+     * A short vibration through the view, the way Android's own buttons do it: it follows the phone's
+     * "Touch feedback" setting and needs no permission.
+     */
+    @PluginMethod
+    public void haptic(PluginCall call) {
+        String kind = call.getString("kind", "tap");
+        boolean modern = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
+        int c;
+        switch (kind) {
+            case "long": c = HapticFeedbackConstants.LONG_PRESS; break;
+            case "confirm": c = modern ? HapticFeedbackConstants.CONFIRM : HapticFeedbackConstants.VIRTUAL_KEY; break;
+            case "reject": c = modern ? HapticFeedbackConstants.REJECT : HapticFeedbackConstants.LONG_PRESS; break;
+            default: c = HapticFeedbackConstants.KEYBOARD_TAP;
+        }
+        final int constant = c;
+        getActivity().runOnUiThread(() -> {
+            if (getBridge().getWebView() != null) getBridge().getWebView().performHapticFeedback(constant);
+        });
+        call.resolve();
     }
 
     /**

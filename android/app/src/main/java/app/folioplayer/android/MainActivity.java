@@ -14,5 +14,8 @@ public class MainActivity extends BridgeActivity {
         // Adds /_folio_media_/ on top of Capacitor's own request handling
         bridge.setWebViewClient(new FolioEngineMServer(bridge));
         EdgeToEdge.enable(this);
+        // Follow the phone's font size (Small to Large) but keep it within what the layout is built for
+        float scale = getResources().getConfiguration().fontScale;
+        bridge.getWebView().getSettings().setTextZoom(Math.round(Math.max(0.85f, Math.min(1.3f, scale)) * 100));
     }
 }

@@ -145,7 +145,12 @@ const SOUNDS = {
   error: () => { tone({ freq: N.E4, decay: 0.2, gain: 0.02, type: 'triangle' }); tone({ freq: N.D4, at: 0.1, decay: 0.3, gain: 0.018, type: 'triangle' }); },
 };
 
+// Phones: every interface sound can also be felt (set by the app; independent of the sound setting)
+let feel = null;
+export const setTouchFeedback = fn => { feel = fn; };
+
 export function sfx(name) {
+  try { feel?.(name); } catch { /* no vibration */ }
   if (!enabled || !SOUNDS[name]) return;
   try {
     const c = sfxCtx();

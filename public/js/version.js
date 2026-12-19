@@ -11,11 +11,18 @@ self.FOLIO_RELEASES = [
       'Android: controls in the notification, on the lock screen and in the phone\'s media panel, with the album picture. Headset and Bluetooth buttons work, and the music pauses when headphones come out or a call comes in',
       'Android: the library appears within seconds on the first scan, from the tags the phone already knows. Folio then reads each file itself for lyrics, levels and covers, as before',
       'Android: other apps and devices (a watch, a car) can play, pause and skip, but only Folio can choose what plays',
+      'Android: a light vibration when you press, a firmer one when you hold. Settings › FolioAudio › Vibration turns it off, and it follows the phone\'s touch feedback setting',
+      'Android: the page title and Settings button stay at the top while the page scrolls, and the strip behind the phone\'s clock and icons stays solid',
+      'Android: Folio stays upright; turning the phone no longer turns the app',
     ],
     fixed: [
       'Android: tapping a lyric line jumps to that exact moment, MP3 files included',
       'Android: a song that cannot be read is skipped with a message, and the next one starts',
       'Android: opening Folio from the notification joins the music that is playing instead of starting it again',
+      'Android nightly 2: jumping to a lyric line or another point in the song no longer snaps back',
+      'Android nightly 2: Latin letters for Japanese lyrics (romaji) work; the dictionary comes with the app',
+      'Android nightly 2: songs whose album picture was missing get it from the file itself, and one song without a picture no longer leaves its whole album without one',
+      'Text breaks more evenly: no single word left alone on the last line, and nothing runs off the side of a phone, from small to large text sizes',
     ],
   },
   {
@@ -408,15 +415,12 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 
 // Android is a beta. Shown on the download page and once inside the Android app.
 self.FOLIO_ANDROID_KNOWN = [
-  'Jumping to a lyric line or another point in the song can snap back to where it was',
   'The equaliser and ImConcert are on computers only for now',
-  'Romaji is not available yet: the Japanese dictionary cannot be downloaded on Android',
   'Animations are heavy on some phones, and very fast gestures can make the app stutter',
-  'Some screens still clip or overlap: the header, scrolling sections and their edges do not always line up',
   'The waveform appears late, so jumping around a song is not smooth yet',
   'Album pictures are sometimes missing',
 ];
 
 // The Android build the download page points to: a nightly (GitHub pre-release) while Android is in beta.
 // Empty: no build to point at yet, the page links to the Releases list.
-self.FOLIO_ANDROID_TAG = '';
+self.FOLIO_ANDROID_TAG = 'v2.2.7-nightly.2';

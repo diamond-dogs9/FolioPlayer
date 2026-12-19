@@ -35,13 +35,17 @@ Done once, from top to bottom. Every command runs on your own computer, not in t
    - *Require linear history*
    - *Require a pull request before merging* (approvals: 0, since you are the only owner)
    - *Require status checks to pass* → add `check` and `android-debug` (they appear after CI first runs)
-2. **Ruleset `release tags`** (target: tags, pattern `v*`), turn on:
+2. **Ruleset `release tags`** (target: tags), turn on:
    - *Restrict creations*, *Restrict updates*, *Restrict deletions*
-   - Bypass list: only you (Repository admin), set to *Always*
+   - Target tags: include `v*`, **exclude `v*-nightly.*`**
+   - Bypass list: you (Repository admin), set to *Always*
 
    Result: only you can create release tags, and an existing tag cannot be moved.
-   If GitHub answers "Cannot create ref due to creations being restricted", the account creating the tag is not
-   on the bypass list (or the bypass is set to *For pull requests only*).
+   Nightly tags are left out so the one-click **Nightly Android** workflow can create them (a workflow cannot be put on
+   the bypass list). They stay safe: only you can start that workflow, a signed APK still needs your approval in the
+   `release` environment, and once its immutable release is published GitHub locks the tag.
+   If GitHub answers "Cannot create ref due to creations being restricted", the tag matches the ruleset: create
+   release tags with the API command in step 5, or check the exclude pattern for nightlies.
 
 ### Environments
 1. **`release`**

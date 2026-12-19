@@ -5,6 +5,7 @@
 // install with the app (about 18 MB). Chinese uses pinyin-pro (0.3 MB), downloaded on request.
 // Both are kept in their own cache, so they work offline once on the device.
 import { detectLang, transliterate, RULE_LANGS } from './translit.js';
+import { NATIVE } from '../FolioEngineM/music.js';
 const KUROMOJI = '/vendor/kuromoji';
 export const DICT_FILES = ['base', 'cc', 'check', 'tid', 'tid_map', 'tid_pos', 'unk', 'unk_char', 'unk_compat', 'unk_invoke', 'unk_map', 'unk_pos']
   .map(n => `${KUROMOJI}/dict/${n}.dat.gz`);
@@ -51,7 +52,7 @@ void RULE_LANGS;
 const PINYIN = '/vendor/pinyin-pro/pinyin-pro.js';
 let pinyinLib = null, pinyinLoad = null;
 export async function packOnDevice(id) {
-  if (id === 'ja') return dictionaryCached();
+  if (id === 'ja') return NATIVE || dictionaryCached(); // the Android app carries the dictionary inside the APK
   if (id !== 'zh') return true;
   if (!('caches' in window)) return false;
   return !!(await (await caches.open(DICT_CACHE)).match(PINYIN));

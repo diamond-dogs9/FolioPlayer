@@ -211,8 +211,11 @@ export async function scanRoot(onProgress) {
       flushed = changed.length;
       if (batch.length) await db.putMany('tracks', batch);
       const pending = new Map(covers); covers.clear();
+      // only albums whose picture was really saved count as done: when one song has no picture,
+      // the next song of the same album still gets its turn
       for (const k of pending.keys()) haveCovers.add(k);
-      await saveCovers(pending);
+      const saved = await saveCovers(pending);
+      for (const k of pending.keys()) if (!saved.has(k)) haveCovers.delete(k);
       rebuild();
       onProgress?.({ phase: 'batch', done, total: found.length });
     })();
@@ -290,14 +293,16 @@ export async function scanRoot(onProgress) {
 
 async function saveCovers(covers) {
   const entries = [];
+  const saved = new Set();
   for (const [key, src] of covers) {
     let pic;
-    try { pic = src.getFile ? await src.getFile() : src; entries.push([key, await toCoverBlob(pic)]); }
+    try { pic = src.getFile ? await src.getFile() : src; entries.push([key, await toCoverBlob(pic)]); saved.add(key); }
     catch { continue; } // no artwork for this album
     const old = lib.coverUrls.get(key);
     if (old) { URL.revokeObjectURL(old); lib.coverUrls.delete(key); }
   }
   if (entries.length) await db.putMany('covers', entries);
+  return saved;
 }
 
 // Adds single files: FileSystemFileHandles (kept across launches) or plain Files (this session only).

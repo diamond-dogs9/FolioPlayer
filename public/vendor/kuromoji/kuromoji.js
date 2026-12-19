@@ -8114,10 +8114,15 @@ BrowserDictionaryLoader.prototype = Object.create(DictionaryLoader.prototype);
  * @param {BrowserDictionaryLoader~onLoad} callback Callback function
  */
 BrowserDictionaryLoader.prototype.loadArrayBuffer = function (url, callback) {
+    // FolioPlayer: the Android build unzips .gz files and drops the extension, so try the plain name when .gz is missing
+    var self = this;
+    if (/\.gz$/.test(url) && typeof window !== "undefined" && window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform()) url = url.replace(/\.gz$/, "");
+    var tryPlain = /\.gz$/.test(url) ? function () { BrowserDictionaryLoader.prototype.loadArrayBuffer.call(self, url.replace(/\.gz$/, ''), callback); } : null;
     var xhr = new XMLHttpRequest();
     xhr.open("GET", url, true);
     xhr.responseType = "arraybuffer";
     xhr.onload = function () {
+        if (this.status === 404 && tryPlain) { tryPlain(); return; }
         if (this.status > 0 && this.status !== 200) {
             callback(xhr.statusText, null);
             return;
@@ -8132,6 +8137,7 @@ BrowserDictionaryLoader.prototype.loadArrayBuffer = function (url, callback) {
         callback(null, typed_array.buffer);
     };
     xhr.onerror = function (err) {
+        if (tryPlain) { tryPlain(); return; }
         callback(err, null);
     };
     xhr.send();
