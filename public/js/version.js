@@ -2,9 +2,26 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '2.2.7',
+    date: '2026-12-19',
+    tag: 'Android nightly · beta',
+    note: 'The first Android nightly: Folio now plays through Android\'s own player. Computers are unchanged.',
+    new: [
+      'Android: Folio plays through the phone\'s own player, so the music keeps going with the screen off or in another app',
+      'Android: controls in the notification, on the lock screen and in the phone\'s media panel, with the album picture. Headset and Bluetooth buttons work, and the music pauses when headphones come out or a call comes in',
+      'Android: the library appears within seconds on the first scan, from the tags the phone already knows. Folio then reads each file itself for lyrics, levels and covers, as before',
+      'Android: other apps and devices (a watch, a car) can play, pause and skip, but only Folio can choose what plays',
+    ],
+    fixed: [
+      'Android: tapping a lyric line jumps to that exact moment, MP3 files included',
+      'Android: a song that cannot be read is skipped with a message, and the next one starts',
+      'Android: opening Folio from the notification joins the music that is playing instead of starting it again',
+    ],
+  },
+  {
     version: '2.2.6',
     date: '2026-12-18',
-    tag: 'Patch · latest',
+    tag: 'Patch',
     note: 'Translate, rebuilt from the start. For computers; Android is not updated.',
     new: [
       'Press Translate to start. Below it hang English, Indonesian and Latin (for songs in another script): choose the language, or press the chosen one again for no translation, and turn Latin letters on or off',
@@ -391,11 +408,14 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 
 // Android is a beta. Shown on the download page and once inside the Android app.
 self.FOLIO_ANDROID_KNOWN = [
+  'This is a nightly: the new Android player is being tested. If a song does not play, or the music stops in the background, please report it with the phone model',
+  'The equaliser and ImConcert are on computers only for now',
   'Romaji is not available yet: the Japanese dictionary cannot be downloaded on Android',
   'Animations are heavy on some phones, and very fast gestures can make the app stutter',
   'Some screens still clip or overlap: the header, scrolling sections and their edges do not always line up',
-  'Some songs stop after a few seconds and show an error',
   'The waveform appears late, so jumping around a song is not smooth yet',
   'Album pictures are sometimes missing',
-  'Android does not see Folio as a music app yet: no media controls in the notification or the phone\'s dynamic bar, and playback in the background is not reliable',
 ];
+
+// The Android build the download page points to: a nightly (GitHub pre-release) while Android is in beta
+self.FOLIO_ANDROID_TAG = 'v2.2.7-nightly.1';

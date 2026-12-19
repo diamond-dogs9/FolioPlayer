@@ -23,6 +23,8 @@ class MediaFile {
     this.mediaId = item.id;
     this.url = `/_folio_media_/${item.id}`;
     this.artUrl = `/_folio_art_/${item.id}`;
+    // The phone's own reading of the tags (MediaStore): shown at once, refined by Folio's own read
+    this.quick = { title: item.title || '', artist: item.artist || '', albumArtist: item.albumArtist || '', album: item.album || '', track: item.track || 0, year: item.year || 0, duration: item.duration || 0 };
   }
   slice(start = 0, end = this.size) {
     return new MediaSlice(this, Math.max(0, start), Math.min(end, this.size));

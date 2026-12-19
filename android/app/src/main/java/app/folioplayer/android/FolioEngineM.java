@@ -95,7 +95,16 @@ public class FolioEngineM extends Plugin {
             MediaStore.Audio.Media.SIZE,
             MediaStore.Audio.Media.DATE_MODIFIED,
             MediaStore.Audio.Media.MIME_TYPE,
-            folderColumn
+            folderColumn,
+            // The phone's own reading of the tags: enough to show the library at once.
+            // Folio reads the files itself afterwards for lyrics, levels and the finer details.
+            MediaStore.Audio.Media.TITLE,
+            MediaStore.Audio.Media.ARTIST,
+            MediaStore.Audio.Media.ALBUM,
+            MediaStore.Audio.Media.TRACK,
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.YEAR,
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ? MediaStore.Audio.Media.ALBUM_ARTIST : MediaStore.Audio.Media.ARTIST
         };
         // Music only: leaves out ringtones, alarms, notifications and voice recordings
         String where = MediaStore.Audio.Media.IS_MUSIC + " != 0 AND " + MediaStore.Audio.Media.SIZE + " > 0";
@@ -118,6 +127,13 @@ public class FolioEngineM extends Plugin {
                     o.put("mtime", c.getLong(3) * 1000L);
                     o.put("mime", c.getString(4));
                     o.put("folder", folder);
+                    o.put("title", tag(c, 6));
+                    o.put("artist", tag(c, 7));
+                    o.put("album", tag(c, 8));
+                    o.put("track", c.isNull(9) ? 0 : c.getInt(9));
+                    o.put("duration", c.isNull(10) ? 0 : c.getLong(10));
+                    o.put("year", c.isNull(11) ? 0 : c.getInt(11));
+                    o.put("albumArtist", Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ? tag(c, 12) : "");
                     items.put(o);
                 }
             }
@@ -125,6 +141,12 @@ public class FolioEngineM extends Plugin {
         JSObject r = new JSObject();
         r.put("items", items);
         return r;
+    }
+
+    // MediaStore writes "<unknown>" when a file has no tag: Folio treats that as empty
+    private static String tag(Cursor c, int i) {
+        String v = c.isNull(i) ? "" : c.getString(i);
+        return v == null || "<unknown>".equals(v) ? "" : v.trim();
     }
 
     /**

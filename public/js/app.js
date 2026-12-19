@@ -64,6 +64,8 @@ const saveSettings = () => db.set('kv', 'settings', { ...settings });
 // Preview the installed app in a normal tab: open with ?app (and ?web to go back)
 const qs = new URLSearchParams(location.search);
 // Android app (Capacitor): the web files ship inside the APK, so it always counts as installed
+// Android plays through the phone's own player for now: the equaliser and ImConcert are computer-only
+document.documentElement.classList.toggle('native', NATIVE);
 const LOCAL = !NATIVE && ['localhost', '127.0.0.1'].includes(location.hostname);
 if (!LOCAL) localStorage.removeItem('folio.preview');
 else if (qs.has('app')) localStorage.setItem('folio.preview', '1');
@@ -72,7 +74,9 @@ else if (qs.has('web')) localStorage.removeItem('folio.preview');
 // Phones use the Android app. A phone browser, or a phone PWA installed before the app existed, gets the download page.
 const PHONE = navigator.userAgentData?.mobile ?? /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
 const IOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
-const RELEASES_URL = 'https://github.com/diamond-dogs9/FolioPlayer/releases/latest';
+// Android is in beta: the download points at the current nightly (a GitHub pre-release), not at "latest"
+const ANDROID_TAG = /^v\d+\.\d+\.\d+(-nightly\.\d+|-\d+)?$/.test(self.FOLIO_ANDROID_TAG || '') ? self.FOLIO_ANDROID_TAG : '';
+const RELEASES_URL = 'https://github.com/diamond-dogs9/FolioPlayer/releases/' + (ANDROID_TAG ? 'tag/' + ANDROID_TAG : 'latest');
 // Firefox has no install event and its web apps do not report a display mode, so there the player runs in
 // the tab (or a Firefox web app window) once you choose to open it
 const FIREFOX = /firefox\//i.test(navigator.userAgent);
@@ -308,7 +312,7 @@ function renderLanding() {
   landingClean = clean;
   window.addEventListener('hashchange', clean);
   const win = `<button class="get" data-act="install">${icon.desktop(22)}<span class="gt"><span class="gn">${FIREFOX ? 'Open in Firefox' : 'Windows'}</span><span class="gs">${FIREFOX ? 'Runs here, with a few limits' : 'Install from Edge or Chrome'}</span></span></button>`;
-  const droid = `<a class="get" data-act="android" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">${icon.phone(22)}<span class="gt"><span class="gn">Android</span><span class="gs">Beta · download from GitHub</span></span></a>`;
+  const droid = `<a class="get" data-act="android" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">${icon.phone(22)}<span class="gt"><span class="gn">Android</span><span class="gs">${ANDROID_TAG.includes('nightly') ? 'Beta · nightly from GitHub' : 'Beta · download from GitHub'}</span></span></a>`;
   app.innerHTML = `
   <div class="landing">
     <header><div class="s brand">FolioPlayer</div></header>
@@ -317,7 +321,7 @@ function renderLanding() {
         <h1 class="s">Your FLAC library, in one quiet place.</h1>
         <p class="lede">A calm music player for the music you already have. No accounts, no streaming, just your files.</p>
         <div class="gets">${PHONE ? droid + win : win + droid}</div>
-        <p class="beta"><b>Android is a beta and not stable yet.</b> It works, but expect rough edges: see the known issues in Updates. Windows is the stable version.</p>
+        <p class="beta"><b>Android is a beta and not stable yet.</b> The nightly plays through Android's own player, with controls in the notification and on the lock screen. Expect rough edges: see the known issues in Updates. Windows is the stable version.</p>
         <div class="actions">
           <button class="btn ghost" data-act="how">How it works</button>
           <button class="btn ghost" data-act="terms">Terms of Service</button>
@@ -3133,6 +3137,7 @@ function fillConcertBar() {
 }
 
 function openConcert() {
+  if (NATIVE) return;
   const t = player.current();
   if (!t) { toast('Play a song first, then open ImConcert'); return; }
   if (concertUI) return;
@@ -3312,7 +3317,7 @@ const yd = (y, h) => (h / 2 - y) / (h / 2) * CURVE_DB;
 const hzText = f => (f >= 1000 ? `${+(f / 1000).toFixed(f >= 10000 ? 1 : 2)}k` : `${Math.round(f)}`);
 
 function openEq() {
-  if (eqUI) return;
+  if (eqUI || NATIVE) return;
   ensureAudio();
   const p = panel(`<div class="eyebrow">FolioAudio</div>
     <div class="eqhead"><h2 class="s">Equaliser</h2><div class="eqhbtns"><button class="btn ghost sm" data-eqpara aria-pressed="false">Parametric</button><button class="btn ghost sm" data-eqon></button></div></div>
@@ -3569,12 +3574,15 @@ function engineModules() {
     engModule('transcript', 'FolioTranscript', 'Lyrics: saved, removed, synced and translated', `
       <div class="set"><div class="grow"><div class="t">Saved lyrics</div><div class="m" data-savedcount>Counting…</div></div><button class="btn ghost sm" data-eng="lyrics">Manage</button><button class="btn ghost sm" data-set="import">Import</button><button class="btn ghost sm" data-set="export">Export</button></div>
       <div class="set"><div class="grow"><div class="t">Removed lyrics</div><div class="m" data-hiddencount>Counting…</div></div><button class="btn ghost sm" data-eng="hidden">Manage</button></div>`),
+    NATIVE ? engModule('audio', 'FolioAudio', 'Playback on this phone', `
+      <div class="set"><div class="grow"><div class="t">Player</div><div class="m">Android's own player: keeps going with the screen off, with controls in the notification and on the lock screen</div></div></div>
+      <div class="set"><div class="grow"><div class="t">Equaliser and ImConcert</div><div class="m">On computers for now. They come to Android in a later version</div></div></div>`) :
     engModule('audio', 'FolioAudio', 'Formats, equaliser and the safety limiter', `
       <div class="set"><div class="grow"><div class="t">Equaliser</div><div class="m" data-eqline>${esc(eqLine())}</div></div><button class="btn ghost sm" data-aud="eqtoggle" data-eqtgl>${audio.state.eqOn ? 'On' : 'Off'}</button><button class="btn ghost sm" data-aud="eq">Open</button></div>
       <div class="set"><div class="grow"><div class="t">Formats</div><div class="m">${esc(playableFormats())} in this browser</div></div></div>
       <div class="set"><div class="grow"><div class="t">Output</div><div class="m">${esc(outputLine())}</div></div></div>
       <div class="set"><div class="grow"><div class="t">Safety limiter</div><div class="m">Comes on with the EQ or ImConcert and keeps peaks under −1 dB. With both off, nothing touches the sound</div></div></div>`),
-    engModule('snl', 'FolioSnL', 'Space and Live, together as ImConcert', `
+    NATIVE ? '' : engModule('snl', 'FolioSnL', 'Space and Live, together as ImConcert', `
       <div class="set"><div class="grow"><div class="t">ImConcert</div><div class="m" data-concertline>${esc(concertLine())}</div></div><span data-concertbtns>${concertBtns()}</span></div>`),
     engModule('library', 'FolioLibrary', 'Tags, listening history and artist info', `
       <div class="set"><div class="grow"><div class="t">Tag editor</div><div class="m" data-tagcount>${lib.edits?.size ? `${plural(lib.edits.size, 'song')} with your own tags` : 'No changes yet'}</div></div><button class="btn ghost sm" data-eng="tags">Manage</button></div>
@@ -4302,7 +4310,7 @@ async function boot() {
   setFades(settings.fades);
   setOption('replaygain', settings.replaygain);
   setOption('gapless', settings.gapless);
-  importState(settings.audio);
+  if (!NATIVE) importState(settings.audio); // Android: no EQ or ImConcert yet
   if (installed()) return startApp();
   renderLanding();
   readyResolve();

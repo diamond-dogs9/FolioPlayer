@@ -157,6 +157,7 @@ async function buildTrack(file, id, src, segs, extra = {}) {
     sampleRate: m.sampleRate, bitDepth: m.bitDepth, channels: m.channels,
     lyrics: m.lyrics || '', lyricsSrc: m.lyrics ? 'tags' : '', md5: m.md5, addedAt: Date.now(), v: SCHEMA, mv: META_V,
   };
+  if (file.mediaId != null) t.mediaId = String(file.mediaId);
   fallbackFromPath(t, segs);
   if (extra.lrc) {
     try {
@@ -166,6 +167,25 @@ async function buildTrack(file, id, src, segs, extra = {}) {
   }
   t.albumKey = albumKeyOf(t);
   return { track: t, picture: m.picture };
+}
+
+// Android: a song as the phone's MediaStore describes it. Lets the library appear in seconds;
+// Folio's own read (lyrics, levels, sample rate, covers) replaces it a moment later.
+function quickTrack(file, id, segs) {
+  const q = file.quick || {};
+  const n = q.track || 0;
+  const t = {
+    id, src: 'root', path: segs, name: file.name, size: file.size, mtime: file.lastModified,
+    dir: segs.slice(0, -1).join('/') || 'root',
+    format: (file.name.match(/\.([^.]+)$/)?.[1] || '').toUpperCase(),
+    title: q.title, artist: q.artist, albumArtist: q.albumArtist, album: q.album,
+    year: q.year ? String(q.year) : undefined, track: n % 1000 || undefined, disc: Math.floor(n / 1000) || undefined,
+    duration: (q.duration || 0) / 1000, lyrics: '', lyricsSrc: '', addedAt: Date.now(), v: SCHEMA, mv: META_V,
+    quick: true, mediaId: String(file.mediaId),
+  };
+  fallbackFromPath(t, segs);
+  t.albumKey = albumKeyOf(t);
+  return t;
 }
 
 // Scans the linked folder. Unchanged files keep their cached tags.
@@ -199,6 +219,27 @@ export async function scanRoot(onProgress) {
     await flushing;
     flushing = null;
   };
+  // Android: show every new song at once from MediaStore, then read the files themselves
+  if (NATIVE) {
+    const quick = [];
+    for (const item of found) {
+      const id = 'root:' + item.path.join('/');
+      const file = await item.handle.getFile().catch(() => null);
+      if (!file?.quick) continue;
+      const cached = lib.tracks.get(id);
+      if (cached && cached.v === SCHEMA && cached.size === file.size && cached.mtime === file.lastModified) {
+        // MediaStore can give a song a new id after the phone re-indexes; keep it current
+        if (cached.mediaId !== String(file.mediaId)) { cached.mediaId = String(file.mediaId); quick.push([id, cached]); }
+        continue;
+      }
+      const t = quickTrack(file, id, item.path);
+      if (cached) t.addedAt = cached.addedAt;
+      lib.tracks.set(id, t);
+      quick.push([id, t]);
+    }
+    if (quick.length) { await db.putMany('tracks', quick); rebuild(); onProgress?.({ phase: 'batch', done: 0, total: found.length }); }
+  }
+
   const queue = found.slice();
   // phones read fewer files at once so playback and scrolling stay smooth during a scan
   const workers = Array.from({ length: NATIVE ? 3 : 6 }, async () => {
@@ -213,7 +254,7 @@ export async function scanRoot(onProgress) {
         const phoneArt = file.artUrl ? { getFile: () => fetch(file.artUrl).then(r => (r.ok ? r.blob() : Promise.reject(new Error('no art')))) } : null;
         // files of a format Folio now reads better are read again once (MP3 and M4A tags and covers)
         const stale = REREAD.test(item.path[item.path.length - 1]) && cached?.mv !== META_V;
-        if (cached && !stale && cached.v === SCHEMA && cached.size === file.size && cached.mtime === file.lastModified) {
+        if (cached && !cached.quick && !stale && cached.v === SCHEMA && cached.size === file.size && cached.mtime === file.lastModified) {
           const art = item.cover || phoneArt;
           if (!haveCovers.has(cached.albumKey) && art && !covers.has(cached.albumKey)) covers.set(cached.albumKey, art);
         } else {
