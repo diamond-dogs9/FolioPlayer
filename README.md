@@ -28,10 +28,12 @@ The version lives in two places that must match: `public/js/version.js` and `ver
 3. For the APK: create the tag `v1.0.3` → GitHub builds a signed APK and publishes it under Releases.
    Releases are immutable, so a tag name can be used only once. To rebuild the same version,
    add a build suffix: `v1.0.3-2`, `v1.0.3-3`. The app still says 1.0.3, and the new APK installs over the old one.
-4. Android nightly (beta): set `FOLIO_ANDROID_TAG` in `version.js` to the next `v1.0.3-nightly.N` (1–59) in a pull request,
-   merge, then **Actions → Nightly Android → Run workflow**. It tags `main` with that name and starts the signed build,
-   which waits for your approval as usual. The APK is a GitHub pre-release, never marked "latest"; its versionCode sits
-   just below the `v1.0.3` release, so that release installs over it later. The download page points to the same tag.
+4. Android nightly (beta): **Actions → Nightly Android → Run workflow** (on `main`). It counts the next
+   `v1.0.3-nightly.N` (1–59) of the version in `version.js`, tags `main` and starts the signed build, which waits for
+   your approval as usual. The APK is a GitHub pre-release, never marked "latest"; its versionCode sits just below the
+   `v1.0.3` release, so that release installs over it later.
+   The website's Android button always points at the newest published APK: every web deploy writes its tag into
+   `/js/android.json`, and every published APK starts a web deploy.
 5. **Actions → Clean up → Run workflow** deletes draft releases left by a failed publish and branches whose pull request was merged.
 
 Create release tags with `git push` or the API (see `docs/SETUP-GITHUB.md`), never with "Draft a new release" on GitHub:

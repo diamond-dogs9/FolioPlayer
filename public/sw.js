@@ -53,6 +53,7 @@ self.addEventListener('fetch', e => {
     return;
   }
   // the Chinese dictionary is kept only once it was downloaded on purpose (Settings > Language)
+  if (new URL(req.url).pathname === '/js/android.json') return; // always from the network: it names the newest Android build
   if (new URL(req.url).pathname.startsWith('/vendor/pinyin-pro/')) {
     e.respondWith(caches.open(DICT).then(c => c.match(req).then(hit => hit || fetch(req))));
     return;

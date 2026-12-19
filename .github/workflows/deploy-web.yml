@@ -54,6 +54,15 @@ jobs:
           service_account: ${{ vars.GCP_DEPLOY_SA }}
       - name: Stamp the build
         run: printf "self.FOLIO_BUILD = '%s';\n" "${GITHUB_SHA::12}" > public/js/build.js
+      - name: Point the download page at the newest Android build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # newest published release (nightly or stable) that carries an APK; the page falls back to the Releases list
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '[.[] | select(.draft | not) | select(any(.assets[]; .name | endswith(".apk")))][0].tag_name // ""')
+          if [[ -n "$tag" && ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]{1,2}|-nightly\.[0-9]{1,2})?$ ]]; then tag=""; fi
+          printf '{"tag":"%s"}\n' "$tag" > public/js/android.json
+          echo "Android download: ${tag:-Releases list}"
       - name: Deploy hosting
         if: steps.setup.outputs.ready == 'true'
         run: npx --yes firebase-tools@15.38.1 deploy --only hosting --project "${{ vars.FIREBASE_PROJECT_ID }}" --non-interactive
