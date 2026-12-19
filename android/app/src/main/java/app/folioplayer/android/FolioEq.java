@@ -29,8 +29,9 @@ public final class FolioEq extends BaseAudioProcessor {
 
     /** What the equaliser does right now. Immutable: the app swaps in a new one. */
     public static final class Settings {
-        final boolean on; final double pre; final Band[] bands;
-        public Settings(boolean on, double pre, Band[] bands) { this.on = on; this.pre = pre; this.bands = bands; }
+        final boolean on; final double pre; final Band[] bands; final String concert;
+        public Settings(boolean on, double pre, Band[] bands) { this(on, pre, bands, null); }
+        public Settings(boolean on, double pre, Band[] bands, String concert) { this.on = on; this.pre = pre; this.bands = bands; this.concert = FolioConcert.spec(concert) != null ? concert : null; }
         static final Settings OFF = new Settings(false, 1, new Band[0]);
     }
 
@@ -48,6 +49,29 @@ public final class FolioEq extends BaseAudioProcessor {
     // limiter
     private double env = 0;                // the gain reduction, in dB (<= 0)
     private double atk, rel;
+    // ImConcert, after the equaliser and before the limiter: the venue fades in and the plain sound out
+    // (and back) the way the browser's setTargetAtTime does, with a 0.2 s time constant
+    private FolioConcert.Venue venue, oldVenue;
+    private double vGain, oldGain, direct = 1, makeup = 1, makeupTarget = 1, glideK, makeupK;
+    private String venueId;
+    private final double[] frame = new double[2], frame2 = new double[2];
+    // each venue's level, measured once per sample rate on this phone (as concert.js does on computers)
+    private static final java.util.Map<Integer, double[]> CAL = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Set<Integer> CALIBRATING = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static double[] calibration(int sr) {
+        double[] c = CAL.get(sr);
+        if (c == null && CALIBRATING.add(sr)) {
+            Thread t = new Thread(() -> { try { CAL.put(sr, FolioConcert.calibrate(sr)); } finally { CALIBRATING.remove(sr); } }, "folio-concert-calibration");
+            t.setPriority(Thread.MIN_PRIORITY);
+            t.start();
+        }
+        return c;
+    }
+    private double makeupFor(String id) {
+        double[] c = calibration(rate);
+        for (int i = 0; i < FolioConcert.IDS.length; i++) if (FolioConcert.IDS[i].equals(id)) return c != null ? c[i] : FolioConcert.VENUES[i].makeup;
+        return 1;
+    }
 
     @Override
     protected AudioFormat onConfigure(AudioFormat in) {
@@ -64,6 +88,9 @@ public final class FolioEq extends BaseAudioProcessor {
         atk = Math.exp(-1.0 / (0.002 * rate));
         rel = Math.exp(-1.0 / (0.12 * rate));
         live = null; cur = null; old = null; fadeLeft = 0; env = 0;
+        glideK = 1 - Math.exp(-1.0 / (0.2 * rate));
+        makeupK = 1 - Math.exp(-1.0 / (0.3 * rate));
+        venue = null; oldVenue = null; venueId = null; vGain = 0; oldGain = 0; direct = 1;
     }
 
     @Override
@@ -77,11 +104,25 @@ public final class FolioEq extends BaseAudioProcessor {
         Settings s = wanted;
         if (s != live) {
             // new settings: fade from what was playing to the new filters (or to no filters)
-            Chain next = s.on ? new Chain(s, rate, channels) : null;
-            if (cur != null || next != null) { old = cur; fadeLeft = fadeLen; }
-            cur = next; live = s;
+            boolean eqChanged = live == null || s.on != live.on || s.pre != live.pre || s.bands != live.bands;
+            if (eqChanged) {
+                Chain next = s.on ? new Chain(s, rate, channels) : null;
+                if (cur != null || next != null) { old = cur; fadeLeft = fadeLen; }
+                cur = next;
+            }
+            String want = channels == 2 ? s.concert : null;
+            if (!java.util.Objects.equals(want, venueId)) {
+                // a new venue starts silent and fades in; the one before fades out (a third one is dropped)
+                oldVenue = venue; oldGain = vGain;
+                venue = want != null ? new FolioConcert.Venue(FolioConcert.spec(want), rate) : null;
+                vGain = 0; venueId = want;
+                makeup = makeupTarget = want != null ? makeupFor(want) : 1;
+            }
+            live = s;
         }
-        if (cur == null && old == null) {          // off and settled: the music as it is
+        if (venueId != null) { double m = makeupFor(venueId); makeupTarget = m; }
+        boolean concertIdle = venue == null && oldVenue == null && direct > 0.99999;
+        if (cur == null && old == null && concertIdle) {   // off and settled: the music as it is
             out.put(input);
             out.flip();
             return;
@@ -115,9 +156,31 @@ public final class FolioEq extends BaseAudioProcessor {
                 buf[o + ch] = (float) y;
                 peak = Math.max(peak, Math.abs(y));
             }
-            // safety limiter (only while the equaliser is on or fading): threshold -3 dB, knee 2 dB,
+            // ImConcert (stereo): the venue in, the plain sound out, each gliding to where it is going
+            boolean concert = venue != null || oldVenue != null || direct < 0.99999;
+            if (concert && channels == 2) {
+                double inL = buf[o], inR = buf[o + 1];
+                direct += ((venue != null ? 0 : 1) - direct) * glideK;
+                double yL = inL * direct, yR = inR * direct;
+                if (venue != null) {
+                    vGain += (1 - vGain) * glideK;
+                    makeup += (makeupTarget - makeup) * makeupK;
+                    venue.run(inL, inR, frame);
+                    yL += frame[0] * makeup * vGain; yR += frame[1] * makeup * vGain;
+                }
+                if (oldVenue != null) {
+                    oldGain -= oldGain * glideK;
+                    oldVenue.run(inL, inR, frame2);
+                    double om = makeupFor(oldVenue.v.id);
+                    yL += frame2[0] * om * oldGain; yR += frame2[1] * om * oldGain;
+                    if (oldGain < 1e-4) oldVenue = null;
+                }
+                buf[o] = (float) yL; buf[o + 1] = (float) yR;
+                peak = Math.max(Math.abs(yL), Math.abs(yR));
+            }
+            // safety limiter (while the equaliser or ImConcert is on or fading): threshold -3 dB, knee 2 dB,
             // ratio 20, attack 2 ms, release 120 ms, then nothing past -1 dBFS
-            boolean limit = (cur != null) || (old != null);
+            boolean limit = (cur != null) || (old != null) || concert;
             if (!limit) continue;
             double lvl = 20 * Math.log10(peak + 1e-12);
             double over = lvl - (-3.0), red;

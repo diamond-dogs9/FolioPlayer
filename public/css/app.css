@@ -456,6 +456,7 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .stage .content { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .stage .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; contain: layout style; } /* a change inside one page does not re-lay the other */
 .stage .pane.out { position: absolute; inset: 0; pointer-events: none; }
+.stage .top.topghost { position: absolute; left: 0; right: 0; top: 0; z-index: 1; pointer-events: none; } /* phones: Now Playing's bar, still, under the Lyrics sheet and its bar */
 .stage .pane.sheet { position: absolute; inset: 0; z-index: 1; background: var(--ground); will-change: transform; contain: strict; } /* phones: Lyrics slide over Now Playing as one layer */ /* the layout being left keeps its exact place while it fades */
 .stage .top { display: flex; align-items: center; justify-content: space-between; height: 5rem; flex: none; padding: 0 var(--inline); }
 .stage .top .ib { padding: 0 0.75rem; color: var(--muted); font-size: 0.8125rem; }
@@ -636,7 +637,8 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
   .main.scrolled .vhead { border-bottom-color: var(--line); }
   .main::before { content: ''; position: fixed; top: 0; left: 0; right: 0; height: var(--st); background: var(--ground); z-index: 7; pointer-events: none; }
   .main h1.title { margin: 0; font-size: 1.75rem; line-height: 2.25rem; padding-top: 0.375rem; } /* first line shares its centre with the 3rem gear */
-  .mgear { display: inline-flex; flex: none; width: 3rem; height: 3rem; margin-right: -0.75rem; color: var(--muted); }
+  .mgear { display: inline-flex; flex: none; width: 3rem; height: 3rem; color: var(--muted); }
+  .vbtns { display: inline-flex; flex: none; margin-right: -0.75rem; }
   .msearch { display: flex; align-items: center; gap: 0.75rem; width: 100%; height: var(--ctl); margin: 0 0 1rem; padding: 0 1rem; border: 1px solid var(--line-hi); border-radius: var(--r); background: none; color: var(--muted); font-size: 0.9375rem; }
   .list-head { margin-bottom: 0.5rem; }
   .trk { gap: 0.75rem; height: 3.75rem; padding: 0 0.5rem; }
@@ -670,7 +672,7 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
   .dock.idle { display: none; }
 
   /* Now Playing: one column, the whole block centred in the space between the top bar and the bottom edge */
-  .stage .top { height: calc(3.5rem + var(--st)); padding: var(--st) 1.25rem 0; touch-action: none; position: relative; }
+  .stage .top { height: calc(3.5rem + var(--st)); padding: var(--st) 1.25rem 0; touch-action: none; position: relative; background: var(--ground); } /* solid: it slides with the Lyrics sheet over Now Playing */
   .stage .top .lbl { display: none; }
   .stage .top .ib { width: var(--ctl-s); padding: 0; }
   .stage .top > .ib:first-child { margin-left: -0.625rem; }
@@ -1264,9 +1266,6 @@ h1, h2, .t, .m, .sub, .vn, .vl, .snote { overflow-wrap: anywhere; }
 /* a folder in search results: its icon in place of a cover */
 .sr .srf { display: flex; align-items: center; justify-content: center; background: var(--panel); color: var(--muted); }
 
-/* Android: the equaliser runs in the phone's own player; ImConcert stays on computers for now */
-.native [data-s="concert"],
-.native [data-aud="concert"] { display: none !important; }
 
 /* Line breaks: headings split into even lines, and running text never leaves one word alone on its last line */
 h1, h2, h3, .title, .eyebrow, .set .t, .sh, .m, .yt, .hby, .empty, .hint, .toast { text-wrap: balance; }

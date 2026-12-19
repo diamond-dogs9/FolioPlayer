@@ -49,6 +49,7 @@ self.FOLIO_RELEASES = [
       'Android: pulling Now Playing down closes it like Close and Back do; opening it, leaving Lyrics and changing theme are smoother; tablets rotate and use their height',
       'Lyrics: a soft line that would break differently from the sharp one stays sharp, so there is never a double image; Latin letters are left out under lines already in Latin letters',
       'Android: the equaliser, the same as on computers (presets, graphic, parametric, AutoEQ and Squiglink), in the phone\'s own player; Lyrics as a sheet with hold-and-drag to close; swipes from anywhere on Now Playing',
+      'Android: ImConcert in the phone\'s own player; Lyrics open at once (the Japanese dictionary works in its own thread); the top bar slides with the Lyrics sheet; Search in every page header; hold a search result for its menu; swipe down to close Up next',
       'The download page always offers the newest APK, ranked by version rather than by the order GitHub lists releases',
       'Android nightly 3: Latin letters for Japanese lyrics (romaji) work; the dictionary comes with the app',
       'Android nightly 3: songs whose album picture was missing get it from the file itself, and one song without a picture no longer leaves its whole album without one',
@@ -446,6 +447,22 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '2.2.7-nightly.11',
+    date: '2026-12-19',
+    new: [
+      'ImConcert comes to Android: Studio, Live Club, Concert Hall, Arena and Outdoor Stage, the same rooms as on computers, in the phone\'s own player. Each room is measured once on your phone so turning it on never makes the music louder',
+      'Search sits next to Settings at the top of every page',
+      'Hold a song in search for its menu: Play next, Add to playlist…, Go to album or artist, and more',
+      'Swipe down anywhere in Up next to close it (at the top of the list, so scrolling still scrolls)',
+    ],
+    fixed: [
+      'Lyrics open right away. The Japanese dictionary now opens in its own thread, so it no longer freezes the app for seconds; Latin letters follow once it is ready',
+      'The bar at the top (Translate, Latin, ImLyrics, EQ, the menu, Back) slides with the Lyrics sheet, and Now Playing\'s own bar waits underneath',
+      'Now Playing stays still under your finger while you swipe; the swipe acts when you let go',
+      'Swiping the artwork to change songs is gone: it was heavy. Use the buttons, the notification or your headphones',
+    ],
+  },
   {
     build: '2.2.7-nightly.10',
     date: '2026-12-19',
