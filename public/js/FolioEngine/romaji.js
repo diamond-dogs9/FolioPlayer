@@ -142,7 +142,7 @@ export function kanaToRomaji(input) {
 // ---------- Japanese with kanji (kuromoji) ----------
 let tokenizer = null;
 let ready = null; // the tokenizer itself once built, for synchronous use (search)
-export const dictionaryLoaded = () => !!ready;
+export const dictionaryLoaded = () => !!ready || threadOpen;
 
 // true when every dictionary file is already on this device
 export async function dictionaryCached() {
@@ -166,11 +166,60 @@ export function loadTokenizer() {
   return tokenizer;
 }
 
+// The dictionary in its own thread, so opening it never freezes the page (Lyrics opened only after it was
+// ready). If the thread cannot start, the page opens the dictionary itself, as before.
+let worker = null, workerReady = null, wid = 0;
+const waiting = new Map();
+// The page reads the dictionary files (the app's own requests always reach them) and hands them to the
+// thread, so the thread never asks for them itself and the heavy part never runs on the page.
+async function dictionaryParts() {
+  // a missing file can come back as the app's page (a server or the offline copy answering with index.html)
+  const good = r => r?.ok && !/text\/html/i.test(r.headers.get('content-type') || '');
+  const read = async u => {
+    let r = await fetch(NATIVE ? u.replace(/\.gz$/, '') : u).catch(() => null);
+    if (!good(r)) r = await fetch(NATIVE ? u : u.replace(/\.gz$/, '')).catch(() => null);
+    if (!good(r)) throw new Error('dictionary file missing');
+    return [u.split('/').pop().replace(/\.gz$/, ''), await r.arrayBuffer()];
+  };
+  return Object.fromEntries(await Promise.all(DICT_FILES.map(read)));
+}
+function dictionaryThread() {
+  if (workerReady) return workerReady;
+  workerReady = dictionaryParts().then(files => new Promise((resolve, reject) => {
+    let w;
+    try { w = new Worker('/js/FolioEngine/kuromoji-worker.js'); } catch (err) { reject(err); return; }
+    const timer = setTimeout(() => { w.terminate(); reject(new Error('dictionary thread timed out')); }, 30000);
+    w.onmessage = e => {
+      const m = e.data || {};
+      if (m.ready) { clearTimeout(timer); worker = w; threadOpen = true; resolve(w); return; }
+      if (m.error) { clearTimeout(timer); w.terminate(); reject(new Error(m.error)); return; }
+      const cb = waiting.get(m.id);
+      if (cb) { waiting.delete(m.id); cb(m.tokens); }
+    };
+    w.onerror = err => { clearTimeout(timer); w.terminate(); reject(err); };
+    w.postMessage({ init: true, base: location.origin + KUROMOJI, files }, Object.values(files));
+  })).catch(err => { workerReady = null; worker = null; throw err; });
+  return workerReady;
+}
+let threadOpen = false;
+async function tokensOf(lines) {
+  try {
+    const w = await dictionaryThread();
+    return await new Promise(resolve => { const id = ++wid; waiting.set(id, resolve); w.postMessage({ id, lines }); });
+  } catch (err) {
+    // phones: never build the dictionary on the page (it froze the app for seconds); the lines stay without romaji
+    if (NATIVE || matchMedia('(pointer: coarse)').matches) throw err;
+    const t = await loadTokenizer();   // computers: the page opens it after all
+    return lines.map(l => t.tokenize(l).map(x => [x.surface_form, x.pos, x.reading]));
+  }
+}
+
 const PARTICLE = { は: 'wa', へ: 'e', を: 'o' };
-function japaneseLine(t, line) {
+const japaneseLine = (t, line) => japaneseFrom(t.tokenize(line).map(x => [x.surface_form, x.pos, x.reading]));
+function japaneseFrom(tokens) {
   const parts = [];
-  for (const tk of t.tokenize(line)) {
-    const surf = tk.surface_form;
+  for (const [surf, pos, rd] of tokens) {
+    const tk = { pos, reading: rd };
     if (tk.pos === '記号' || !/[぀-ヿ一-鿿]/.test(surf)) { parts.push(surf); continue; }
     if (tk.pos === '助詞' && PARTICLE[surf]) { parts.push(PARTICLE[surf]); continue; }
     const reading = kanaToRomaji(tk.reading && tk.reading !== '*' ? tk.reading : surf);
@@ -233,8 +282,7 @@ export async function romanize(lines, lang) {
   if (lang === 'ko') return lines.map(hangulToRoman);
   if (lang === 'ja') {
     if (!lines.some(l => /[一-鿿]/.test(l))) return lines.map(kanaToRomaji);
-    const t = await loadTokenizer();
-    return lines.map(l => japaneseLine(t, l));
+    return (await tokensOf(lines)).map(japaneseFrom);
   }
   if (lang === 'zh') {
     if (!pinyinLib && !(await packOnDevice('zh'))) throw new NeedsPack('zh');

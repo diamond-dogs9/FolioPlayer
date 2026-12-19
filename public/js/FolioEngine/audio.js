@@ -265,8 +265,12 @@ function applyEq(instant = false) {
 const changed = () => audio.dispatchEvent(new Event('change'));
 
 // For a player outside this page (Android's own player): the filters, preamp and on/off exactly as the
-// graph above sets them, so the phone sounds the same as the computer. q is as the browser's node takes it.
+// graph above sets them, and the ImConcert venue, so the phone sounds the same as the computer.
+// q is as the browser's node takes it.
 export function eqNow() {
+  return { ...eqPart(), concert: state.concert || null };
+}
+function eqPart() {
   if (!state.eqOn) return { on: false, pre: 1, filters: [] };
   if (state.mode === 'parametric') {
     const filters = peqFilters(state.peq.bands);

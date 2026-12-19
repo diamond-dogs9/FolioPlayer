@@ -225,7 +225,9 @@ public class FolioPlayback extends Plugin {
             q = type.equals("lowpass") || type.equals("highpass") ? Math.max(-40, Math.min(40, q)) : Math.max(0.01, Math.min(40, q));
             bands.add(new FolioEq.Band(type, f, g, q));
         }
-        FolioEq.set(new FolioEq.Settings(on, pre, bands.toArray(new FolioEq.Band[0])));
+        // ImConcert: one of the five venues by name, or none (anything else is ignored)
+        String concert = call.getString("concert", null);
+        FolioEq.set(new FolioEq.Settings(on, pre, bands.toArray(new FolioEq.Band[0]), concert));
         call.resolve();
     }
 

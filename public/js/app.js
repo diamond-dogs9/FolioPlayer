@@ -181,15 +181,43 @@ function drag(el, { filter, onStart, onMove, onEnd }) {
   el.addEventListener('click', e => { if (Date.now() - (+el.dataset.dragged || 0) < 350) { e.stopPropagation(); e.preventDefault(); } }, true);
 }
 
-// Panels become bottom sheets on phones: pull the top edge down to close
+// Panels become bottom sheets on phones (Up next, Song info, the EQ…): pull them down to close, from
+// anywhere on the sheet once its list is scrolled to the top, or from the top edge at any time. A pull down
+// at the top can only mean "close" (there is nothing above to scroll to), so it never fights the scrolling;
+// a swipe up, or a pull down further into the list, scrolls as usual.
 function sheetDrag(el) {
   const p = $('.panel', el);
-  drag(p, {
-    filter: e => isMobile.matches && (e.target.closest('.grab') || (e.clientY - p.getBoundingClientRect().top < 72 && !e.target.closest('input, button'))),
-    onStart: axis => axis === 'y',
-    onMove: (dx, dy) => gsap.set(p, { y: Math.max(0, dy) }),
-    onEnd: (dx, dy, axis, vx, vy) => { if (dy > 110 || vy > 700) requestClose(); else gsap.to(p, { y: 0, duration: 0.5 }); },
-  });
+  let st = null;
+  p.addEventListener('touchstart', e => {
+    if (!isMobile.matches || e.touches.length > 1 || e.target.closest('input, textarea, select, .qh, .eqcurve, .eqgraph, [data-noswipe]')) { st = null; return; }
+    const t = e.touches[0], edge = t.clientY - p.getBoundingClientRect().top < 72;
+    st = { x: t.clientX, y: t.clientY, top: edge || p.scrollTop <= 0, on: false, last: t.clientY, lt: performance.now(), v: 0 };
+  }, { passive: true });
+  p.addEventListener('touchmove', e => {
+    if (!st) return;
+    const t = e.touches[0], dx = t.clientX - st.x, dy = t.clientY - st.y;
+    if (!st.on) {
+      if (!st.top || dy < 0) { if (Math.hypot(dx, dy) > 8) st = null; return; }   // up, or into the list: scroll
+      e.preventDefault();                                                          // at the top, pulling down: the sheet
+      if (Math.hypot(dx, dy) < 8) return;
+      if (Math.abs(dx) > Math.abs(dy)) { st = null; return; }
+      st.on = true;
+    }
+    e.preventDefault();
+    const now = performance.now();
+    st.v = (t.clientY - st.last) / Math.max(1, now - st.lt) * 1000; st.last = t.clientY; st.lt = now;
+    gsap.set(p, { y: Math.max(0, dy) });
+  }, { passive: false });
+  const end = () => {
+    if (!st) return;
+    const s0 = st; st = null;
+    if (!s0.on) return;
+    const dy = s0.last - s0.y;
+    if (dy > 110 || s0.v > 700) requestClose();
+    else gsap.to(p, { y: 0, duration: 0.45, ease: 'cozy' });
+  };
+  p.addEventListener('touchend', end);
+  p.addEventListener('touchcancel', end);
 }
 
 // ---------- covers ----------
@@ -869,7 +897,8 @@ function emptyLibrary() {
 }
 
 // Page title; on phones it also carries the settings button and, in Library, a search field
-const head = (title, search = false) => `<div class="vhead"><h1 class="s title">${title}</h1><button class="ib mgear" data-gear aria-label="Settings">${icon.settings()}</button></div>${search ? `<button class="msearch" data-msearch>${icon.search(18)}Search songs</button>` : ''}`;
+// phones: every page header carries Search and Settings, so search is one tap away wherever you are
+const head = (title, search = false) => `<div class="vhead"><h1 class="s title">${title}</h1><span class="vbtns"><button class="ib mgear" data-msearch aria-label="Search">${icon.search()}</button><button class="ib mgear" data-gear aria-label="Settings">${icon.settings()}</button></span></div>${search ? `<button class="msearch" data-msearch>${icon.search(18)}Search songs</button>` : ''}`;
 
 function addList(tracks, context) {
   lists.push({ ids: tracks.map(t => t.id), context });
@@ -1965,15 +1994,17 @@ function queueToast(n, next) {
   toast(next ? `${plural(n, 'song')} will play next` : `Added ${plural(n, 'song')} to Up next`);
 }
 // What a song, an album or an artist offers
-function openItemMenu(it, x, y, after) {
+function openItemMenu(it, x, y, after, { leaving = false } = {}) {
   const items = [];
+  // from a sheet (search on phones): "Go to …" closes the sheet first, then goes
+  const go = run => (leaving ? () => { requestClose(); setTimeout(run, 380); } : run);
   if (it.kind === 'folder') {
     const ids = it.f.tracks.map(t => t.id);
     items.push({ label: 'Play folder', icon: icon.play(16), run: () => { sfx('play'); playQueue(ids, 0); } });
     items.push({ label: 'Add to Up next', icon: icon.qadd(16), run: () => { ids.forEach(addToQueue); sfx('toggle'); queueToast(ids.length); } });
     items.push({ label: 'Add to playlist…', icon: icon.pladd(16), run: () => openPlaylistPicker(ids) });
     items.push('-');
-    items.push({ label: 'Go to folder', icon: icon.folders(16), run: () => goToFolder(it.f.dir) });
+    items.push({ label: 'Go to folder', icon: icon.folders(16), run: go(() => goToFolder(it.f.dir)) });
     openMenu(x, y, items, after);
     return;
   }
@@ -1984,8 +2015,10 @@ function openItemMenu(it, x, y, after) {
     items.push({ label: 'Add to Up next', icon: icon.qadd(16), run: () => { addToQueue(t.id); sfx('toggle'); queueToast(1); } });
     items.push({ label: 'Add to playlist…', icon: icon.pladd(16), run: () => openPlaylistPicker([t.id]) });
     items.push('-');
-    if (a) items.push({ label: 'Go to album', icon: icon.albums(16), run: () => goToGroup('albums', a.key, t.id) });
-    items.push({ label: 'Go to artist', icon: icon.artists(16), run: () => goToGroup('artists', a?.artist || t.artist, t.id) });
+    if (a) items.push({ label: 'Go to album', icon: icon.albums(16), run: go(() => goToGroup('albums', a.key, t.id)) });
+    // one entry for each artist of the song
+    const names = splitArtists(t.artist), list = (names.length ? names : [a?.artist || t.artist]).slice(0, 4);
+    for (const n of list) items.push({ label: list.length > 1 ? `Go to ${n}` : 'Go to artist', icon: icon.artists(16), run: go(() => goToGroup('artists', artistOf(n)?.name || n, t.id)) });
     items.push({ label: 'Edit tags…', icon: icon.edit(16), run: () => openTagEditor([t.id]) });
     items.push({ label: 'Song info', icon: icon.info(16), run: () => openInfo(t) });
   } else {
@@ -3032,7 +3065,7 @@ const trHTML = k => `<button class="ib" data-${k}="tr" aria-pressed="false" aria
 // what hangs below the bar sits in one row, in order, so nothing overlaps
 const hangHTML = k => `<div class="hang">
   <button class="ib imb" data-${k}="toen" aria-pressed="false" hidden>English</button><button class="ib imb" data-${k}="toid" aria-pressed="false" hidden>Indonesian</button><button class="ib imb" data-${k}="latin" aria-pressed="false" title="Show this script in Latin letters" hidden>Latin</button><button class="ib imb" data-${k}="im" aria-pressed="false" title="Light each word as it is sung" hidden>ImLyrics</button></div>`;
-const lyrBtns = name => [stage?.el, concertUI?.el].filter(Boolean).flatMap(r => $$(`[data-s="${name}"], [data-c="${name}"]`, r));
+const lyrBtns = name => [stage?.el, concertUI?.el].filter(Boolean).flatMap(r => $$(`[data-s="${name}"], [data-c="${name}"]`, r)).filter(b => !b.closest('.topghost'));
 const shownIn = r => (r === stage?.el ? stage.mode === 'lyrics' : !!concertUI?.lyrics);
 const pressed = (b, on) => { b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); };
 
@@ -3234,17 +3267,62 @@ function liftIn(pane) {
 function switchStage(mode) {
   if (!stage || stage.mode === mode) return;
   sfx('nav');
+  const phone = isMobile.matches;
+  if (phone && mode === 'lyrics') barGhost();   // Now Playing's bar as it is, before it turns into the Lyrics bar
   stage.mode = mode;
-  stage.el.classList.toggle('is-lyrics', mode === 'lyrics');
-  $('[data-s="mode"]', stage.el).classList.toggle('on', mode === 'lyrics');
-  lyricButtons();
+  const settle = () => {
+    if (!stage) return;
+    stage.el.classList.toggle('is-lyrics', stage.mode === 'lyrics');
+    $('[data-s="mode"]', stage.el)?.classList.toggle('on', stage.mode === 'lyrics');
+    lyricButtons();
+  };
+  if (phone) {
+    // phones: the sheet moves first; Latin letters and the translation are worked out once it has landed.
+    // Closing, the bar keeps its Lyrics buttons (Translate, Latin, ImLyrics) while it slides away with them.
+    if (mode === 'lyrics') settle();
+    sheetTo(mode, mode === 'now' ? settle : null);
+    if (mode === 'lyrics' && settings.translate) setTimeout(() => { if (stage?.mode === 'lyrics') { ensureRoman(); runTranslation(false); } }, 560);
+    return;
+  }
+  settle();
   if (mode === 'lyrics' && settings.translate) { ensureRoman(); runTranslation(false); }
-  if (isMobile.matches) sheetTo(mode); else swapPane();
+  swapPane();
+}
+
+// The bar at the top belongs to the Lyrics sheet on phones: it slides with it. Underneath waits a still
+// copy of Now Playing's own bar, so the page below always has its bar (the copy cannot be pressed).
+function barGhost() {
+  if (stage.ghost?.isConnected) return stage.ghost;
+  const top = $('.top', stage.el);
+  const g = top.cloneNode(true);
+  g.classList.add('topghost');
+  for (const x of g.querySelectorAll('.hang, [data-s="tr"]')) x.remove();
+  for (const x of g.querySelectorAll('.on')) x.classList.remove('on');
+  // the copy keeps the label as Now Playing shows it, whatever the Lyrics bar does with it afterwards
+  const m = $('.mid', top), gm = $('.mid', g);
+  if (m && gm) gm.style.display = stage.mode === 'now' ? getComputedStyle(m).display : '';
+  g.inert = true;
+  g.setAttribute('aria-hidden', 'true');
+  g.style.visibility = 'hidden';
+  top.after(g);
+  stage.ghost = g;
+  return g;
+}
+// Move the Lyrics sheet and its bar together; Now Playing (and its bar) show underneath while it is moved
+function sheetY(y, dur = 0, ease = 'cozy', done) {
+  const p = stage?.pane, top = stage && $('.top', stage.el);
+  if (!p || !top) return;
+  if (!stage.ghost?.isConnected) barGhost();
+  const moving = y > 0 || dur > 0;
+  if (moving) { stage.ghost.style.visibility = ''; if (stage.under) stage.under.style.visibility = ''; }
+  const rest = () => { if (stage?.mode === 'lyrics' && y === 0) { if (stage.ghost) stage.ghost.style.visibility = 'hidden'; if (stage.under) stage.under.style.visibility = 'hidden'; } done?.(); };
+  if (!dur) { gsap.set([p, top], { y }); if (!y) rest(); return; }
+  gsap.to([p, top], { y, duration: dur, ease, overwrite: true, onComplete: rest });
 }
 
 // Phones: Lyrics are a sheet over Now Playing. Opening slides it up; closing slides it down and shows the
 // Now Playing that waited underneath, already built, so nothing is rebuilt and only one layer moves.
-function sheetTo(mode) {
+function sheetTo(mode, done) {
   stage.intro?.progress(1);
   landFlights();
   const content = $('.content', stage.el);
@@ -3260,9 +3338,9 @@ function sheetTo(mode) {
     stage.under = under;
     stage.pane = sheet;
     wireStage(false);
-    gsap.fromTo(sheet, { yPercent: 100 }, { yPercent: 0, duration: 0.5, ease: 'cozy',
-      // fully covered: Now Playing is not drawn at all until the sheet moves again
-      onComplete: () => { if (stage?.under === under) under.style.visibility = 'hidden'; } });
+    // the sheet and its bar rise together from below the screen; once they cover it, Now Playing is not drawn
+    gsap.set([sheet, $('.top', stage.el)], { y: stage.el.clientHeight });
+    sheetY(0, 0.5, 'cozy');
     return;
   }
   const sheet = stage.pane;
@@ -3285,7 +3363,16 @@ function sheetTo(mode) {
   under.inert = false;
   stage.under = null;
   sheet.inert = true;
-  gsap.to(sheet, { yPercent: 100, duration: 0.42, ease: 'power2.inOut', overwrite: true, onComplete: () => sheet.remove() });
+  const top = $('.top', stage.el), ghost = stage.ghost;
+  if (ghost) ghost.style.visibility = '';
+  gsap.to([sheet, top], { y: stage.el.clientHeight, duration: 0.42, ease: 'power2.inOut', overwrite: true, onComplete: () => {
+    sheet.remove();
+    // the bar becomes Now Playing's bar in place, exactly over its still copy, then the copy goes
+    done?.();
+    gsap.set(top, { clearProps: 'transform' });
+    ghost?.remove();
+    if (stage?.ghost === ghost) stage.ghost = null;
+  } });
   paint();
 }
 
@@ -3312,7 +3399,7 @@ function sheetHold(el) {
     const now = performance.now();
     st.v = (e.clientY - st.last) / Math.max(1, now - st.lt) * 1000; st.last = e.clientY; st.lt = now;
     const p = stage?.pane;
-    if (p) { p.classList.add('sheet'); if (stage.under) stage.under.style.visibility = ''; gsap.set(p, { y: Math.max(0, e.clientY - st.y) }); }
+    if (p) { p.classList.add('sheet'); sheetY(Math.max(0, e.clientY - st.y)); }
     e.stopPropagation();
   }, true);
   const end = e => {
@@ -3324,7 +3411,7 @@ function sheetHold(el) {
     setTimeout(() => { if (stage) stage.held = false; }, 0);
     const dy = e.clientY - s0.y, p = stage?.pane;
     if (dy > 110 || s0.v > 700) requestClose();
-    else if (p) gsap.to(p, { y: 0, duration: 0.45, ease: 'cozy', onComplete: () => { if (stage?.under && stage.mode === 'lyrics') stage.under.style.visibility = 'hidden'; } });
+    else if (p) sheetY(0, 0.45);
   };
   el.addEventListener('pointerup', end, true);
   el.addEventListener('pointercancel', end, true);
@@ -3467,7 +3554,6 @@ function fillConcertBar() {
 }
 
 function openConcert() {
-  if (NATIVE) return;
   const t = player.current();
   if (!t) { toast('Play a song first, then open ImConcert'); return; }
   if (concertUI) return;
@@ -3909,14 +3995,13 @@ function engineModules() {
       <div class="set"><div class="grow"><div class="t">Check for updates</div><div class="m">Once a day Folio asks folioplayer.web.app which Android build is newest, and tells you when yours is behind. Nothing about you is sent</div></div>${toggleBtn('updateCheck', settings.updateCheck !== false)}</div>
       <div class="set"><div class="grow"><div class="t">Vibration</div><div class="m">A light tap when you press, a firmer one when you hold</div></div>${toggleBtn('haptics', settings.haptics !== false)}</div>
       <div class="set"><div class="grow"><div class="t">Equaliser</div><div class="m" data-eqline>${esc(eqLine())}</div></div><button class="btn ghost sm" data-aud="eqtoggle" data-eqtgl>${audio.state.eqOn ? 'On' : 'Off'}</button><button class="btn ghost sm" data-aud="eq">Open</button></div>
-      <div class="set"><div class="grow"><div class="t">Safety limiter</div><div class="m">Comes on with the EQ and keeps peaks under −1 dB. With the EQ off, nothing touches the sound</div></div></div>
-      <div class="set"><div class="grow"><div class="t">ImConcert</div><div class="m">On computers for now. It comes to Android in a later version</div></div></div>`) :
+      <div class="set"><div class="grow"><div class="t">Safety limiter</div><div class="m">Comes on with the EQ or ImConcert and keeps peaks under −1 dB. With both off, nothing touches the sound</div></div></div>`) :
     engModule('audio', 'FolioAudio', 'Formats, equaliser and the safety limiter', `
       <div class="set"><div class="grow"><div class="t">Equaliser</div><div class="m" data-eqline>${esc(eqLine())}</div></div><button class="btn ghost sm" data-aud="eqtoggle" data-eqtgl>${audio.state.eqOn ? 'On' : 'Off'}</button><button class="btn ghost sm" data-aud="eq">Open</button></div>
       <div class="set"><div class="grow"><div class="t">Formats</div><div class="m">${esc(playableFormats())} in this browser</div></div></div>
       <div class="set"><div class="grow"><div class="t">Output</div><div class="m">${esc(outputLine())}</div></div></div>
       <div class="set"><div class="grow"><div class="t">Safety limiter</div><div class="m">Comes on with the EQ or ImConcert and keeps peaks under −1 dB. With both off, nothing touches the sound</div></div></div>`),
-    NATIVE ? '' : engModule('snl', 'FolioSnL', 'Space and Live, together as ImConcert', `
+    engModule('snl', 'FolioSnL', 'Space and Live, together as ImConcert', `
       <div class="set"><div class="grow"><div class="t">ImConcert</div><div class="m" data-concertline>${esc(concertLine())}</div></div><span data-concertbtns>${concertBtns()}</span></div>`),
     engModule('library', 'FolioLibrary', 'Tags, listening history and artist info', `
       <div class="set"><div class="grow"><div class="t">Tag editor</div><div class="m" data-tagcount>${lib.edits?.size ? `${plural(lib.edits.size, 'song')} with your own tags` : 'No changes yet'}</div></div><button class="btn ghost sm" data-eng="tags">Manage</button></div>
@@ -4233,43 +4318,32 @@ window.addEventListener('resize', () => {
 // ---------- phone gestures on the stage ----------
 // Pull down: Lyrics back to Now Playing, Now Playing closed. Swipe the artwork sideways: next or previous.
 function stageGestures(el) {
-  // Now Playing: a swipe up or down works from anywhere, buttons and the waveform included (the waveform
-  // only seeks on a sideways drag, so an upward swipe over it never moves the song). Lyrics: the header.
-  const zone = t => (stage?.mode === 'now' ? t.closest('.top, .np') : t.closest('.top, .lhead')) && !t.closest('input, textarea, .tags');
-  let artX = false, sheet = null;
+  // Now Playing: a swipe up (Up next) or down (close) works from anywhere, buttons and the waveform included
+  // (the waveform only seeks on a sideways drag). Now Playing itself stays still under the finger: the swipe
+  // acts when it ends. Lyrics: the header drags the sheet, as the long-press drag does.
+  const zone = t => (stage?.mode === 'now' ? t.closest('.top, .np') : t.closest('.top, .lhead')) && !t.closest('input, textarea');
+  let sheet = null;
   drag(el, {
     filter: e => isMobile.matches && zone(e.target),
-    onStart: (axis, target) => {
-      artX = axis === 'x' && !!target.closest('.np .art') && stage?.mode === 'now';
-      // the Lyrics header drags the sheet itself, as the long-press drag does
+    onStart: axis => {
       sheet = axis === 'y' && stage?.mode === 'lyrics' ? stage.pane : null;
-      return axis === 'y' || artX;
+      return axis === 'y';
     },
-    onMove: (dx, dy, axis) => {
-      if (artX) gsap.set($('.np .art', stage.pane), { x: dx * 0.7, rotation: dx * 0.01 });
-      else if (sheet) { sheet.classList.add('sheet'); if (stage.under) stage.under.style.visibility = ''; gsap.set(sheet, { y: Math.max(0, dy) }); }
-      else gsap.set(el, { y: dy > 0 ? dy : stage?.mode === 'now' ? dy * 0.12 : 0 }); // upward: a small give, then Up next
+    onMove: (dx, dy) => {
+      if (sheet) { sheet.classList.add('sheet'); sheetY(Math.max(0, dy)); }
     },
     onEnd: (dx, dy, axis, vx, vy) => {
-      if (artX) {
-        const art = $('.np .art', stage.pane);
-        if (Math.abs(dx) > 90 || Math.abs(vx) > 700) {
-          sfx('skip');
-          gsap.to(art, { x: Math.sign(dx) * innerWidth, autoAlpha: 0, duration: 0.3, ease: 'power2.in', onComplete: () => { dx < 0 ? next() : prev(); gsap.set(art, { x: 0, rotation: 0, autoAlpha: 1 }); } });
-        } else gsap.to(art, { x: 0, rotation: 0, duration: 0.5 });
-        return;
-      }
-      if (stage?.mode === 'now' && (dy < -90 || vy < -700)) { gsap.to(el, { y: 0, duration: 0.5 }); sfx('open'); openQueue(); return; }
+      if (axis === 'cancel') { if (sheet) sheetY(0, 0.3); sheet = null; return; }
       if (sheet) {
         const p = sheet; sheet = null;
         if (dy > 110 || vy > 700) requestClose();
-        else gsap.to(p, { y: 0, duration: 0.45, ease: 'cozy', onComplete: () => { if (stage?.under && stage.mode === 'lyrics') stage.under.style.visibility = 'hidden'; } });
+        else sheetY(0, 0.45);
+        void p;
         return;
       }
-      if (dy > 120 || vy > 800) {
-        if (stage?.mode === 'lyrics') { gsap.to(el, { y: 0, duration: 0.5 }); requestClose(); }
-        else { if (stage) stage.dragClose = true; requestClose(); }
-      } else gsap.to(el, { y: 0, duration: 0.5 });
+      if (stage?.mode !== 'now') return;
+      if (dy < -70 || vy < -600) { sfx('open'); openQueue(); return; }
+      if (dy > 90 || vy > 700) requestClose();
     },
   });
 }
@@ -4375,6 +4449,16 @@ function openSearchSheet() {
     if (mf) { sfx('nav'); const f = folders[+mf.dataset.mf]; input.blur(); requestClose(); setTimeout(() => goToFolder(f.dir), 380); return; }
     const b = e.target.closest('[data-sr]');
     if (b) { sfx('play'); playTrack(items[+b.dataset.sr]); input.blur(); requestClose(); }
+  });
+  // hold a song or a folder (or right-click it): the same menu as everywhere else, Add to playlist… included.
+  // Going somewhere from it closes the search first.
+  el.addEventListener('contextmenu', e => {
+    const b = e.target.closest('[data-sr], [data-mf]');
+    if (!b) return;
+    e.preventDefault();
+    input.blur();
+    const it = b.dataset.sr != null ? { kind: 'song', t: items[+b.dataset.sr] } : { kind: 'folder', f: folders[+b.dataset.mf] };
+    openItemMenu(it, e.clientX, e.clientY, null, { leaving: true });
   });
   draw();
   setTimeout(() => input.focus(), 250);
@@ -4735,8 +4819,8 @@ async function boot() {
   if (settings.awake) keepAwake();
   setOption('replaygain', settings.replaygain);
   setOption('gapless', settings.gapless);
-  // Android: the equaliser runs in the phone's own player (ImConcert stays on computers for now)
-  importState(NATIVE ? { ...(settings.audio || {}), concert: null } : settings.audio);
+  // Android: the equaliser and ImConcert run in the phone's own player
+  importState(settings.audio);
   if (NATIVE) sendEq();
   if (installed()) return startApp();
   renderLanding();
