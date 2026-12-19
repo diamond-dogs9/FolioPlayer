@@ -169,6 +169,40 @@ document.addEventListener('dragstart', e => { if (!e.target.closest?.('.qh')) e.
 
 // ---------- gestures ----------
 const SHEET_HOLD = 260;   // how long a finger rests before a hold takes over from a tap or a scroll
+// Taps right after a swipe. The browser drops the click of a tap that lands within about a third of a second
+// of a swipe (it takes the touch for "stop the fling"), so buttons seemed dead for a moment after any swipe.
+// A short, still press on a button that gets no click is clicked here instead; a click that turns up late
+// after that is ignored, so nothing runs twice. Holds and drags are never taps.
+{
+  const PRESSABLE = 'button, a[href], [role="button"], [data-s], [data-c], [data-p], [data-nav], [data-navmore]';
+  let down = null;
+  // touch events, not pointer events: the browser can swallow the whole pointer sequence of such a tap
+  addEventListener('touchstart', e => {
+    const t = e.touches.length === 1 ? e.touches[0] : null;
+    down = t ? { el: e.target.closest?.(PRESSABLE), x: t.clientX, y: t.clientY, t: performance.now() } : null;
+  }, { capture: true, passive: true });
+  addEventListener('touchend', e => {
+    const d = down; down = null;
+    const t = e.changedTouches[0];
+    if (!d?.el || !t || performance.now() - d.t >= SHEET_HOLD || Math.hypot(t.clientX - d.x, t.clientY - d.y) > 12) return;
+    const hit = document.elementFromPoint(t.clientX, t.clientY)?.closest(PRESSABLE);
+    if (hit !== d.el || d.el.disabled) return;
+    let got = false;
+    const saw = () => { got = true; };
+    addEventListener('click', saw, { capture: true, once: true });
+    setTimeout(() => {
+      removeEventListener('click', saw, true);
+      if (got || !d.el.isConnected) return;
+      d.el._tappedAt = performance.now();
+      d.el.click();
+    }, 140);
+  }, { capture: true, passive: true });
+  addEventListener('click', e => {
+    const b = e.target.closest?.(PRESSABLE);
+    if (e.isTrusted && b?._tappedAt && performance.now() - b._tappedAt < 700) { b._tappedAt = 0; e.stopPropagation(); e.preventDefault(); }
+  }, true);
+}
+
 // One small helper: locks to the first axis the finger moves along, then reports moves and the release.
 function drag(el, { filter, onStart, onMove, onEnd, slop = 8 }) {
   let st = null;
@@ -199,8 +233,10 @@ function drag(el, { filter, onStart, onMove, onEnd, slop = 8 }) {
   el.addEventListener('pointerup', end);
   // the browser took the gesture over (a scroll): settle back without acting
   el.addEventListener('pointercancel', e => { if (st?.axis && e.pointerId === st.id) { st = null; onEnd?.(0, 0, 'cancel', 0, 0); } else st = null; });
-  // a drag that ends on a button is not a tap
-  el.addEventListener('click', e => { if (Date.now() - (+el.dataset.dragged || 0) < 350) { e.stopPropagation(); e.preventDefault(); } }, true);
+  // a drag that ends on a button is not a tap; only that one click is swallowed, and the next touch clears it
+  // (a time window here also ate real taps made right after a swipe)
+  el.addEventListener('pointerdown', () => { el.dataset.dragged = 0; }, true);
+  el.addEventListener('click', e => { if (Date.now() - (+el.dataset.dragged || 0) < 350) { el.dataset.dragged = 0; e.stopPropagation(); e.preventDefault(); } }, true);
 }
 
 // Panels become bottom sheets on phones (Up next, Song info, the EQ…). To close one, hold a finger on it
@@ -210,14 +246,16 @@ function sheetDrag(el) {
   const p = $('.panel', el);
   let st = null;
   const take = () => { st.on = true; st.held = true; feel('long'); };
-  p.addEventListener('touchstart', e => {
+  // heard on the whole sheet, the panel and the empty space around it alike
+  el.addEventListener('touchstart', e => {
     clearTimeout(st?.timer);
+    el.dataset.dragged = 0;
     if (!isMobile.matches || e.touches.length > 1 || e.target.closest('input, textarea, select, .qh, .eqcurve, .eqgraph, [data-noswipe]')) { st = null; return; }
-    const t = e.touches[0], grab = t.clientY - p.getBoundingClientRect().top < 28;
+    const t = e.touches[0], inPanel = p.contains(e.target), grab = inPanel && t.clientY - p.getBoundingClientRect().top < 28;
     st = { x: t.clientX, y: t.clientY, grab, on: false, held: false, last: t.clientY, lt: performance.now(), v: 0 };
     if (!grab) st.timer = setTimeout(() => { if (st && !st.on) take(); }, SHEET_HOLD);
   }, { passive: true });
-  p.addEventListener('touchmove', e => {
+  el.addEventListener('touchmove', e => {
     if (!st) return;
     const t = e.touches[0], dx = t.clientX - st.x, dy = t.clientY - st.y;
     if (!st.on) {
@@ -236,14 +274,14 @@ function sheetDrag(el) {
     clearTimeout(st.timer);
     const s0 = st; st = null;
     if (!s0.on) return;
-    if (s0.held) p.dataset.dragged = Date.now();   // the lift after a hold is not a tap on a song
+    if (s0.held) el.dataset.dragged = Date.now();   // the lift after a hold is not a tap on a song, or beside the panel
     const dy = s0.last - s0.y;
     if (dy > 110 || s0.v > 700) requestClose();
     else gsap.to(p, { y: 0, duration: 0.45, ease: 'cozy' });
   };
-  p.addEventListener('touchend', end);
-  p.addEventListener('touchcancel', end);
-  p.addEventListener('click', e => { if (Date.now() - (+p.dataset.dragged || 0) < 350) { e.stopPropagation(); e.preventDefault(); } }, true);
+  el.addEventListener('touchend', end);
+  el.addEventListener('touchcancel', end);
+  el.addEventListener('click', e => { if (Date.now() - (+el.dataset.dragged || 0) < 350) { el.dataset.dragged = 0; e.stopPropagation(); e.preventDefault(); } }, true);
 }
 
 // ---------- covers ----------
@@ -2059,7 +2097,13 @@ function openMenu(x, y, items, after, { sticky = false } = {}) {
   };
   addEventListener('keydown', key, true);
   if (!sticky) setTimeout(() => {
-    const away = e => { if (!menuEl || !menuEl.contains(e.target)) { closeMenu(); removeEventListener('pointerdown', away, true); removeEventListener('wheel', away, true); } };
+    // this listener belongs to this menu only: once the menu is gone (a choice, Back, another menu) it leaves,
+    // instead of closing whatever menu opens next (it closed More's menu just as More was pressed again)
+    const mine = el;
+    const away = e => {
+      if (menuEl !== mine) { removeEventListener('pointerdown', away, true); removeEventListener('wheel', away, true); return; }
+      if (!menuEl.contains(e.target)) { closeMenu(); removeEventListener('pointerdown', away, true); removeEventListener('wheel', away, true); }
+    };
     addEventListener('pointerdown', away, true);
     addEventListener('wheel', away, true);
   });
