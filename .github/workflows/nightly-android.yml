@@ -47,7 +47,7 @@ jobs:
             exit 1
           fi
           if ! gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > /dev/null; then
-            echo "::error::Could not create $TAG. If it says creations are restricted, add GitHub Actions to the bypass list of the 'release tags' ruleset (see docs/SETUP-GITHUB.md)."
+            echo "::error::Could not create $TAG. If it says creations are restricted, exclude v*-nightly.* from the 'release tags' ruleset (see docs/SETUP-GITHUB.md)."
             exit 1
           fi
           echo "Tagged $GITHUB_SHA as $TAG"
