@@ -13,7 +13,10 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.MediaStore;
-import android.view.HapticFeedbackConstants;
+import android.content.Context;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -151,24 +154,32 @@ public class FolioEngineM extends Plugin {
     }
 
     /**
-     * A short vibration through the view, the way Android's own buttons do it: it follows the phone's
-     * "Touch feedback" setting and needs no permission.
+     * A short vibration. performHapticFeedback stayed silent on phones whose "Touch feedback" is off,
+     * which is the default on many, so Folio uses the vibrator itself (VIBRATE, a normal permission).
+     * Folio's own Settings switch turns it off.
      */
     @PluginMethod
     public void haptic(PluginCall call) {
         String kind = call.getString("kind", "tap");
-        boolean modern = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
-        int c;
-        switch (kind) {
-            case "long": c = HapticFeedbackConstants.LONG_PRESS; break;
-            case "confirm": c = modern ? HapticFeedbackConstants.CONFIRM : HapticFeedbackConstants.VIRTUAL_KEY; break;
-            case "reject": c = modern ? HapticFeedbackConstants.REJECT : HapticFeedbackConstants.LONG_PRESS; break;
-            default: c = HapticFeedbackConstants.KEYBOARD_TAP;
+        try {
+            Vibrator vib = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                ? ((VibratorManager) getContext().getSystemService(Context.VIBRATOR_MANAGER_SERVICE)).getDefaultVibrator()
+                : (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
+            if (vib != null && vib.hasVibrator()) {
+                VibrationEffect e;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    int id = "long".equals(kind) ? VibrationEffect.EFFECT_HEAVY_CLICK
+                        : "reject".equals(kind) ? VibrationEffect.EFFECT_DOUBLE_CLICK
+                        : VibrationEffect.EFFECT_CLICK;
+                    e = VibrationEffect.createPredefined(id);
+                } else {
+                    e = VibrationEffect.createOneShot("long".equals(kind) ? 35 : "tap".equals(kind) ? 12 : 20, VibrationEffect.DEFAULT_AMPLITUDE);
+                }
+                vib.vibrate(e);
+            }
+        } catch (Exception ignored) {
+            // no vibrator, or the phone refuses: nothing to feel
         }
-        final int constant = c;
-        getActivity().runOnUiThread(() -> {
-            if (getBridge().getWebView() != null) getBridge().getWebView().performHapticFeedback(constant);
-        });
         call.resolve();
     }
 
@@ -179,8 +190,8 @@ public class FolioEngineM extends Plugin {
      */
     @PluginMethod
     public void peaks(PluginCall call) {
-        long id = call.getLong("id", -1L);
-        int count = Math.max(16, Math.min(1024, call.getInt("count", 160)));
+        long id = Args.num(call, "id", -1L);
+        int count = Math.max(16, Math.min(1024, Args.whole(call, "count", 160)));
         if (id < 0 || !"granted".equals(state())) {
             call.reject("No song", "DENIED");
             return;

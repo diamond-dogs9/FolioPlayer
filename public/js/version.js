@@ -11,7 +11,7 @@ self.FOLIO_RELEASES = [
       'Android: controls in the notification, on the lock screen and in the phone\'s media panel, with the album picture. Headset and Bluetooth buttons work, and the music pauses when headphones come out or a call comes in',
       'Android: the library appears within seconds on the first scan, from the tags the phone already knows. Folio then reads each file itself for lyrics, levels and covers, as before',
       'Android: other apps and devices (a watch, a car) can play, pause and skip, but only Folio can choose what plays',
-      'Android: a light vibration when you press, a firmer one when you hold. Settings › FolioAudio › Vibration turns it off, and it follows the phone\'s touch feedback setting',
+      'Android: a light vibration when you press, a firmer one when you hold. Settings › FolioAudio › Vibration turns it off',
       'Android: the page title and Settings button stay at the top while the page scrolls, and the strip behind the phone\'s clock and icons stays solid',
       'Android: Folio stays upright; turning the phone no longer turns the app',
     ],
@@ -19,7 +19,11 @@ self.FOLIO_RELEASES = [
       'Android: tapping a lyric line jumps to that exact moment, MP3 files included',
       'Android: a song that cannot be read is skipped with a message, and the next one starts',
       'Android: opening Folio from the notification joins the music that is playing instead of starting it again',
-      'Android nightly 3: jumping to a lyric line or another point in the song no longer snaps back',
+      'Android nightly 4: tapping a lyric line or the waveform jumps to that moment. Before, every jump went back to the start of the song',
+      'Android nightly 4: the waveform is drawn by the phone\'s own decoder as intended, so it appears sooner',
+      'Android nightly 4: vibration works on phones whose touch feedback is switched off',
+      'Android nightly 4: an album picture saved while its album was on screen appears at once, and an album still without one looks in its songs when it is shown',
+      'With ImLyrics on, the line just sung dims back like the coming line, so both sides of the sung line look the same',
       'Android nightly 3: Latin letters for Japanese lyrics (romaji) work; the dictionary comes with the app',
       'Android nightly 3: songs whose album picture was missing get it from the file itself, and one song without a picture no longer leaves its whole album without one',
       'Text breaks more evenly: no single word left alone on the last line, and nothing runs off the side of a phone, from small to large text sizes',
@@ -423,4 +427,4 @@ self.FOLIO_ANDROID_KNOWN = [
 
 // The Android build the download page points to: a nightly (GitHub pre-release) while Android is in beta.
 // Empty: no build to point at yet, the page links to the Releases list.
-self.FOLIO_ANDROID_TAG = 'v2.2.7-nightly.3';
+self.FOLIO_ANDROID_TAG = 'v2.2.7-nightly.4';

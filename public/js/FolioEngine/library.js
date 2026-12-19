@@ -298,8 +298,10 @@ async function saveCovers(covers) {
     let pic;
     try { pic = src.getFile ? await src.getFile() : src; entries.push([key, await toCoverBlob(pic)]); saved.add(key); }
     catch { continue; } // no artwork for this album
+    // forget what was shown before, including "no picture yet", so the new picture appears
     const old = lib.coverUrls.get(key);
-    if (old) { URL.revokeObjectURL(old); lib.coverUrls.delete(key); }
+    if (old) URL.revokeObjectURL(old);
+    lib.coverUrls.delete(key);
   }
   if (entries.length) await db.putMany('covers', entries);
   return saved;
@@ -538,12 +540,38 @@ export function search(query, limit = 8) {
 }
 
 // ---------- access ----------
+const looking = new Map();
 export async function coverUrl(key) {
   if (lib.coverUrls.has(key)) return lib.coverUrls.get(key);
-  const blob = await db.get('covers', key);
-  const url = blob ? URL.createObjectURL(blob) : '';
-  lib.coverUrls.set(key, url);
-  return url;
+  if (looking.has(key)) return looking.get(key);
+  const job = (async () => {
+    let blob = await db.get('covers', key);
+    if (!blob) blob = await findCover(key).catch(() => null);
+    const url = blob ? URL.createObjectURL(blob) : '';
+    lib.coverUrls.set(key, url);
+    return url;
+  })();
+  looking.set(key, job);
+  try { return await job; } finally { looking.delete(key); }
+}
+
+// An album shown without a picture: look in its first songs once (the phone's own picture of the song,
+// or the picture inside the file) and keep what is found
+async function findCover(key) {
+  const album = lib.albumMap.get(key);
+  if (!album) return null;
+  for (const t of album.tracks.slice(0, 4)) {
+    const file = await getFile(t, false).catch(() => null);
+    if (!file) continue;
+    let pic = null;
+    if (file.artUrl) { const r = await fetch(file.artUrl).catch(() => null); if (r?.ok) pic = await r.blob(); }
+    if (!pic) pic = (await readMeta(file).catch(() => null))?.picture || null;
+    if (!pic) continue;
+    const blob = await toCoverBlob(pic);
+    await db.set('covers', key, blob);
+    return blob;
+  }
+  return null;
 }
 
 async function dirFor(segs) {
