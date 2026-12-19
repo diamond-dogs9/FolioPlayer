@@ -61,4 +61,6 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- A short vibration when you press or hold (can be turned off in Folio's Settings) -->
+    <uses-permission android:name="android.permission.VIBRATE" />
 </manifest>

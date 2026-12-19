@@ -116,8 +116,8 @@ public class FolioPlayback extends Plugin {
     @PluginMethod
     public void setQueue(PluginCall call) {
         JSArray arr = call.getArray("items");
-        int index = call.getInt("index", 0);
-        long at = Math.max(0, call.getLong("positionMs", 0L));
+        int index = Args.whole(call, "index", 0);
+        long at = Math.max(0, Args.num(call, "positionMs", 0L));
         boolean play = call.getBoolean("play", false);
         boolean keep = call.getBoolean("keep", false);
         if (arr == null) { call.reject("No songs", "EMPTY"); return; }
@@ -158,14 +158,14 @@ public class FolioPlayback extends Plugin {
 
     @PluginMethod
     public void seek(PluginCall call) {
-        long ms = Math.max(0, call.getLong("ms", 0L));
+        long ms = Math.max(0, Args.num(call, "ms", 0L));
         withPlayer(call, p -> p.seekTo(ms));
     }
 
     @PluginMethod
     public void skipTo(PluginCall call) {
-        int index = call.getInt("index", 0);
-        long ms = Math.max(0, call.getLong("ms", 0L));
+        int index = Args.whole(call, "index", 0);
+        long ms = Math.max(0, Args.num(call, "ms", 0L));
         boolean play = call.getBoolean("play", true);
         withPlayer(call, p -> {
             if (index < 0 || index >= p.getMediaItemCount()) return;
@@ -185,7 +185,7 @@ public class FolioPlayback extends Plugin {
     // Level for the song playing now (ReplayGain or Folio's own measurement), 0..1
     @PluginMethod
     public void setGain(PluginCall call) {
-        float g = (float) Math.max(0.0, Math.min(1.0, call.getDouble("gain", 1.0)));
+        float g = (float) Math.max(0.0, Math.min(1.0, Args.dec(call, "gain", 1.0)));
         withPlayer(call, p -> p.setVolume(g));
     }
 

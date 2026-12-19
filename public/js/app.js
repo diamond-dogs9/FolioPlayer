@@ -2646,11 +2646,16 @@ function paintWords(audioTime) {
     const list = $('.list', vp);
     if (!list) continue;
     if (list._im !== idx) {
-      // the line just left rests lit, and leaves its own layer; only the line being sung changes each frame
+      // the line just left eases back to unlit, like the coming line, so both sides of the sung line look
+      // the same; it leaves its own layer. Only the line being sung changes each frame
       const old = list.children[list._im];
-      if (old) { old.classList.remove('imcur'); for (const w of old.querySelectorAll('.wd')) w.style.cssText = ''; }
+      if (old) {
+        old.classList.remove('imcur');
+        for (const w of old.querySelectorAll('.wd')) { w.style.transition = `opacity .6s ${LY_EASE}, transform .6s ${LY_EASE}`; setWord(w, 0, 0); }
+      }
       list._im = idx;
-      list.children[idx]?.classList.add('imcur');
+      const now = list.children[idx];
+      if (now) { now.classList.add('imcur'); for (const w of now.querySelectorAll('.wd')) w.style.transition = ''; }
       // the coming line waits unlit, so its words do not dim all at once when it starts
       for (const w of list.children[idx + 1]?.querySelectorAll('.wd') || []) setWord(w, 0, 0);
     }
@@ -3585,7 +3590,7 @@ function engineModules() {
       <div class="set"><div class="grow"><div class="t">Removed lyrics</div><div class="m" data-hiddencount>Counting…</div></div><button class="btn ghost sm" data-eng="hidden">Manage</button></div>`),
     NATIVE ? engModule('audio', 'FolioAudio', 'Playback on this phone', `
       <div class="set"><div class="grow"><div class="t">Player</div><div class="m">Android's own player: keeps going with the screen off, with controls in the notification and on the lock screen</div></div></div>
-      <div class="set"><div class="grow"><div class="t">Vibration</div><div class="m">A light tap when you press, a firmer one when you hold. Follows the phone's touch feedback setting</div></div>${toggleBtn('haptics', settings.haptics !== false)}</div>
+      <div class="set"><div class="grow"><div class="t">Vibration</div><div class="m">A light tap when you press, a firmer one when you hold</div></div>${toggleBtn('haptics', settings.haptics !== false)}</div>
       <div class="set"><div class="grow"><div class="t">Equaliser and ImConcert</div><div class="m">On computers for now. They come to Android in a later version</div></div></div>`) :
     engModule('audio', 'FolioAudio', 'Formats, equaliser and the safety limiter', `
       <div class="set"><div class="grow"><div class="t">Equaliser</div><div class="m" data-eqline>${esc(eqLine())}</div></div><button class="btn ghost sm" data-aud="eqtoggle" data-eqtgl>${audio.state.eqOn ? 'On' : 'Off'}</button><button class="btn ghost sm" data-aud="eq">Open</button></div>
