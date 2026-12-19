@@ -19,9 +19,9 @@ self.FOLIO_RELEASES = [
       'Android: tapping a lyric line jumps to that exact moment, MP3 files included',
       'Android: a song that cannot be read is skipped with a message, and the next one starts',
       'Android: opening Folio from the notification joins the music that is playing instead of starting it again',
-      'Android nightly 2: jumping to a lyric line or another point in the song no longer snaps back',
-      'Android nightly 2: Latin letters for Japanese lyrics (romaji) work; the dictionary comes with the app',
-      'Android nightly 2: songs whose album picture was missing get it from the file itself, and one song without a picture no longer leaves its whole album without one',
+      'Android nightly 3: jumping to a lyric line or another point in the song no longer snaps back',
+      'Android nightly 3: Latin letters for Japanese lyrics (romaji) work; the dictionary comes with the app',
+      'Android nightly 3: songs whose album picture was missing get it from the file itself, and one song without a picture no longer leaves its whole album without one',
       'Text breaks more evenly: no single word left alone on the last line, and nothing runs off the side of a phone, from small to large text sizes',
     ],
   },
@@ -423,4 +423,4 @@ self.FOLIO_ANDROID_KNOWN = [
 
 // The Android build the download page points to: a nightly (GitHub pre-release) while Android is in beta.
 // Empty: no build to point at yet, the page links to the Releases list.
-self.FOLIO_ANDROID_TAG = 'v2.2.7-nightly.2';
+self.FOLIO_ANDROID_TAG = 'v2.2.7-nightly.3';
