@@ -52,12 +52,16 @@ const isStandalone = () => DISPLAY_MODES.some(m => matchMedia(`(display-mode: ${
 const UI_SIZES = { small: 0.9, medium: 1, large: 1.12 };
 const uiSize = () => (UI_SIZES[localStorage.getItem('folio.size')] ? localStorage.getItem('folio.size') : 'medium');
 // The whole stylesheet is in rem, so the root font size scales every size while the layout still fits the screen
-function applyUiSize(key = uiSize()) { document.documentElement.style.fontSize = UI_SIZES[key] === 1 ? '' : `${16 * UI_SIZES[key]}px`; }
+// Very wide windows (2560 px across and the like) grow a little too, so the page does not turn into small
+// islands in a sea of empty space; up to 1920 px nothing changes
+const wideScale = () => (matchMedia('(pointer: fine)').matches ? Math.min(1.2, Math.max(1, innerWidth / 2133)) : 1);
+function applyUiSize(key = uiSize()) { const f = UI_SIZES[key] * wideScale(); document.documentElement.style.fontSize = Math.abs(f - 1) < 0.001 ? '' : `${(16 * f).toFixed(2)}px`; }
 applyUiSize();
+{ let t = 0; addEventListener('resize', () => { clearTimeout(t); t = setTimeout(() => { const before = document.documentElement.style.fontSize; applyUiSize(); if (document.documentElement.style.fontSize !== before) dispatchEvent(new Event('resize')); }, 150); }); }
 
 const settings = { sounds: true, fades: true, gapless: true, replaygain: true, drop: true, dedupe: true, autoLyrics: false, termsAccepted: false,
   artistInfo: true, translate: false, latin: true, translateTo: (navigator.language || '').toLowerCase().startsWith('id') ? 'id' : 'en', immersive: false, imLyrics: false,
-  audio: null, concertLast: 'hall', haptics: true, awake: false };
+  audio: null, concertLast: 'hall', haptics: true, awake: false, navBar: null };
 // Android: every interface sound can also be felt; a press is a light tap, a hold a firmer one
 const FEEL = { tap: 'tap', nav: 'tap', skip: 'tap', open: 'tap', close: 'tap', soft: 'tap', toggle: 'confirm', play: 'confirm', done: 'confirm', chime: 'confirm', error: 'reject' };
 const feel = kind => { if (NATIVE && settings.haptics !== false) touchFeedback(kind); };
@@ -147,6 +151,7 @@ document.addEventListener('selectstart', e => { if (!editable(e.target)) e.preve
 document.addEventListener('dragstart', e => { if (!e.target.closest?.('.qh')) e.preventDefault(); });
 
 // ---------- gestures ----------
+const SHEET_HOLD = 260;   // how long a finger rests before a hold takes over from a tap or a scroll
 // One small helper: locks to the first axis the finger moves along, then reports moves and the release.
 function drag(el, { filter, onStart, onMove, onEnd }) {
   let st = null;
@@ -181,26 +186,27 @@ function drag(el, { filter, onStart, onMove, onEnd }) {
   el.addEventListener('click', e => { if (Date.now() - (+el.dataset.dragged || 0) < 350) { e.stopPropagation(); e.preventDefault(); } }, true);
 }
 
-// Panels become bottom sheets on phones (Up next, Song info, the EQ…): pull them down to close, from
-// anywhere on the sheet once its list is scrolled to the top, or from the top edge at any time. A pull down
-// at the top can only mean "close" (there is nothing above to scroll to), so it never fights the scrolling;
-// a swipe up, or a pull down further into the list, scrolls as usual.
+// Panels become bottom sheets on phones (Up next, Song info, the EQ…). To close one, hold a finger on it
+// for a quarter of a second, then pull it down; the handle at the top drags at once. A plain swipe always
+// scrolls the list, so reading through Up next never closes it by accident.
 function sheetDrag(el) {
   const p = $('.panel', el);
   let st = null;
+  const take = () => { st.on = true; st.held = true; feel('long'); };
   p.addEventListener('touchstart', e => {
+    clearTimeout(st?.timer);
     if (!isMobile.matches || e.touches.length > 1 || e.target.closest('input, textarea, select, .qh, .eqcurve, .eqgraph, [data-noswipe]')) { st = null; return; }
-    const t = e.touches[0], edge = t.clientY - p.getBoundingClientRect().top < 72;
-    st = { x: t.clientX, y: t.clientY, top: edge || p.scrollTop <= 0, on: false, last: t.clientY, lt: performance.now(), v: 0 };
+    const t = e.touches[0], grab = t.clientY - p.getBoundingClientRect().top < 28;
+    st = { x: t.clientX, y: t.clientY, grab, on: false, held: false, last: t.clientY, lt: performance.now(), v: 0 };
+    if (!grab) st.timer = setTimeout(() => { if (st && !st.on) take(); }, SHEET_HOLD);
   }, { passive: true });
   p.addEventListener('touchmove', e => {
     if (!st) return;
     const t = e.touches[0], dx = t.clientX - st.x, dy = t.clientY - st.y;
     if (!st.on) {
-      if (!st.top || dy < 0) { if (Math.hypot(dx, dy) > 8) st = null; return; }   // up, or into the list: scroll
-      e.preventDefault();                                                          // at the top, pulling down: the sheet
-      if (Math.hypot(dx, dy) < 8) return;
-      if (Math.abs(dx) > Math.abs(dy)) { st = null; return; }
+      if (Math.hypot(dx, dy) <= 8) { if (st.grab) e.preventDefault(); return; }
+      clearTimeout(st.timer);
+      if (!st.grab || dy < 0 || Math.abs(dx) > Math.abs(dy)) { st = null; return; }   // moved before the hold: a scroll
       st.on = true;
     }
     e.preventDefault();
@@ -210,14 +216,17 @@ function sheetDrag(el) {
   }, { passive: false });
   const end = () => {
     if (!st) return;
+    clearTimeout(st.timer);
     const s0 = st; st = null;
     if (!s0.on) return;
+    if (s0.held) p.dataset.dragged = Date.now();   // the lift after a hold is not a tap on a song
     const dy = s0.last - s0.y;
     if (dy > 110 || s0.v > 700) requestClose();
     else gsap.to(p, { y: 0, duration: 0.45, ease: 'cozy' });
   };
   p.addEventListener('touchend', end);
   p.addEventListener('touchcancel', end);
+  p.addEventListener('click', e => { if (Date.now() - (+p.dataset.dragged || 0) < 350) { e.stopPropagation(); e.preventDefault(); } }, true);
 }
 
 // ---------- covers ----------
@@ -649,7 +658,7 @@ function renderShell() {
       <aside class="sidebar">
         <div class="s brand">FolioPlayer</div>
         <label class="search">${icon.search()}<input type="search" placeholder="Search" aria-label="Search songs, albums, artists and folders" autocomplete="off" spellcheck="false"><kbd class="mo">/</kbd></label>
-        <nav class="nav"><div class="pill"></div>${NAV.map(([k, l]) => `<button class="n" data-nav="${k}"><span class="ni">${icon[k]()}</span><span class="nl">${l}</span></button>`).join('')}</nav>
+        <nav class="nav"><div class="pill"></div>${NAV.map(([k, l]) => `<button class="n" data-nav="${k}"><span class="ni">${icon[k]()}</span><span class="nl">${l}</span></button>`).join('')}<button class="n nmore" data-navmore aria-label="More sections" aria-haspopup="menu"><span class="ni">${icon.more()}</span><span class="nl">More</span></button></nav>
         <div class="side-foot">
           <div class="meta"></div>
           <button class="ib gear" data-nav="settings" aria-label="Settings" title="Settings">${icon.settings()}</button>
@@ -678,9 +687,12 @@ function renderShell() {
   $('.sidebar', shell).addEventListener('click', e => {
     const b = e.target.closest('[data-nav]');
     if (b) { sfx('nav'); location.hash = '#/' + b.dataset.nav; }
+    const more = e.target.closest('[data-navmore]');
+    if (more) { sfx('tap'); openNavMore(more); }
     if (e.target.closest('[data-reconnect]')) reconnect();
   });
   bindSearch($('.search input', shell));
+  applyNavBar();
   bindDock();
   renderMeta();
   updateDock(true);
@@ -792,7 +804,7 @@ async function backgroundScan(first = false, quiet = false) {
 function movePill(key, instant) {
   const nav = $('.nav');
   if (!nav) return;
-  if (isMobile.matches) { $$('.n', nav).forEach(n => n.classList.toggle('on', n.dataset.nav === key)); $('.gear')?.classList.toggle('on', key === 'settings'); return; }
+  if (isMobile.matches) { $$('.n', nav).forEach(n => n.classList.toggle('on', n.dataset.nav === key || (n.hasAttribute('data-navmore') && !navShown().includes(key) && NAV.some(([k]) => k === key)))); $('.gear')?.classList.toggle('on', key === 'settings'); return; }
   const pill = $('.pill', nav);
   const btn = $$('.n', nav).find(n => n.dataset.nav === key);
   $$('.n', nav).forEach(n => n.classList.toggle('on', n === btn));
@@ -804,6 +816,28 @@ function movePill(key, instant) {
     : { y: btn.offsetTop, x: 0, width: nav.clientWidth, height: btn.offsetHeight, autoAlpha: 1 };
   if (instant) gsap.set(pill, vars);
   else gsap.to(pill, { ...vars, duration: 0.75, overwrite: true });
+}
+
+// The bar at the bottom (phones, and narrow windows): the sections you pick, the rest under More
+const navShown = () => { const v = Array.isArray(settings.navBar) ? NAV.map(([k]) => k).filter(k => settings.navBar.includes(k)) : []; return v.length ? v : NAV.map(([k]) => k); };
+function applyNavBar() {
+  const nav = $('.nav');
+  if (!nav) return;
+  const shown = navShown(), more = shown.length < NAV.length;
+  $$('.n[data-nav]', nav).forEach(n => n.classList.toggle('inmore', !shown.includes(n.dataset.nav)));
+  $('[data-navmore]', nav).classList.toggle('need', more);
+  nav.style.setProperty('--ncols', shown.length + (more ? 1 : 0));
+  movePill(route(), true);
+}
+function openNavMore(btn) {
+  const shown = navShown();
+  const r = btn.getBoundingClientRect();
+  openMenu(r.left + r.width / 2, r.top, NAV.filter(([k]) => !shown.includes(k)).map(([k, l]) => ({ label: l, icon: icon[k](16), run: () => { sfx('nav'); location.hash = '#/' + k; } })));
+}
+function navBarRow() {
+  const shown = navShown();
+  return `<div class="set navset"><div class="grow"><div class="t">Menu bar</div><div class="m">Pick the sections in the bar at the bottom. The rest go under More</div>
+    <div class="chips" role="group" aria-label="Sections in the menu bar">${NAV.map(([k, l]) => `<button class="chip${shown.includes(k) ? ' on' : ''}" data-navbar="${k}" aria-pressed="${shown.includes(k)}">${icon[k](16)}${l}</button>`).join('')}</div></div></div>`;
 }
 
 let viewToken = 0;
@@ -1431,11 +1465,15 @@ function viewSettings(sub) {
       <div class="set"><div class="grow"><div class="t">Translate</div><div class="m">${supported() ? 'Lyrics in English or Indonesian, and other scripts in Latin letters, made on this device. In Lyrics, press Translate to start and hold it to turn it off' : FIREFOX ? 'Firefox has no translator, so Translate shows other scripts in Latin letters only. Use Edge or Chrome for translation' : 'Translation needs Edge 148 or Chrome 138 or newer. Latin letters work everywhere'}</div></div>${toggleBtn('translate', settings.translate)}</div>
       <a class="set link" href="#/settings/language"><div class="grow"><div class="t">Dictionaries</div><div class="m">${langCount} languages · ${waiting.length ? `${waiting.join(', ')} not downloaded` : 'all on this device'}</div></div><span class="go">Manage${icon.left(16)}</span></a>`,
       'Lyrics come from the file first, then a .lrc file beside it, then Folio Engine, then the internet when allowed. Synced lyrics win over plain ones.')}
-    ${sgroup('Looks and sound', `
+    ${sgroup('Theme', `
       ${themeRow()}
       <div class="set"><div class="grow"><div class="t">Size</div><div class="m">Text and controls scale together</div></div>
-        <div class="seg" role="group" aria-label="Interface size">${Object.keys(UI_SIZES).map(k => `<button class="${uiSize() === k ? 'on' : ''}" data-size="${k}" aria-pressed="${uiSize() === k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div></div>
-      <div class="set"><div class="grow"><div class="t">Interface sounds</div><div class="m">Soft taps and chimes</div></div>${toggleBtn('sounds', settings.sounds)}</div>`)}
+        <div class="seg" role="group" aria-label="Interface size">${Object.keys(UI_SIZES).map(k => `<button class="${uiSize() === k ? 'on' : ''}" data-size="${k}" aria-pressed="${uiSize() === k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div></div>`)}
+    ${sgroup('Other', `
+      ${NATIVE ? `<div class="set"><div class="grow"><div class="t">Vibration</div><div class="m">A light tap when you press, a firmer one when you hold</div></div>${toggleBtn('haptics', settings.haptics !== false)}</div>` : ''}
+      ${navBarRow()}
+      <div class="set"><div class="grow"><div class="t">Interface sounds</div><div class="m">Soft taps and chimes</div></div>${toggleBtn('sounds', settings.sounds)}</div>`,
+      `${NATIVE ? 'Vibration, ' : ''}the menu bar at the bottom${NATIVE ? '' : ' of small windows'}, and interface sounds`)}
     ${sgroup('Folio Engine', engineModules(), 'Everything here stays on this device. Your music files are never changed.')}
     ${sgroup('About', `
       <div class="set"><div class="grow"><div class="t">Version ${esc(VERSION)}</div><div class="m">${NATIVE ? 'New versions come as an APK on GitHub' : 'Updates arrive on their own'} · <span class="mo">${esc(String(self.FOLIO_BUILD || 'dev'))}</span></div></div><button class="btn ghost sm" data-set="whatsnew">What's new</button></div>
@@ -1736,6 +1774,19 @@ document.addEventListener('click', async e => {
       .to(tg, { autoAlpha: 0, y: -4, duration: 0.18, ease: 'drift' })
       .add(() => { if (k === 'dedupe') refreshView(); else tg.textContent = settings[k] ? 'On' : 'Off'; })
       .fromTo(tg, { autoAlpha: 0, y: 4 }, { autoAlpha: 1, y: 0, duration: 0.45 });
+    return;
+  }
+  const nb = t.closest('[data-navbar]');
+  if (nb) {
+    const k = nb.dataset.navbar, cur = navShown();
+    const next = cur.includes(k) ? cur.filter(x => x !== k) : [...cur, k];
+    if (!next.length) { toast('Keep at least one section in the bar'); return; }
+    settings.navBar = next.length === NAV.length ? null : next;
+    saveSettings();
+    sfx('toggle');
+    nb.classList.toggle('on', next.includes(k));
+    nb.setAttribute('aria-pressed', String(next.includes(k)));
+    applyNavBar();
     return;
   }
   const sg = t.closest('[data-shufflegroup]');
@@ -2414,22 +2465,24 @@ function bindWave(w) {
     // on a moment also jumps there before letting go; a finger only jumps when it lifts.
     let dwell = 0, jumped = -1;
     const touch = e.pointerType !== 'mouse';
-    // A finger first shows where it is going: sideways seeks, up or down is a swipe for the page (Up next,
-    // close) and leaves the song alone. A tap without moving still jumps to that spot.
+    // A finger first shows where it is going: a quick sideways drag seeks, a tap jumps to that spot. Anything
+    // else (up, down, or a finger that rests) is for the page and leaves the song alone.
     if (touch && isMobile.matches) {
-      const x0 = e.clientX, y0 = e.clientY;
+      // a finger that rests first is a hold (it swipes to Up next or closes), never a seek
+      const x0 = e.clientX, y0 = e.clientY, t0 = performance.now(), held = () => performance.now() - t0 >= SHEET_HOLD;
       const wait = ev => {
         if (ev.pointerId !== e.pointerId) return;
         const dx = ev.clientX - x0, dy = ev.clientY - y0;
         if (Math.hypot(dx, dy) < 8) return;
         stop();
-        if (Math.abs(dx) > Math.abs(dy)) begin(ev);
+        if (!held() && Math.abs(dx) > Math.abs(dy)) begin(ev);
       };
-      const tap = ev => { if (ev.pointerId !== e.pointerId) return; stop(); if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 8) { begin(ev); up(ev); } };
-      const stop = () => { w.removeEventListener('pointermove', wait); w.removeEventListener('pointerup', tap); w.removeEventListener('pointercancel', stop); };
+      const tap = ev => { if (ev.pointerId !== e.pointerId) return; stop(); if (!held() && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 8) { begin(ev); up(ev); } };
+      // the lift is heard on the window: a hold hands the finger to the page, and the lift lands there
+      const stop = () => { w.removeEventListener('pointermove', wait); removeEventListener('pointerup', tap, true); removeEventListener('pointercancel', stop, true); };
       w.addEventListener('pointermove', wait);
-      w.addEventListener('pointerup', tap);
-      w.addEventListener('pointercancel', stop);
+      addEventListener('pointerup', tap, true);
+      addEventListener('pointercancel', stop, true);
     }
     const rest = () => { clearTimeout(dwell); if (touch) return; dwell = setTimeout(() => { if (scrubTo == null || Math.abs(scrubTo - jumped) < 0.002) return; jumped = scrubTo; seek(scrubTo * player.duration()); sfx('soft'); }, 380); };
     const move = ev => { if (ev.pointerId !== e.pointerId) return; const r = w.getBoundingClientRect(); scrubTo = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)); if (ev !== e) rest(); };
@@ -2590,7 +2643,7 @@ function fitNowPlaying(np) {
   const w = np.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
   const size = Math.floor(Math.max(0, Math.min(w, h - 8)));
   np.style.setProperty('--art', `${size}px`);
-  art.hidden = size < 96; // too little room: no picture rather than a crumb of one
+  art.hidden = size < 72; // too little room: no picture rather than a crumb of one
 }
 // The title always takes the room of two lines at its normal size: a long title gets smaller type instead of
 // more lines, so the picture, the waveform and the buttons below never move between songs
@@ -3378,7 +3431,6 @@ function sheetTo(mode, done) {
 
 // Phones: hold anywhere on the Lyrics sheet, then drag it down to close it. A plain drag still scrolls the
 // lyrics and a tap still jumps to a line; only a finger that rests first (a quarter of a second) takes the sheet.
-const SHEET_HOLD = 260;
 function sheetHold(el) {
   let st = null;
   el.addEventListener('pointerdown', e => {
@@ -3993,7 +4045,6 @@ function engineModules() {
     NATIVE ? engModule('audio', 'FolioAudio', 'Playback on this phone', `
       <div class="set"><div class="grow"><div class="t">Player</div><div class="m">Android's own player: keeps going with the screen off, with controls in the notification and on the lock screen</div></div></div>
       <div class="set"><div class="grow"><div class="t">Check for updates</div><div class="m">Once a day Folio asks folioplayer.web.app which Android build is newest, and tells you when yours is behind. Nothing about you is sent</div></div>${toggleBtn('updateCheck', settings.updateCheck !== false)}</div>
-      <div class="set"><div class="grow"><div class="t">Vibration</div><div class="m">A light tap when you press, a firmer one when you hold</div></div>${toggleBtn('haptics', settings.haptics !== false)}</div>
       <div class="set"><div class="grow"><div class="t">Equaliser</div><div class="m" data-eqline>${esc(eqLine())}</div></div><button class="btn ghost sm" data-aud="eqtoggle" data-eqtgl>${audio.state.eqOn ? 'On' : 'Off'}</button><button class="btn ghost sm" data-aud="eq">Open</button></div>
       <div class="set"><div class="grow"><div class="t">Safety limiter</div><div class="m">Comes on with the EQ or ImConcert and keeps peaks under −1 dB. With both off, nothing touches the sound</div></div></div>`) :
     engModule('audio', 'FolioAudio', 'Formats, equaliser and the safety limiter', `
@@ -4316,36 +4367,54 @@ window.addEventListener('resize', () => {
 });
 
 // ---------- phone gestures on the stage ----------
-// Pull down: Lyrics back to Now Playing, Now Playing closed. Swipe the artwork sideways: next or previous.
+// Now Playing: hold a finger anywhere for a quarter of a second, then swipe up for Up next or down to close.
+// Taps, the waveform's sideways seek and the buttons are left alone, and Now Playing stays still under the
+// finger: the swipe acts when it ends. Lyrics: the header drags the sheet down, as the hold-drag does.
 function stageGestures(el) {
-  // Now Playing: a swipe up (Up next) or down (close) works from anywhere, buttons and the waveform included
-  // (the waveform only seeks on a sideways drag). Now Playing itself stays still under the finger: the swipe
-  // acts when it ends. Lyrics: the header drags the sheet, as the long-press drag does.
-  const zone = t => (stage?.mode === 'now' ? t.closest('.top, .np') : t.closest('.top, .lhead')) && !t.closest('input, textarea');
   let sheet = null;
   drag(el, {
-    filter: e => isMobile.matches && zone(e.target),
-    onStart: axis => {
-      sheet = axis === 'y' && stage?.mode === 'lyrics' ? stage.pane : null;
-      return axis === 'y';
-    },
-    onMove: (dx, dy) => {
-      if (sheet) { sheet.classList.add('sheet'); sheetY(Math.max(0, dy)); }
-    },
+    filter: e => isMobile.matches && stage?.mode === 'lyrics' && e.target.closest('.top, .lhead') && !e.target.closest('input, textarea'),
+    onStart: axis => { sheet = axis === 'y' && stage?.mode === 'lyrics' ? stage.pane : null; return !!sheet; },
+    onMove: (dx, dy) => { if (sheet) { sheet.classList.add('sheet'); sheetY(Math.max(0, dy)); } },
     onEnd: (dx, dy, axis, vx, vy) => {
-      if (axis === 'cancel') { if (sheet) sheetY(0, 0.3); sheet = null; return; }
-      if (sheet) {
-        const p = sheet; sheet = null;
-        if (dy > 110 || vy > 700) requestClose();
-        else sheetY(0, 0.45);
-        void p;
-        return;
-      }
-      if (stage?.mode !== 'now') return;
-      if (dy < -70 || vy < -600) { sfx('open'); openQueue(); return; }
-      if (dy > 90 || vy > 700) requestClose();
+      const p = sheet; sheet = null;
+      if (!p) return;
+      if (axis !== 'cancel' && (dy > 110 || vy > 700)) requestClose();
+      else sheetY(0, axis === 'cancel' ? 0.3 : 0.45);
     },
   });
+  let st = null;
+  el.addEventListener('pointerdown', e => {
+    clearTimeout(st?.timer); st = null;
+    if (!isMobile.matches || e.pointerType === 'mouse' || stage?.mode !== 'now' || !e.target.closest('.top, .np') || e.target.closest('input, textarea')) return;
+    st = { id: e.pointerId, x: e.clientX, y: e.clientY, on: false, last: e.clientY, lt: performance.now(), v: 0 };
+    st.timer = setTimeout(() => {
+      if (!st) return;
+      st.on = true;
+      feel('long');
+      try { el.setPointerCapture(st.id); } catch {}
+    }, SHEET_HOLD);
+  }, true);
+  el.addEventListener('pointermove', e => {
+    if (!st || e.pointerId !== st.id) return;
+    if (!st.on) { if (Math.hypot(e.clientX - st.x, e.clientY - st.y) > 8) { clearTimeout(st.timer); st = null; } return; }
+    const now = performance.now();
+    st.v = (e.clientY - st.last) / Math.max(1, now - st.lt) * 1000; st.last = e.clientY; st.lt = now;
+    e.stopPropagation();
+  }, true);
+  const end = e => {
+    if (!st || e.pointerId !== st.id) return;
+    clearTimeout(st.timer);
+    const s0 = st; st = null;
+    if (!s0.on) return;
+    el.dataset.dragged = Date.now();   // the lift after a hold is never a tap on a button
+    if (e.type === 'pointercancel' || stage?.mode !== 'now') return;
+    const dy = e.clientY - s0.y;
+    if (dy < -60 || s0.v < -600) { sfx('open'); openQueue(); }
+    else if (dy > 80 || s0.v > 700) requestClose();
+  };
+  el.addEventListener('pointerup', end, true);
+  el.addEventListener('pointercancel', end, true);
 }
 
 // ---------- Up next ----------

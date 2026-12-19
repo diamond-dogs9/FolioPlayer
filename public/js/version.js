@@ -50,6 +50,7 @@ self.FOLIO_RELEASES = [
       'Lyrics: a soft line that would break differently from the sharp one stays sharp, so there is never a double image; Latin letters are left out under lines already in Latin letters',
       'Android: the equaliser, the same as on computers (presets, graphic, parametric, AutoEQ and Squiglink), in the phone\'s own player; Lyrics as a sheet with hold-and-drag to close; swipes from anywhere on Now Playing',
       'Android: ImConcert in the phone\'s own player; Lyrics open at once (the Japanese dictionary works in its own thread); the top bar slides with the Lyrics sheet; Search in every page header; hold a search result for its menu; swipe down to close Up next',
+      'Phones: hold, then swipe for Up next and to close; ImConcert\'s player as a card with a seek bar; a menu bar you choose, with More; Settings gets a gear, Size goes with Theme, Vibration with Other. Very wide windows grow a little, and narrow ones keep the time on one line',
       'The download page always offers the newest APK, ranked by version rather than by the order GitHub lists releases',
       'Android nightly 3: Latin letters for Japanese lyrics (romaji) work; the dictionary comes with the app',
       'Android nightly 3: songs whose album picture was missing get it from the file itself, and one song without a picture no longer leaves its whole album without one',
@@ -447,6 +448,22 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '2.2.7-nightly.12',
+    date: '2026-12-19',
+    new: [
+      'ImConcert\'s player is a card: the song on top, a seek bar with the time and format in the middle, the buttons below',
+      'Hold, then swipe: on Now Playing, hold a finger anywhere and swipe up for Up next or down to close. In Up next, hold and pull down to go back. A plain swipe now just scrolls',
+      'Pick the sections for the bar at the bottom in Settings, Other, Menu bar. The rest go under More',
+      'Settings has a gear icon, Size sits with Theme, and Vibration moved to Other',
+    ],
+    fixed: [
+      'ImConcert\'s buttons no longer sit under the status bar',
+      'The five ImConcert rooms sit three above two, with thin dividers, instead of leaving a hole',
+      'The waveform seeks on a tap or a quick sideways drag only; a finger that rests is a hold',
+      'Small phones and large text keep the artwork on Now Playing and ImConcert',
+    ],
+  },
   {
     build: '2.2.7-nightly.11',
     date: '2026-12-19',
