@@ -1,11 +1,12 @@
 name: Release Android APK
 
-# Runs when you push a version tag: v1.0.3 for a new version, v1.0.3-2 for another build of the same version
+# Runs when you push a version tag: v1.0.3 for a new version, v1.0.3-2 for another build of the same version,
+# v1.0.3-nightly.1 for an Android test build (a GitHub pre-release, never marked latest)
 # (a published release is immutable, so a tag name can only be used once)
 # Or run it again from Actions → Release Android APK → Run workflow, choosing the tag (not a branch)
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-[0-9]+']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-nightly.[0-9]+']
   workflow_dispatch:
 
 permissions:
@@ -39,13 +40,25 @@ jobs:
         id: ver
         run: |
           node scripts/check.mjs
-          v="${GITHUB_REF_NAME#v}"; build=1
-          case "$v" in *-*) build="${v##*-}"; v="${v%-*}";; esac
+          v="${GITHUB_REF_NAME#v}"; build=1; nightly=0
+          case "$v" in
+            *-nightly.*) nightly="${v##*-nightly.}"; v="${v%-nightly.*}";;
+            *-*) build="${v##*-}"; v="${v%-*}";;
+          esac
           IFS=. read -r a b c <<< "$v"
-          echo "name=$v" >> "$GITHUB_OUTPUT"
+          base=$(( (a * 10000 + b * 100 + c) * 100 ))
+          if [ "$nightly" != "0" ]; then
+            # a nightly sits just below the release it leads to, so that release installs over it
+            echo "name=$v-nightly.$nightly" >> "$GITHUB_OUTPUT"
+            echo "code=$(( base - 60 + nightly ))" >> "$GITHUB_OUTPUT"
+            echo "pre=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=$v" >> "$GITHUB_OUTPUT"
+            # version 1.0.2 build 2 -> 1000202; always above the old 1.0.2 (10002), so it installs over it
+            echo "code=$(( base + build ))" >> "$GITHUB_OUTPUT"
+            echo "pre=false" >> "$GITHUB_OUTPUT"
+          fi
           echo "build=$build" >> "$GITHUB_OUTPUT"
-          # version 1.0.2 build 2 -> 1000202; always above the old 1.0.2 (10002), so it installs over it
-          echo "code=$(( (a * 10000 + b * 100 + c) * 100 + build ))" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -109,13 +122,20 @@ jobs:
           NAME: ${{ steps.ver.outputs.name }}
           BUILD: ${{ steps.ver.outputs.build }}
           SHA: ${{ steps.apk.outputs.sha }}
+          PRE: ${{ steps.ver.outputs.pre }}
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "::error::Release $TAG already exists. Make a new version tag instead of replacing a published APK."; exit 1
           fi
           title="FolioPlayer v$NAME"
           [ "$BUILD" != "1" ] && title="$title (build $BUILD)"
-          printf 'Signed APK for Android.\n\nSHA-256: `%s`\n\nCheck where it was built: `gh attestation verify FolioPlayer-v%s.apk -R %s`\n' "$SHA" "$NAME" "$GITHUB_REPOSITORY" > notes.md
+          intro='Signed APK for Android.'
+          [ "$PRE" = "true" ] && { title="$title · Android beta"; intro='Android nightly: a beta test build, signed like a release. Windows stays the stable version.'; }
+          printf '%s\n\nSHA-256: `%s`\n\nCheck where it was built: `gh attestation verify FolioPlayer-v%s.apk -R %s`\n' "$intro" "$SHA" "$NAME" "$GITHUB_REPOSITORY" > notes.md
           # Draft first, then publish: an immutable release locks once it is published
           gh release create "$TAG" "FolioPlayer-v$NAME.apk" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file notes.md --verify-tag --draft
-          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          if [ "$PRE" = "true" ]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
+          else
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          fi

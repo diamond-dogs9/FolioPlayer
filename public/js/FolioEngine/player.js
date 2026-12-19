@@ -10,6 +10,7 @@ import { readGain } from './meta.js';
 import { audioCtx } from '../sounds.js';
 import { cachedLoudness, loudness } from './peaks.js';
 import { busIn } from './audio.js';
+import { NATIVE_PLAYBACK as NP, native, onNativeState, onNativeError } from '../FolioEngineM/playback.js';
 
 const opts = { fades: true, gapless: true, replaygain: true };
 let saveTimer = 0;
@@ -63,15 +64,19 @@ function ramp(d, to, seconds) {
 
 export function setOption(key, value) {
   opts[key] = value;
+  if (NP) { if (key === 'replaygain' && nat.sent) syncNative(); return; }
   if (key === 'replaygain') applyGain(deck(), player.current());
   if (key === 'gapless' && !value) release(other());
 }
 export const setFades = v => setOption('fades', v);
 
 player.current = () => lib.tracks.get(player.queue[player.index]) || null;
-player.playing = () => !deck().el.paused && !deck().el.ended;
-player.time = () => (player.loaded ? deck().el.currentTime : player.pendingSeek) || 0;
-player.duration = () => (player.loaded && Number.isFinite(deck().el.duration) ? deck().el.duration : player.current()?.duration || 0);
+player.playing = () => (NP ? native.playing() : !deck().el.paused && !deck().el.ended);
+player.time = () => (player.loaded ? (NP ? native.time() : deck().el.currentTime) : player.pendingSeek) || 0;
+player.duration = () => {
+  if (NP) return (player.loaded && native.duration()) || player.current()?.duration || 0;
+  return player.loaded && Number.isFinite(deck().el.duration) ? deck().el.duration : player.current()?.duration || 0;
+};
 
 // ---------- ReplayGain ----------
 // Album gain while an album plays in order, track gain otherwise; never louder than the peak allows.
@@ -80,8 +85,7 @@ async function loadGain(t, file) {
   t.rg = await readGain(file).catch(() => null);
   return t.rg;
 }
-function applyGain(d, t, glide = false) {
-  if (!d.rg) return;
+function gainLin(t) {
   let db_ = 0, peak = 0;
   const rg = t?.rg;
   if (opts.replaygain && rg && (rg.track != null || rg.album != null)) {
@@ -93,6 +97,11 @@ function applyGain(d, t, glide = false) {
   }
   let lin = Math.pow(10, db_ / 20);
   if (peak > 0) lin = Math.min(lin, 1 / peak);
+  return lin;
+}
+function applyGain(d, t, glide = false) {
+  if (!d.rg) return;
+  const lin = gainLin(t);
   const now = audioCtx().currentTime;
   d.rg.gain.cancelScheduledValues(now);
   if (glide) d.rg.gain.setTargetAtTime(lin, now, 0.6); // a late measurement eases in, never jumps
@@ -168,6 +177,7 @@ async function attach(t, request) {
 
 async function startTrack(i, { autoplay = true, at = 0, request = true, fade = true } = {}) {
   if (i < 0 || i >= player.queue.length) return;
+  if (NP) return startNative(i, { autoplay, at });
   const wasPlaying = player.playing();
   if (wasPlaying && fade) await ramp(deck(), 0, 0.28);
   player.index = i;
@@ -187,6 +197,7 @@ async function startTrack(i, { autoplay = true, at = 0, request = true, fade = t
 export async function play(fadeIn = 0.7) {
   const t = player.current();
   if (!t) return;
+  if (NP) return playNative();
   const d = deck();
   wire(d);
   const c = audioCtx();
@@ -206,6 +217,7 @@ export async function play(fadeIn = 0.7) {
 
 export async function pause() {
   if (!player.playing()) return;
+  if (NP) { await native.pause().catch(() => {}); persist(); emit('state'); return; }
   emit('state', { pausing: true });
   await ramp(deck(), 0, 0.38);
   deck().el.pause();
@@ -216,6 +228,7 @@ export async function pause() {
 export const toggle = () => (player.playing() ? pause() : play());
 
 export function playQueue(ids, index = 0, context = null, at = 0) {
+  nat.sent = false; // a new queue: send it whole
   player.queue = ids.slice();
   player.context = context;
   if (player.shuffle) { unshuffled = ids.slice(); shuffleAround(index); index = 0; }
@@ -269,6 +282,7 @@ export function setShuffle(on) {
 }
 export function setRepeat(mode) {
   player.repeat = ['off', 'all', 'one'].includes(mode) ? mode : 'off';
+  if (NP) native.setRepeat(player.repeat).catch(() => {});
   if (other().id && other().id !== player.queue[nextIndex()]) release(other());
   saveModes();
   emit('modes');
@@ -284,6 +298,11 @@ export function seek(sec) {
   if (!player.current()) return;
   const d = player.duration();
   sec = Math.max(0, Math.min(d ? d - 0.05 : sec, sec));
+  if (NP) {
+    if (player.loaded) native.seek(sec).catch(() => {}); else player.pendingSeek = sec;
+    emit('seek');
+    return;
+  }
   if (player.loaded) deck().el.currentTime = sec; else player.pendingSeek = sec;
   emit('seek');
   updatePosition();
@@ -291,6 +310,7 @@ export function seek(sec) {
 
 // ---------- Up next ----------
 function queueChanged() {
+  if (NP && nat.sent) syncNative();
   if (other().id && other().id !== player.queue[nextIndex()]) release(other());
   emit('queue');
   persist();
@@ -449,7 +469,8 @@ function persist() {
   const pos = player.time();
   db.set('kv', 'state', { queue: player.queue, index: player.index, context: player.context, pos });
   const ctx = player.context;
-  if (ctx?.type === 'album' && !deck().el.ended) {
+  const ended = NP ? native.snap().state === 'ended' : deck().el.ended;
+  if (ctx?.type === 'album' && !ended) {
     const album = lib.albumMap.get(ctx.key);
     const i = album ? album.tracks.findIndex(x => x.id === t.id) : -1;
     if (i >= 0) { player.progress[ctx.key] = { i, pos, at: Date.now() }; db.set('kv', 'progress', player.progress); }
@@ -473,13 +494,14 @@ export async function restore() {
   player.pendingSeek = state.pos || 0;
   emit('track', player.current());
   emit('queue');
+  if (NP) { adoptNative(); return; }
   updateSession();
   attach(player.current(), false).then(() => emit('state'));
 }
 
 // ---------- media session ----------
 async function updateSession() {
-  if (!('mediaSession' in navigator)) return;
+  if (NP || !('mediaSession' in navigator)) return; // Android: the native player shows the controls
   const t = player.current();
   if (!t) return;
   const art = await coverUrl(t.albumKey);
@@ -495,11 +517,180 @@ function updatePosition() {
   try { navigator.mediaSession.setPositionState({ duration: el.duration, position: el.currentTime, playbackRate: 1 }); } catch { /* ignore */ }
 }
 
-if ('mediaSession' in navigator) {
+if (!NP && 'mediaSession' in navigator) {
   const ms = navigator.mediaSession;
   ms.setActionHandler('play', () => play());
   ms.setActionHandler('pause', () => pause());
   ms.setActionHandler('previoustrack', () => prev());
   ms.setActionHandler('nexttrack', () => next());
   try { ms.setActionHandler('seekto', e => seek(e.seekTime)); } catch { /* older browsers */ }
+}
+
+// ---------- Android: the native player ----------
+// The native queue mirrors Folio's queue (songs the phone cannot reach are left out); map[n] is the
+// position in Folio's queue of native song n.
+const nat = { sent: false, map: [], busy: 0 };
+let endedAt = null;
+
+async function nativeItems() {
+  const items = [], map = [];
+  for (let qi = 0; qi < player.queue.length; qi++) {
+    const t = lib.tracks.get(player.queue[qi]);
+    if (!t) continue;
+    if (!t.mediaId) {
+      // a song read before this version: ask the folder tree for its id once
+      const f = await getFile(t, false).catch(() => null);
+      if (f?.mediaId == null) continue;
+      t.mediaId = String(f.mediaId);
+      db.set('tracks', t.id, t);
+    }
+    items.push({ id: t.mediaId, title: t.title || '', artist: t.artist || '', album: t.album || '', gain: opts.replaygain ? Math.min(1, gainLin(t)) : 1 });
+    map.push(qi);
+  }
+  return { items, map };
+}
+
+async function sendNative(i, at, play, keep) {
+  nat.busy++;
+  try {
+    const { items, map } = await nativeItems();
+    const n = map.indexOf(i);
+    if (n < 0) return false;
+    const first = !nat.sent;
+    nat.map = map;
+    nat.sent = true;
+    await native.setQueue(items, n, at, play, keep);
+    if (first) await native.setRepeat(player.repeat);
+    return true;
+  } catch (err) {
+    console.warn('[player] native', err);
+    return false;
+  } finally {
+    nat.busy--;
+  }
+}
+
+// Levelling on Android: ReplayGain tags, or Folio's own measurement for songs without them.
+// The phone's player can only turn a song down, so quieter songs stay as they are.
+async function levelNative(qi) {
+  const id = player.queue[qi];
+  const t = lib.tracks.get(id);
+  if (!t || !opts.replaygain) return null;
+  if (t.rg === undefined) { const f = await getFile(t, false).catch(() => null); if (f) await loadGain(t, f); }
+  if ((!t.rg || (t.rg.track == null && t.rg.album == null)) && t.autoGain === undefined) {
+    const cached = await cachedLoudness(t).catch(() => null);
+    if (cached) t.autoGain = gainFromRms(cached);
+    else {
+      t.autoGain = null;
+      loudness(t).then(rms => {
+        t.autoGain = gainFromRms(rms);
+        if (player.queue[player.index] === id) native.setGain(Math.min(1, gainLin(t))).catch(() => {});
+      }).catch(() => {});
+    }
+  }
+  return Math.min(1, gainLin(t));
+}
+// The song now gets its level; the next one is measured ahead so it starts at the right level
+async function levelAround() {
+  const i = player.index;
+  const g = await levelNative(i);
+  if (g != null && player.index === i) native.setGain(g).catch(() => {});
+  const ni = nextIndex();
+  const nt = lib.tracks.get(player.queue[ni]);
+  if (ni < 0 || ni === i || !nt) return;
+  const before = nt.rg === undefined || nt.autoGain === undefined;
+  await levelNative(ni);
+  if (before && player.index === i) syncNative();
+}
+
+// Up next, shuffle or levels changed: the song playing now carries on untouched
+function syncNative() {
+  if (player.index < 0) return;
+  sendNative(player.index, player.time(), player.playing(), true);
+}
+
+async function startNative(i, { autoplay = true, at = 0 } = {}) {
+  player.index = i;
+  player.pendingSeek = at;
+  player.loaded = false;
+  emit('track', player.current());
+  let ok;
+  const n = nat.sent ? nat.map.indexOf(i) : -1;
+  if (n >= 0) {
+    nat.busy++;
+    ok = await native.skipTo(n, at, autoplay).then(() => true, () => false);
+    nat.busy--;
+  } else ok = await sendNative(i, at, autoplay, false);
+  if (player.index !== i) return; // another song was chosen meanwhile
+  player.loaded = ok;
+  player.pendingSeek = 0;
+  if (!ok) { emit('state'); if (autoplay) emit('error', { reason: 'file' }); return; }
+  emit('state');
+  persist();
+  levelAround();
+}
+
+async function playNative() {
+  if (nat.sent && player.loaded) { await native.play().catch(() => {}); emit('state'); return; }
+  const ok = await sendNative(player.index, player.pendingSeek || 0, true, false);
+  player.loaded = ok;
+  if (ok) player.pendingSeek = 0;
+  else emit('error', { reason: 'permission' });
+  emit('state');
+}
+
+// Opening Folio while the music plays (from the notification, say): join in, never restart it
+async function adoptNative() {
+  const s = await native.state().catch(() => null);
+  if (s?.count > 0 && s.mediaId) {
+    const { items, map } = await nativeItems();
+    const qi = player.queue.findIndex(id => lib.tracks.get(id)?.mediaId === s.mediaId);
+    if (qi >= 0) {
+      player.index = qi;
+      player.loaded = true;
+      player.pendingSeek = 0;
+      nat.map = map;
+      nat.sent = true;
+      const same = items.length === s.count && items[s.index]?.id === s.mediaId;
+      if (!same) syncNative();
+      emit('track', player.current());
+      emit('state');
+      return;
+    }
+  }
+  const ok = await sendNative(player.index, player.pendingSeek || 0, false, false);
+  player.loaded = ok;
+  if (ok) player.pendingSeek = 0;
+  emit('state');
+}
+
+if (NP) {
+  onNativeState(s => {
+    if (!nat.sent) return;
+    // the native player moved on by itself: the song ended, or next/previous from the notification
+    if (!nat.busy && s.index >= 0) {
+      const qi = nat.map[s.index];
+      if (qi != null && qi !== player.index && lib.tracks.get(player.queue[qi])?.mediaId === s.mediaId) {
+        const finished = player.current();
+        const forward = qi === player.index + 1 || (qi === 0 && player.index === player.queue.length - 1);
+        player.index = qi;
+        player.loaded = true;
+        if (forward) endOfAlbum(finished);
+        emit('track', player.current());
+        persist();
+        levelAround();
+      }
+    }
+    const t = player.current();
+    const d = native.duration();
+    if (t && counted !== t.id && d && native.time() > d * 0.5) countPlay(t);
+    if (s.state === 'ended' && endedAt !== player.queue[player.index]) { endedAt = player.queue[player.index]; endOfAlbum(player.current()); persist(); }
+    if (s.state !== 'ended') endedAt = null;
+    if (!saveTimer && s.playing) saveTimer = setTimeout(() => { saveTimer = 0; persist(); }, 4000);
+    emit('state');
+  });
+  onNativeError(e => {
+    const id = player.queue.find(x => lib.tracks.get(x)?.mediaId === e.mediaId);
+    emit('error', { reason: 'decode', track: id ? lib.tracks.get(id) : player.current(), code: e.code });
+  });
 }

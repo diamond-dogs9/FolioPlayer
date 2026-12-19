@@ -1234,3 +1234,9 @@ h1, h2, .t, .m, .sub, .vn, .vl, .snote { overflow-wrap: anywhere; }
 
 /* a folder in search results: its icon in place of a cover */
 .sr .srf { display: flex; align-items: center; justify-content: center; background: var(--panel); color: var(--muted); }
+
+/* Android: the phone's own player plays the music, so the equaliser and ImConcert stay on computers for now */
+.native [data-s="eq"],
+.native [data-s="concert"],
+.native [data-aud="eq"],
+.native [data-aud="concert"] { display: none !important; }

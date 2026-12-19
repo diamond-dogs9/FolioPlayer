@@ -12,7 +12,10 @@ Dua bagian, seperti di app:
   - **FolioLibrary** — `library.js`, `meta.js`, tag editor, `history.js` (Yourself), `online.js` (info artis).
 - **Folio Engine M** — bagian Android saja:
   - `public/js/FolioEngineM/music.js`: musik di ponsel dibungkus seperti folder biasa, exclude folder, waveform native.
-  - `android/.../FolioEngineM.java`: daftar musik dari MediaStore (read-only) dan decode waveform dengan MediaCodec.
+  - `public/js/FolioEngineM/playback.js`: jembatan ke pemutar native; `player.js` memakainya otomatis di Android (EQ dan ImConcert belum ada di Android).
+  - `android/.../FolioEngineM.java`: daftar musik dan tag dasar dari MediaStore (read-only) dan decode waveform dengan MediaCodec. Scan pertama langsung menampilkan lagu dari tag MediaStore, lalu Folio membaca file-nya sendiri untuk lirik, level dan cover.
+  - `android/.../FolioPlaybackService.java`: Media3 ExoPlayer di media session service: jalan dengan layar mati, notifikasi dan lock screen, tombol headset/Bluetooth, audio focus. App lain hanya bisa play/pause/skip/seek, tidak bisa memilih lagu.
+  - `android/.../FolioPlayback.java`: plugin Capacitor yang mengirim antrian dari Folio ke service dan melaporkan posisi.
   - `android/.../FolioEngineMServer.java`: menyajikan file di `/_folio_media_/<id>` (dengan byte range) dan cover di `/_folio_art_/<id>`.
 - `public/js/app.js`, `icons.js`, `sounds.js`, `css/app.css` — tampilan, sama untuk keduanya.
 - `.github/workflows/` — CI, deploy web ke Firebase, rilis APK, CodeQL.
@@ -25,6 +28,9 @@ Versi ditulis di dua tempat yang harus sama: `public/js/version.js` dan `version
 3. Untuk APK: buat tag `v1.0.3` → GitHub membangun APK bertanda tangan dan memasangnya di Releases.
    Rilis bersifat immutable, jadi satu nama tag hanya bisa dipakai sekali. Untuk build ulang versi yang sama,
    pakai akhiran build: `v1.0.3-2`, `v1.0.3-3`. Di app tetap tertulis 1.0.3, dan APK baru bisa dipasang di atas yang lama.
+4. Android nightly (beta): tag `v1.0.3-nightly.1`, `-nightly.2`, dst. (1–59) → APK bertanda tangan sebagai GitHub
+   pre-release, tidak pernah jadi "latest". versionCode-nya sedikit di bawah rilis `v1.0.3`, jadi rilis itu nanti bisa
+   dipasang di atasnya. Halaman unduhan mengarah ke tag di `FOLIO_ANDROID_TAG` (`version.js`); samakan dengan tag yang dibuat.
 
 **PC (PWA):** app yang sudah ter-install memperbarui dirinya sendiri. Service worker mendeteksi `version.js` berubah,
 user melihat toast "Reload", lalu popup "What's new". Perubahan nama, ikon atau warna di manifest diterapkan Chrome

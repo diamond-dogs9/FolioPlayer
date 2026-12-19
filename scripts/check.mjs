@@ -22,12 +22,15 @@ const tracked = execFileSync('git', ['ls-files'], { encoding: 'utf8' }).split('\
 const secret = /(\.jks|\.keystore|\.p12|\.pem|\.key|\.env(\..*)?|service-account.*\.json|credentials\.json|google-services\.json|keystore\.properties)$/i;
 for (const f of tracked) if (secret.test(f)) fail.push(`secret-looking file is tracked: ${f}`);
 
-// Release tags: v1.0.2, or v1.0.2-2 for a second build of the same version
+// Release tags: v1.0.2, v1.0.2-2 for a second build of the same version, or v1.0.2-nightly.3 for an Android test build
 const tag = process.env.GITHUB_REF_TYPE === 'tag' ? process.env.GITHUB_REF_NAME : '';
-const tm = tag.match(/^v(\d+\.\d+\.\d+)(?:-(\d{1,2}))?$/);
-if (tag && (!tm || tm[1] !== version)) fail.push(`tag ${tag} does not match v${version} (or v${version}-N) in version.js`);
+const tm = tag.match(/^v(\d+\.\d+\.\d+)(?:-(\d{1,2})|-nightly\.(\d{1,2}))?$/);
+if (tag && (!tm || tm[1] !== version)) fail.push(`tag ${tag} does not match v${version} (or v${version}-N, v${version}-nightly.N) in version.js`);
+if (tm?.[3] && (+tm[3] < 1 || +tm[3] > 59)) fail.push(`nightly number must be 1 to 59`);
 
 if (fail.length) { console.error(fail.map(x => '✗ ' + x).join('\n')); process.exit(1); }
 const [a, b, c] = version.split('.').map(Number);
-const build = tm?.[2] ? +tm[2] : 1;
-console.log(`✓ FolioPlayer v${version} build ${build} (versionCode ${(a * 10000 + b * 100 + c) * 100 + build})`);
+const base = (a * 10000 + b * 100 + c) * 100;
+// a nightly sits just below the release it leads to, so the release installs over it
+const code = tm?.[3] ? base - 60 + +tm[3] : base + (tm?.[2] ? +tm[2] : 1);
+console.log(`✓ FolioPlayer v${version}${tm?.[3] ? ` nightly ${tm[3]}` : ` build ${tm?.[2] ? +tm[2] : 1}`} (versionCode ${code})`);
