@@ -22,6 +22,8 @@ public class MainActivity extends BridgeActivity {
         // the theme's ground from last time, painted before the page draws: no grey or white flash
         paintGround(this, bridge.getWebView(), getSharedPreferences("folio", MODE_PRIVATE).getInt("ground", 0xFF141415));
         preferFastestScreen();
+        // no stretch past the top or bottom of a list: the page decides how it scrolls
+        bridge.getWebView().setOverScrollMode(android.view.View.OVER_SCROLL_NEVER);
         // Follow the phone's font size (Small to Large) but keep it within what the layout is built for
         float scale = getResources().getConfiguration().fontScale;
         bridge.getWebView().getSettings().setTextZoom(Math.round(Math.max(0.85f, Math.min(1.3f, scale)) * 100));
