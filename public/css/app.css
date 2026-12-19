@@ -663,9 +663,11 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
   .stage .mid { display: block; position: absolute; left: 50%; bottom: 1.25rem; transform: translateX(-50%); font-size: 0.75rem; line-height: 1rem; color: var(--muted); }
   .stage.is-lyrics .mid { display: none; }
   .stage .top [data-s="mode"], .stage .top [data-s="queue"] { display: none; }
-  .np { display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: 0; padding: 0 1.25rem calc(1rem + var(--sb)); overflow-y: auto;
-        --art: min(100%, calc(100dvh - 27.75rem - var(--st) - var(--sb))); }
-  .np .art { width: var(--art); min-width: 11rem; max-width: 100%; align-self: center; touch-action: none; }
+  .np { display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: 0; padding: 0.5rem 1.25rem calc(1rem + var(--sb)); overflow: hidden;
+        --art: min(100%, calc(100dvh - 27.75rem - var(--st) - var(--sb))); } /* first guess; fitNowPlaying() sets the real size */
+  .np .art { width: var(--art); flex: none; max-width: 100%; align-self: center; touch-action: none; }
+  .np .art[hidden] { display: none; }
+  .np .info { flex: none; }
   .np .info { max-width: none; }
   .np .eyebrow { display: none; }
   .np h1 { margin: 1.5rem 0 0.25rem; font-size: 1.75rem; line-height: 1.15; touch-action: none; }
@@ -1235,7 +1237,7 @@ textarea.field { height: auto; padding: 0.625rem 0.75rem; font: 0.75rem/1.6 'DM 
 /* ---------- long names never push anything out (v2.2.6) ---------- */
 /* single long words break instead of running off; big titles stop at two lines with an ellipsis */
 h1, h2, .t, .m, .sub, .vn, .vl, .snote { overflow-wrap: anywhere; }
-.np h1, .main h1.title, .lyrics .none h2 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.np h1, .main h1.title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .seg button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .btn, .tag { min-width: 0; max-width: 100%; }
 
@@ -1255,6 +1257,7 @@ p, li, .lede, .note, .rnote, .snote, .beta { text-wrap: pretty; }
 /* Phones, every size and font scale: line boxes grow with the text, nothing runs off the side */
 @media (max-width: 760px) {
   .gh .t { line-height: 1.35; }
+  .lyrics .none h2 { font-size: 1.75rem; }
   .hero > .hinfo { align-self: stretch; }
   .placts { flex-wrap: wrap; }
   .youbar .seg { display: flex; width: 100%; }
@@ -1263,3 +1266,8 @@ p, li, .lede, .note, .rnote, .snote, .beta { text-wrap: pretty; }
 }
 .youbar .seg .short { display: none; }
 @media (max-width: 760px) { .youbar .seg .short { display: inline; } }
+@media (max-width: 760px) {
+  .np .sub { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .lyrics .col > .eyebrow { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+}
+@media (max-width: 760px) { .np .sub .lnk { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; text-align: left; } }

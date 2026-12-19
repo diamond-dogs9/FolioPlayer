@@ -1,6 +1,6 @@
 import { loadTheme, switchTheme, applyTheme, colorsOf, contrast, fromAccent, MAX_CUSTOM, BASE } from './theme.js'; // first: the theme is set before anything is drawn
 import { db } from './FolioEngine/db.js';
-import { lib, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, folderMode, sessionRoot, rebuild, search, searchAll, setSearchRomanizer, saveTagEdit, resetTagEdit, EDITABLE } from './FolioEngine/library.js';
+import { lib, forgetCover, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, folderMode, sessionRoot, rebuild, search, searchAll, setSearchRomanizer, saveTagEdit, resetTagEdit, EDITABLE } from './FolioEngine/library.js';
 import { artistInfo, cachedArtist, setArtistPhoto, findRecordings, releaseCover } from './FolioEngine/online.js';
 import { tokenize, wordTimes, wordState } from './FolioEngine/karaoke.js';
 import * as listens from './FolioEngine/history.js';
@@ -195,6 +195,7 @@ const coverObserver = new IntersectionObserver(entries => {
   }
 }, { rootMargin: '300px' });
 
+const coverRetried = new Set();
 function loadCover(el) {
   coverUrl(el.dataset.key).then(url => {
     if (!url || !el.isConnected) return;
@@ -202,6 +203,14 @@ function loadCover(el) {
     img.alt = '';
     img.decoding = 'async';
     img.onload = () => { artReady.add(url); requestAnimationFrame(() => img.classList.add('ready')); };
+    // a saved picture that will not show is replaced once, from the album's songs
+    img.onerror = () => {
+      img.remove();
+      const key = el.dataset.key;
+      if (coverRetried.has(key)) return;
+      coverRetried.add(key);
+      forgetCover(key).then(() => { if (el.isConnected) loadCover(el); });
+    };
     img.src = url;
     el.appendChild(img);
   });
@@ -2400,6 +2409,32 @@ function lyricsHTML(t, a, ly) {
     </div>
     <div class="lyrics-foot">${ctrlsHTML(64, true)}${waveHTML()}<span class="clock num"></span></div>`;
 }
+
+// Phones: Now Playing always fits the screen without scrolling. The picture takes whatever height the
+// title, tags, waveform and buttons leave, at any text size and title length, and is never cut by the top bar.
+const npFit = typeof ResizeObserver === 'function' ? new ResizeObserver(es => { for (const e of es) fitNowPlaying(e.target.closest('.np')); }) : null;
+function fitNowPlaying(np) {
+  if (!np) return;
+  if (!isMobile.matches) { np.style.removeProperty('--art'); return; }
+  const info = np.querySelector('.info'), art = np.querySelector('.art');
+  if (!info || !art) return;
+  const cs = getComputedStyle(np);
+  const h = np.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - info.offsetHeight;
+  const w = np.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const size = Math.floor(Math.max(0, Math.min(w, h - 8)));
+  np.style.setProperty('--art', `${size}px`);
+  art.hidden = size < 96; // too little room: no picture rather than a crumb of one
+}
+function watchNowPlaying(root) {
+  for (const np of root.matches?.('.np') ? [root] : root.querySelectorAll?.('.np') || []) {
+    if (np._fit) continue;
+    np._fit = true;
+    npFit?.observe(np); npFit?.observe(np.querySelector('.info'));
+    fitNowPlaying(np);
+  }
+}
+new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) if (n.nodeType === 1) watchNowPlaying(n); }).observe(document.body, { childList: true, subtree: true });
+isMobile.addEventListener('change', () => $$('.np').forEach(fitNowPlaying));
 
 function stageInner(mode) {
   const t = stage.track;

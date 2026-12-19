@@ -55,6 +55,7 @@ export const native = {
   skipTo: (index, sec = 0, play = true) => call('skipTo', { index, ms: Math.max(0, Math.round(sec * 1000)), play }),
   setRepeat: mode => call('setRepeat', { mode }),
   setGain: gain => call('setGain', { gain: Math.max(0, Math.min(1, gain)) }),
+  setGainAt: (index, id, gain) => call('setGainAt', { index, id, gain: Math.max(0, Math.min(1, gain)) }),
   playing: () => snap.playing || (snap.playWhenReady && snap.state === 'buffering'),
   time() {
     let ms = snap.position;

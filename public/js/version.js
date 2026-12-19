@@ -24,6 +24,11 @@ self.FOLIO_RELEASES = [
       'Android nightly 4: vibration works on phones whose touch feedback is switched off',
       'Android nightly 4: an album picture saved while its album was on screen appears at once, and an album still without one looks in its songs when it is shown',
       'With ImLyrics on, the line just sung dims back like the coming line, so both sides of the sung line look the same',
+      'Android nightly 5: pause, play and jumps answer at once. Reading the library or drawing a waveform no longer holds them up',
+      'Android nightly 5: the waveform is ready in about a fifth of the time: the phone listens to a short moment of each part of the song instead of the whole song',
+      'Android nightly 5: Now Playing always fits the screen, from small to large text and with long titles: the picture takes the room that is left and never slides under the top bar, and nothing scrolls',
+      'Android nightly 5: more album pictures are found: FLAC files with an extra tag in front, pictures that cannot be shown are replaced from the album\'s other songs, and songs hidden as duplicates look for their own album\'s picture',
+      'The message for a song without lyrics is shown in full on phones instead of being cut off',
       'Android nightly 3: Latin letters for Japanese lyrics (romaji) work; the dictionary comes with the app',
       'Android nightly 3: songs whose album picture was missing get it from the file itself, and one song without a picture no longer leaves its whole album without one',
       'Text breaks more evenly: no single word left alone on the last line, and nothing runs off the side of a phone, from small to large text sizes',
@@ -421,10 +426,9 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 self.FOLIO_ANDROID_KNOWN = [
   'The equaliser and ImConcert are on computers only for now',
   'Animations are heavy on some phones, and very fast gestures can make the app stutter',
-  'The waveform appears late, so jumping around a song is not smooth yet',
   'Album pictures are sometimes missing',
 ];
 
 // The Android build the download page points to: a nightly (GitHub pre-release) while Android is in beta.
 // Empty: no build to point at yet, the page links to the Releases list.
-self.FOLIO_ANDROID_TAG = 'v2.2.7-nightly.4';
+self.FOLIO_ANDROID_TAG = 'v2.2.7-nightly.5';
