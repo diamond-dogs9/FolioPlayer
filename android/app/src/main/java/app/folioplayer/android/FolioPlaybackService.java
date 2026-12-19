@@ -25,7 +25,6 @@ import androidx.media3.datasource.DataSourceBitmapLoader;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.extractor.DefaultExtractorsFactory;
-import androidx.media3.extractor.mp3.Mp3Extractor;
 import androidx.media3.session.MediaSession;
 import androidx.media3.session.MediaSessionService;
 import com.google.common.util.concurrent.Futures;
@@ -58,11 +57,10 @@ public class FolioPlaybackService extends MediaSessionService {
     @Override
     public void onCreate() {
         super.onCreate();
-        // MP3: build a seek index while reading, so a jump (a tapped lyric line) lands on the exact
-        // second even in VBR files; the default TOC seek can be seconds off.
+        // MP3: seek with the file's own table (Xing/VBRI) or by constant bitrate. Index seeking was tried
+        // in nightly 1 and could not jump past the part already read, so jumps snapped back.
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory()
-            .setConstantBitrateSeekingEnabled(true)
-            .setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_INDEX_SEEKING);
+            .setConstantBitrateSeekingEnabled(true);
         player = new ExoPlayer.Builder(this)
             .setMediaSourceFactory(new DefaultMediaSourceFactory(this, extractors))
             .setAudioAttributes(new AudioAttributes.Builder()
@@ -202,7 +200,8 @@ public class FolioPlaybackService extends MediaSessionService {
             return pool.submit(() -> {
                 Uri audio = audioUri(id);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    return getContentResolver().loadThumbnail(audio, new Size(512, 512), null);
+                    try { return getContentResolver().loadThumbnail(audio, new Size(512, 512), null); }
+                    catch (Exception ignored) { /* fall back to the picture inside the file */ }
                 }
                 MediaMetadataRetriever r = new MediaMetadataRetriever();
                 try {
@@ -211,7 +210,7 @@ public class FolioPlaybackService extends MediaSessionService {
                     if (pic == null) throw new IllegalStateException("no art");
                     return android.graphics.BitmapFactory.decodeByteArray(pic, 0, pic.length);
                 } finally {
-                    r.release();
+                    try { r.release(); } catch (Exception ignored) { }
                 }
             });
         }

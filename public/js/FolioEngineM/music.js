@@ -131,6 +131,17 @@ export function nativeRoot() {
   };
 }
 
+// A short vibration (Android follows its own "Touch feedback" setting). kind: tap | confirm | reject | long
+let lastBuzz = 0;
+export function touchFeedback(kind = 'tap') {
+  const p = plugin();
+  if (!p?.haptic) return;
+  const now = performance.now();
+  if (now - lastBuzz < 45 && kind !== 'long') return; // one buzz per press, never a rattle
+  lastBuzz = now;
+  p.haptic({ kind }).catch(() => {});
+}
+
 // Waveform / loudness outline decoded by the phone's own decoder, piece by piece (low memory)
 export async function nativePeaks(id, count) {
   const { rms } = await plugin().peaks({ id, count });

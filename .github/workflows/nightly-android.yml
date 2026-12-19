@@ -1,0 +1,60 @@
+name: Nightly Android
+
+# One click for an Android test build: Actions → Nightly Android → Run workflow (on main).
+# It tags the commit with the nightly named in public/js/version.js (FOLIO_ANDROID_TAG), then starts
+# "Release Android APK" on that tag. The signed build still waits for your approval in the release environment.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: nightly-android
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    # only from main, and only when the repository owner starts it
+    if: github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # create the tag
+      actions: write  # start the release build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the nightly tag
+        id: t
+        run: |
+          read -r tag version < <(node -e '
+            const vm = require("vm"), fs = require("fs"), s = { self: {} };
+            vm.runInNewContext(fs.readFileSync("public/js/version.js", "utf8"), s);
+            process.stdout.write((s.self.FOLIO_ANDROID_TAG || "-") + " " + s.self.FOLIO_VERSION);')
+          if ! [[ "$tag" =~ ^v${version//./\\.}-nightly\.[0-9]{1,2}$ ]]; then
+            echo "::error::FOLIO_ANDROID_TAG in version.js must be v$version-nightly.N (it is \"$tag\"). Set it in a pull request first."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Tag this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.t.outputs.tag }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" > /dev/null 2>&1; then
+            echo "::error::Tag $TAG already exists. Raise the nightly number in FOLIO_ANDROID_TAG (version.js) in a pull request."
+            exit 1
+          fi
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > /dev/null; then
+            echo "::error::Could not create $TAG. If it says creations are restricted, add GitHub Actions to the bypass list of the 'release tags' ruleset (see docs/SETUP-GITHUB.md)."
+            exit 1
+          fi
+          echo "Tagged $GITHUB_SHA as $TAG"
+      - name: Start the signed build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.t.outputs.tag }}
+        run: |
+          gh workflow run release-android.yml --ref "$TAG" -R "$GITHUB_REPOSITORY"
+          echo "::notice::Release Android APK started for $TAG. Approve it under Actions → Release Android APK → Review deployments."

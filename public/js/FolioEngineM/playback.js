@@ -11,15 +11,22 @@ let snap = { state: 'idle', playing: false, playWhenReady: false, index: -1, med
 const watchers = new Set();
 let onErr = null;
 
-function take(s) {
+// A report asked for before the latest jump still carries the old position: it must not pull playback back
+let sent = 0, lastSeek = 0;
+function take(s, seq = Infinity) {
   if (!s || typeof s !== 'object') return snap;
-  snap = { ...snap, ...s, at: performance.now() };
+  if (seq < lastSeek && Math.abs(s.position - (snap.position + (snap.playing ? performance.now() - snap.at : 0))) > 1500) {
+    const { position, ...rest } = s;
+    snap = { ...snap, ...rest };
+  } else snap = { ...snap, ...s, at: performance.now() };
   for (const f of watchers) { try { f(snap); } catch (err) { console.warn('[playback]', err); } }
   return snap;
 }
 
 async function call(method, args = {}) {
-  return take(await plugin()[method](args));
+  const seq = ++sent;
+  if (method === 'seek') lastSeek = seq;
+  return take(await plugin()[method](args), seq);
 }
 
 export const onNativeState = f => watchers.add(f);

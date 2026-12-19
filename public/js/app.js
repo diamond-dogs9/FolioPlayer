@@ -7,7 +7,7 @@ import * as listens from './FolioEngine/history.js';
 import { TARGETS, supported, base, quickSource, sourceOf, pairState, prepare, translate, download as downloadPair } from './FolioEngine/translate.js';
 import { player, play, toggle, next, prev, seek, playAlbum, playQueue, restore, setFades, setOption, addToQueue, playNext, removeAt, moveItem, jumpTo, clearUpNext, setShuffle, setRepeat } from './FolioEngine/player.js';
 import { parseLyrics, isAudio } from './FolioEngine/meta.js';
-import { sfx, setSoundsEnabled } from './sounds.js';
+import { sfx, setSoundsEnabled, setTouchFeedback } from './sounds.js';
 import { icon } from './icons.js';
 import { loudness, cachedLoudness, shape } from './FolioEngine/peaks.js';
 import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dictionaryLoaded, LANGS, PACKS, langLabel, packOnDevice, downloadPack, removePack, openPinyinIfPresent, NeedsPack } from './FolioEngine/romaji.js';
@@ -15,7 +15,7 @@ import { dropLyrics, undoDrop, hiddenList, unhide, allSaved, dropByKey } from '.
 import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './FolioEngine/lyrics.js';
 import { LIMITS, PlaylistError, playlists, createPlaylist, renamePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistItem, deletePlaylist, setPlaylistImage, clearPlaylistImage, playlistImageUrl, playlistImageNow } from './FolioEngine/playlists.js';
 import { audio, ensure as ensureAudio, BANDS, BAND_LABELS, MAX_DB, PRESETS, GROUPS, setEq, usePreset, setBand, savePreset, deletePreset, presetName, setMode, setPeqBand, addPeqBand, removePeqBand, importEq, exportEq, curveNow, FREQS, PEQ_MAX, PEQ_TYPES, hasGain, setConcert, exportState, importState, VENUES, rates } from './FolioEngine/audio.js';
-import { NATIVE, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
+import { NATIVE, touchFeedback, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
 
 // ---------- motion: two named curves, no plugins ----------
 const gsap = window.gsap;
@@ -57,7 +57,16 @@ applyUiSize();
 
 const settings = { sounds: true, fades: true, gapless: true, replaygain: true, drop: true, dedupe: true, autoLyrics: false, termsAccepted: false,
   artistInfo: true, translate: false, latin: true, translateTo: (navigator.language || '').toLowerCase().startsWith('id') ? 'id' : 'en', immersive: false, imLyrics: false,
-  audio: null, concertLast: 'hall' };
+  audio: null, concertLast: 'hall', haptics: true };
+// Android: every interface sound can also be felt; a press is a light tap, a hold a firmer one
+const FEEL = { tap: 'tap', nav: 'tap', skip: 'tap', open: 'tap', close: 'tap', soft: 'tap', toggle: 'confirm', play: 'confirm', done: 'confirm', chime: 'confirm', error: 'reject' };
+const feel = kind => { if (NATIVE && settings.haptics !== false) touchFeedback(kind); };
+setTouchFeedback(name => { if (FEEL[name]) feel(FEEL[name]); });
+// a long press shows a menu: it is felt as a hold
+let pressedLong = 0;
+// phones: a hairline under the page title once the page has scrolled under it
+document.addEventListener('scroll', e => { const m = e.target; if (m?.classList?.contains('main')) m.classList.toggle('scrolled', m.scrollTop > 4); }, true);
+document.addEventListener('contextmenu', () => { pressedLong = performance.now(); }, true);
 const isMobile = matchMedia('(max-width: 760px)');
 const saveSettings = () => db.set('kv', 'settings', { ...settings });
 
@@ -835,7 +844,7 @@ async function fillYouTeaser() {
 }
 function viewYourself() {
   return `${head('Yourself')}
-    <div class="youbar" data-in><div class="seg" role="group" aria-label="Period">${PERIODS.map(([k, l]) => `<button class="${youPeriod === k ? 'on' : ''}" data-yp="${k}" aria-pressed="${youPeriod === k}">${l}</button>`).join('')}</div><span class="m" data-since></span></div>
+    <div class="youbar" data-in><div class="seg" role="group" aria-label="Period">${PERIODS.map(([k, l]) => `<button class="${youPeriod === k ? 'on' : ''}" data-yp="${k}" aria-pressed="${youPeriod === k}" aria-label="${l}"><span class="full">${l}</span><span class="short">${l.replace(/^This /, '').replace(/^./, c => c.toUpperCase())}</span></button>`).join('')}</div><span class="m" data-since></span></div>
     <div class="you" data-you><div class="skel-lines"><span class="skel"></span><span class="skel"></span><span class="skel" style="width:60%"></span></div></div>`;
 }
 const pctChange = (a, b) => (b ? Math.round(((a - b) / b) * 100) : null);
@@ -1403,8 +1412,7 @@ const packRow = p => {
   let act;
   if (p.auto) {
     const missing = p.id === 'ja' && !packState.ja;
-    act = NATIVE && p.id === 'ja' ? '<button class="btn ghost sm" disabled>Not on Android yet</button>'
-      : missing ? `<button class="btn ghost sm" data-pack="${p.id}">Download now</button>`
+    act = missing ? `<button class="btn ghost sm" data-pack="${p.id}">Download now</button>`
       : `<button class="btn ghost sm done" disabled aria-disabled="true">${icon.check()}Downloaded</button>`;
   } else act = packState[p.id] ? `<span class="have">${icon.check()}Downloaded</span><button class="btn ghost sm" data-unpack="${p.id}">Remove</button>` : `<button class="btn sm" data-pack="${p.id}">Download</button>`;
   return `<div class="set"><div class="grow"><div class="t">${esc(p.title)}<span class="size mo">${esc(p.size)}</span></div><div class="m">${esc(p.detail)}</div></div>${act}</div>`;
@@ -1807,6 +1815,7 @@ function closeMenu() {
   gsap.to(el, { autoAlpha: 0, scale: 0.97, duration: 0.15, ease: 'drift', onComplete: () => el.remove() });
 }
 function openMenu(x, y, items, after) {
+  if (performance.now() - pressedLong < 400) feel('long');
   closeMenu();
   const el = document.createElement('div');
   el.className = 'cmenu';
@@ -2923,7 +2932,7 @@ function holdToStop(root) {
     const b = e.target.closest('[data-s="tr"], [data-c="tr"]');
     if (!b || e.button > 0) return;
     b.classList.add('holding');
-    timer = setTimeout(() => { held = b; b.classList.remove('holding'); stopTranslate(); }, 550);
+    timer = setTimeout(() => { held = b; b.classList.remove('holding'); feel('long'); stopTranslate(); }, 550);
     const up = () => { clearTimeout(timer); b.classList.remove('holding'); removeEventListener('pointerup', up); removeEventListener('pointercancel', up); };
     addEventListener('pointerup', up); addEventListener('pointercancel', up);
   });
@@ -3576,6 +3585,7 @@ function engineModules() {
       <div class="set"><div class="grow"><div class="t">Removed lyrics</div><div class="m" data-hiddencount>Counting…</div></div><button class="btn ghost sm" data-eng="hidden">Manage</button></div>`),
     NATIVE ? engModule('audio', 'FolioAudio', 'Playback on this phone', `
       <div class="set"><div class="grow"><div class="t">Player</div><div class="m">Android's own player: keeps going with the screen off, with controls in the notification and on the lock screen</div></div></div>
+      <div class="set"><div class="grow"><div class="t">Vibration</div><div class="m">A light tap when you press, a firmer one when you hold. Follows the phone's touch feedback setting</div></div>${toggleBtn('haptics', settings.haptics !== false)}</div>
       <div class="set"><div class="grow"><div class="t">Equaliser and ImConcert</div><div class="m">On computers for now. They come to Android in a later version</div></div></div>`) :
     engModule('audio', 'FolioAudio', 'Formats, equaliser and the safety limiter', `
       <div class="set"><div class="grow"><div class="t">Equaliser</div><div class="m" data-eqline>${esc(eqLine())}</div></div><button class="btn ghost sm" data-aud="eqtoggle" data-eqtgl>${audio.state.eqOn ? 'On' : 'Off'}</button><button class="btn ghost sm" data-aud="eq">Open</button></div>

@@ -37,9 +37,11 @@ Done once, from top to bottom. Every command runs on your own computer, not in t
    - *Require status checks to pass* → add `check` and `android-debug` (they appear after CI first runs)
 2. **Ruleset `release tags`** (target: tags, pattern `v*`), turn on:
    - *Restrict creations*, *Restrict updates*, *Restrict deletions*
-   - Bypass list: only you (Repository admin), set to *Always*
+   - Bypass list: you (Repository admin), set to *Always*. For the one-click **Nightly Android** workflow, also add
+     **GitHub Actions** (*Add bypass* → GitHub Apps). It can then create a tag, but a signed APK still needs your approval
+     in the `release` environment, and the workflow only runs when you start it from `main`.
 
-   Result: only you can create release tags, and an existing tag cannot be moved.
+   Result: only you (and workflows you start) can create release tags, and an existing tag cannot be moved.
    If GitHub answers "Cannot create ref due to creations being restricted", the account creating the tag is not
    on the bypass list (or the bypass is set to *For pull requests only*).
 
