@@ -408,7 +408,7 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 
 // Android is a beta. Shown on the download page and once inside the Android app.
 self.FOLIO_ANDROID_KNOWN = [
-  'This is a nightly: the new Android player is being tested. If a song does not play, or the music stops in the background, please report it with the phone model',
+  'Jumping to a lyric line or another point in the song can snap back to where it was',
   'The equaliser and ImConcert are on computers only for now',
   'Romaji is not available yet: the Japanese dictionary cannot be downloaded on Android',
   'Animations are heavy on some phones, and very fast gestures can make the app stutter',
@@ -417,5 +417,6 @@ self.FOLIO_ANDROID_KNOWN = [
   'Album pictures are sometimes missing',
 ];
 
-// The Android build the download page points to: a nightly (GitHub pre-release) while Android is in beta
-self.FOLIO_ANDROID_TAG = 'v2.2.7-nightly.2';
+// The Android build the download page points to: a nightly (GitHub pre-release) while Android is in beta.
+// Empty: no build to point at yet, the page links to the Releases list.
+self.FOLIO_ANDROID_TAG = '';

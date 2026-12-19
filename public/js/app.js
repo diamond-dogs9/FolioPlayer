@@ -76,7 +76,7 @@ const PHONE = navigator.userAgentData?.mobile ?? /android|iphone|ipad|ipod|mobil
 const IOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
 // Android is in beta: the download points at the current nightly (a GitHub pre-release), not at "latest"
 const ANDROID_TAG = /^v\d+\.\d+\.\d+(-nightly\.\d+|-\d+)?$/.test(self.FOLIO_ANDROID_TAG || '') ? self.FOLIO_ANDROID_TAG : '';
-const RELEASES_URL = 'https://github.com/diamond-dogs9/FolioPlayer/releases/' + (ANDROID_TAG ? 'tag/' + ANDROID_TAG : 'latest');
+const RELEASES_URL = 'https://github.com/diamond-dogs9/FolioPlayer/releases' + (ANDROID_TAG ? '/tag/' + ANDROID_TAG : '');
 // Firefox has no install event and its web apps do not report a display mode, so there the player runs in
 // the tab (or a Firefox web app window) once you choose to open it
 const FIREFOX = /firefox\//i.test(navigator.userAgent);
