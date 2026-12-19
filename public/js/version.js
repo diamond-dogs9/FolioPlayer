@@ -429,6 +429,3 @@ self.FOLIO_ANDROID_KNOWN = [
   'Album pictures are sometimes missing',
 ];
 
-// The Android build the download page points to: a nightly (GitHub pre-release) while Android is in beta.
-// Empty: no build to point at yet, the page links to the Releases list.
-self.FOLIO_ANDROID_TAG = 'v2.2.7-nightly.5';

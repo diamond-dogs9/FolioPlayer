@@ -26,6 +26,7 @@ jobs:
     environment: release
     permissions:
       contents: write     # create the GitHub Release
+      actions: write      # redeploy the site so its download button points at this build
       id-token: write     # build provenance
       attestations: write # build provenance
     steps:
@@ -143,3 +144,7 @@ jobs:
             echo "::error::Could not publish $TAG. If it says the tag was used by an immutable release, make a new tag (the next -N or -nightly.N)."
             exit 1
           fi
+      - name: Point the website at this build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run deploy-web.yml --ref main -R "$GITHUB_REPOSITORY" || echo "::warning::Could not start Deploy web; run it from Actions to update the download button."

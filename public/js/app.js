@@ -83,9 +83,21 @@ else if (qs.has('web')) localStorage.removeItem('folio.preview');
 // Phones use the Android app. A phone browser, or a phone PWA installed before the app existed, gets the download page.
 const PHONE = navigator.userAgentData?.mobile ?? /android|iphone|ipad|ipod|mobile/i.test(navigator.userAgent);
 const IOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
-// Android is in beta: the download points at the current nightly (a GitHub pre-release), not at "latest"
-const ANDROID_TAG = /^v\d+\.\d+\.\d+(-nightly\.\d+|-\d+)?$/.test(self.FOLIO_ANDROID_TAG || '') ? self.FOLIO_ANDROID_TAG : '';
-const RELEASES_URL = 'https://github.com/diamond-dogs9/FolioPlayer/releases' + (ANDROID_TAG ? '/tag/' + ANDROID_TAG : '');
+// The Android download always points at the newest build: every deploy, and every published APK,
+// writes its tag into /js/android.json. Until it is read, the button opens the Releases list.
+const RELEASES_URL = 'https://github.com/diamond-dogs9/FolioPlayer/releases';
+const ANDROID_TAG_RE = /^v\d+\.\d+\.\d+(-nightly\.\d{1,2}|-\d{1,2})?$/;
+async function newestAndroid() {
+  try {
+    const r = await fetch('/js/android.json', { cache: 'no-store' });
+    const { tag } = r.ok ? await r.json() : {};
+    return ANDROID_TAG_RE.test(tag || '') ? tag : '';
+  } catch { return ''; }
+}
+const androidLabel = tag => {
+  const m = tag.match(/^v(\d+\.\d+\.\d+)(?:-nightly\.(\d+))?/);
+  return m ? `Beta · v${m[1]}${m[2] ? ` nightly ${m[2]}` : ''} on GitHub` : 'Beta · download from GitHub';
+};
 // Firefox has no install event and its web apps do not report a display mode, so there the player runs in
 // the tab (or a Firefox web app window) once you choose to open it
 const FIREFOX = /firefox\//i.test(navigator.userAgent);
@@ -330,7 +342,15 @@ function renderLanding() {
   landingClean = clean;
   window.addEventListener('hashchange', clean);
   const win = `<button class="get" data-act="install">${icon.desktop(22)}<span class="gt"><span class="gn">${FIREFOX ? 'Open in Firefox' : 'Windows'}</span><span class="gs">${FIREFOX ? 'Runs here, with a few limits' : 'Install from Edge or Chrome'}</span></span></button>`;
-  const droid = `<a class="get" data-act="android" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">${icon.phone(22)}<span class="gt"><span class="gn">Android</span><span class="gs">${ANDROID_TAG.includes('nightly') ? 'Beta · nightly from GitHub' : 'Beta · download from GitHub'}</span></span></a>`;
+  const droid = `<a class="get" data-act="android" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">${icon.phone(22)}<span class="gt"><span class="gn">Android</span><span class="gs">Beta · download from GitHub</span></span></a>`;
+  newestAndroid().then(tag => {
+    if (!tag) return;
+    for (const a of document.querySelectorAll('a[data-act="android"]')) {
+      a.href = `${RELEASES_URL}/tag/${tag}`;
+      const gs = a.querySelector('.gs');
+      if (gs) gs.textContent = androidLabel(tag);
+    }
+  });
   app.innerHTML = `
   <div class="landing">
     <header><div class="s brand">FolioPlayer</div></header>
