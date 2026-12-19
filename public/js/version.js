@@ -10,7 +10,7 @@ self.FOLIO_RELEASES = [
     ],
     fixed: [
       'The note that ImConcert stays on is short, like the other notes',
-      'In narrow windows, More opens and closes its menu on every press, however quick, and a tap elsewhere no longer closes it',
+      'In narrow windows, More opens and closes its menu on every press, however quick, and a tap elsewhere no longer closes it (a menu opened earlier could still close it)',
     ],
   },
   {
@@ -475,6 +475,18 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '3.0.1-nightly.2',
+    date: '2026-12-20',
+    new: [
+      'Up next closes with a hold and a pull down from anywhere, the empty space above it included',
+    ],
+    fixed: [
+      'Buttons answer right after a swipe. The phone used to drop a tap that came within a moment of a swipe, so buttons and controls seemed to wait',
+      'Home scrolls again when the swipe starts on an album picture',
+      'More opens and closes on every press; a menu opened earlier no longer closes it when you press More again, or when you touch the screen elsewhere',
+    ],
+  },
   {
     build: '3.0.1-nightly.1',
     date: '2026-12-19',
