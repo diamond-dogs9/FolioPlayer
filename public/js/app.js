@@ -1429,6 +1429,12 @@ function themeRow() {
       : '').join('')}${have.length < MAX_CUSTOM ? `<button class="preset new" data-tedit="new">${icon.plus(16)}New preset</button>` : ''}</div>` : ''}
   </div></div>`;
 }
+// After a theme change only the Theme row of Settings changes (the colours themselves are CSS variables);
+// rebuilding the whole page inside the change made it heavy
+function paintThemeRow() {
+  const row = viewRoute === 'settings' && $('.set.theme');
+  if (row) row.outerHTML = themeRow();
+}
 const pointOf = e => (e?.clientX || e?.clientY ? { x: e.clientX, y: e.clientY } : null);
 function pickTheme(mode, slot, e) {
   const st = loadTheme();
@@ -1439,7 +1445,7 @@ function pickTheme(mode, slot, e) {
   }
   if (st.mode === mode && (mode !== 'custom' || st.slot === slot)) return;
   sfx('toggle');
-  switchTheme({ ...st, mode, slot: slot ?? st.slot }, pointOf(e), () => { if (viewRoute === 'settings') refreshView(); });
+  switchTheme({ ...st, mode, slot: slot ?? st.slot }, pointOf(e), paintThemeRow);
 }
 // Edit or make a custom preset: three colours, previewed live on the whole app while the panel is open
 function openThemeEditor(slot) {
@@ -1478,7 +1484,7 @@ function openThemeEditor(slot) {
       const st = loadTheme(); st.customs = st.customs.slice();
       st.customs[i] = { ...cur, name: (cur.name || '').trim().slice(0, 24) || `Custom ${i + 1}` };
       kept = true; sfx('done');
-      switchTheme({ ...st, mode: 'custom', slot: i }, null, () => { if (viewRoute === 'settings') refreshView(); });
+      switchTheme({ ...st, mode: 'custom', slot: i }, null, paintThemeRow);
       close();
       return;
     }
@@ -1488,7 +1494,7 @@ function openThemeEditor(slot) {
       const st = loadTheme(); st.customs = st.customs.slice(); st.customs[i] = null;
       const next = st.mode === 'custom' && st.slot === i ? { ...st, mode: 'black' } : st;
       kept = true; sfx('done');
-      switchTheme(next, null, () => { if (viewRoute === 'settings') refreshView(); });
+      switchTheme(next, null, paintThemeRow);
       close();
     }
   });
@@ -2290,10 +2296,14 @@ function flight(fromEl, toEl, { duration = 0.9, ease = 'cozy' } = {}) {
     Promise.race([Promise.all(imgs.map(i => (i.complete && i.naturalWidth ? i.decode() : new Promise(r => { i.onload = r; i.onerror = r; })).catch(() => {}))), new Promise(r => setTimeout(r, 350))])
       .then(() => requestAnimationFrame(reveal));
   };
+  // The destination is read again every fourth frame and on the last ones, not on every frame: each read
+  // makes the browser finish the page's layout at once, which on a phone cost a frame now and then.
+  let b = b0, n = 0;
   const tw = gsap.to(p, {
     t: 1, duration, ease,
     onUpdate() {
-      const b = toEl.getBoundingClientRect(), t = p.t;
+      const t = p.t;
+      if (++n % 4 === 0 || t > 0.92) b = toEl.getBoundingClientRect();
       put(a.left + (b.left - a.left) * t, a.top + (b.top - a.top) * t, a.width + (b.width - a.width) * t, a.height + (b.height - a.height) * t, rA + (rB - rA) * t);
     },
     onComplete: handOver, onInterrupt: () => { flights.delete(tw); reveal(); },
@@ -2326,10 +2336,13 @@ async function fillWave(w, t, grow = true) {
     const count = Math.max(24, Math.floor(w.clientWidth / 8));
     const h = w.clientHeight || 80;
     let html = '';
-    for (let i = 0; i < count; i++) html += `<i style="height:${Math.max(4, Math.round(peaks[Math.floor((i / count) * peaks.length)] * h))}px"></i>`;
+    for (let i = 0; i < count; i++) html += `<i style="height:${Math.max(4, Math.round(peaks[Math.floor((i / count) * peaks.length)] * h))}px${anim ? `;--i:${i}` : ''}"></i>`;
+    // the bars grow in by CSS (transform and opacity), which the browser runs off the main thread;
+    // a script tween per bar re-styled every bar on every frame while the page was also moving
+    w.classList.toggle('grow', !!anim);
     w.innerHTML = html;
     w.dataset.p = '-1';
-    if (anim) gsap.from(w.children, { scaleY: 0.05, autoAlpha: 0, duration: 1.1, stagger: { each: 0.008 } });
+    if (anim) setTimeout(() => w.classList.remove('grow'), 1100 + count * 8 + 100);
     paintWave(w, player.time() / (player.duration() || 1));
   };
   const cached = await cachedLoudness(t);
@@ -2456,7 +2469,10 @@ function lyricsBody(ly, where) {
   if (!ly.synced) return `<div class="free">${ly.lines.map((l, i) => `<div class="s ln">${line(l, i)}</div>`).join('')}</div>`;
   // On desktops each line also carries a soft copy of itself; the depth of field fades between the two
   // (opacity runs on the compositor), where animating the blur itself was redrawn by the page every frame.
-  const soft = (l, i) => SOFT_LYRICS ? `<span class="bl" aria-hidden="true"><span class="o">${esc(l.text)}</span>${rm?.[i] ? `<span class="rm">${esc(rm[i])}</span>` : ''}${tr?.[i] && tr[i] !== l.text ? `<span class="tl">${esc(tr[i])}</span>` : ''}</span>` : '';
+  // the soft copy is built from exactly the same pieces as the sharp line (ImLyrics words included), so both
+  // break onto the same lines; built from plain text it wrapped differently and the two showed as a double image
+  // (its words are "wdb": the same boxes, left alone by ImLyrics, which moves only the sharp words)
+  const soft = (l, i) => SOFT_LYRICS ? `<span class="bl" aria-hidden="true">${line(l, i).replace(/class="wd" data-w="\d+"/g, 'class="wdb"')}</span>` : '';
   return `<div class="lvwrap"><div class="viewport"><div class="list">${ly.lines.map((l, i) => `<div class="s ln" data-i="${i}">${SOFT_LYRICS ? `<span class="sh">${line(l, i)}</span>` : line(l, i)}${soft(l, i)}</div>`).join('')}</div></div>
     <button class="lback" data-lback hidden><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M8 3v10M4 9l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>Back to the song</button></div>`;
 }
@@ -2607,8 +2623,11 @@ function openStage(mode = 'now') {
   // the stage fades in as one piece; the artwork grows out of the dock on top of it
   landFlights();
   stage.intro = gsap.timeline()
-    .fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.5, ease: 'power2.out' })
-    .from($$('.info > *, .col, .lyrics-foot > *, .top > *', el), { autoAlpha: 0, y: 14, stagger: 0.04, duration: 0.9 }, 0.12);
+    .fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.5, ease: 'power2.out' });
+  // Phones: the bar and the page rise as two pieces (a tween per element read and re-styled a dozen
+  // elements every frame and cost frames while the artwork flew). Computers keep the cascade.
+  if (isMobile.matches) stage.intro.fromTo([$('.top', el), pane], { y: 14 }, { y: 0, duration: 0.7, stagger: 0.06, ease: 'cozy', clearProps: 'transform' }, 0.05);
+  else stage.intro.from($$('.info > *, .col, .lyrics-foot > *, .top > *', el), { autoAlpha: 0, y: 14, stagger: 0.04, duration: 0.9 }, 0.12);
   flight($('.dock .now .cover'), $(artSel(mode), pane), { duration: 1 });
 }
 
@@ -3169,6 +3188,11 @@ function swapPane({ travel = true } = {}) {
 
 // The pieces of the new layout that rise in, in reading order; lyric lines only where they can be seen
 function liftIn(pane) {
+  if (isMobile.matches) {
+    // phones: the new page rises as one piece, on the compositor
+    gsap.fromTo(pane, { autoAlpha: 0, y: 22 }, { autoAlpha: 1, y: 0, duration: 0.55, delay: 0.06, ease: 'cozy', clearProps: 'transform' });
+    return;
+  }
   const vp = $('.lyrics .viewport', pane);
   let words;
   if (vp) {
@@ -3219,10 +3243,8 @@ function closeStage() {
   landFlights();
   el.style.pointerEvents = 'none';
   sfx('close');
-  if (dragClose) {
-    gsap.to(el, { y: innerHeight, duration: 0.45, ease: 'power2.in', overwrite: true, onComplete: () => el.remove() });
-    return;
-  }
+  // a pull-down closes exactly as the Close button and Back do, from wherever the finger left it
+  void dragClose;
   flight($(artSel(mode), pane), $('.dock .now .cover'), { duration: 0.8 });
   gsap.to(el, { autoAlpha: 0, duration: 0.42, ease: 'power2.out', overwrite: true, onComplete: () => el.remove() });
 }
@@ -3813,7 +3835,11 @@ function lyricIndex(lines, time) {
 }
 
 // Blurred text is costly to redraw on phone GPUs, so the soft focus is for desktops
-const SOFT_LYRICS = !NATIVE && matchMedia('(pointer: fine)').matches;
+// Past and coming lines are soft (blurred) on every device. Each line carries a soft copy of itself, but
+// only the lines that can be seen in the lyrics window draw theirs (class "vis"); the rest skip the blur
+// completely. The window is measured in real pixels, so it holds at any screen density or text size.
+// Phones use a smaller blur, which costs less to draw.
+const SOFT_LYRICS = true;
 // Lines are set at the size of the line being sung and the others are drawn smaller. The sung line
 // therefore rests at its natural size, sharp, and nothing is re-drawn bigger when it settles.
 const REST_SCALE = () => (isMobile.matches ? 1 / 1.12 : 0.8);
@@ -3889,6 +3915,27 @@ function lineTo(el, o, b, sc, c, dur) {
     bl.style.opacity = k.toFixed(3);
   }
 }
+// Mark the lines inside the lyrics window (where the list is and where it is going, plus a line of margin)
+// so only those draw their soft copy
+function softWindow(vp, ...ys) {
+  const list = vp.firstElementChild, lines = list?.children;
+  if (!SOFT_LYRICS || !lines?.length || !lines[0].lastElementChild?.classList.contains('bl')) return;
+  const v = lv(vp), h = vp.clientHeight || 0;
+  // a jump further than the window: only where it lands (the lines rushing past are dim and brief)
+  if (ys.length > 1 && Math.abs(ys[0] - ys[1]) > h) ys = [ys[ys.length - 1]];
+  const top = -Math.max(...ys) - 80, bot = h - Math.min(...ys) + 80;
+  const find = edge => { let lo = 0, hi = lines.length; while (lo < hi) { const m = (lo + hi) >> 1; if (edge(lines[m])) hi = m; else lo = m + 1; } return lo; };
+  const a = find(l => l.offsetTop + l.offsetHeight > top);
+  const b = find(l => l.offsetTop >= bot) - 1;
+  if (v.va === a && v.vb === b) return;
+  const pa = v.va ?? 0, pb = v.vb ?? lines.length - 1;
+  for (let i = Math.min(a, pa); i <= Math.max(b, pb) && i < lines.length; i++) {
+    if (i < 0) continue;
+    const on = i >= a && i <= b;
+    if (lines[i]._vis !== on) { lines[i]._vis = on; lines[i].classList.toggle('vis', on); }
+  }
+  v.va = a; v.vb = b;
+}
 function paintBack(vp) {
   const v = lv(vp), b = vp.parentElement?.querySelector('[data-lback]');
   if (!b) return;
@@ -3925,9 +3972,11 @@ function letGo(vp) {
 function moveList(vp, to, dur) {
   const v = lv(vp), list = vp.firstElementChild;
   const [lo, hi] = lyricBounds(vp, list);
+  const was = v.y;
   v.y = Math.max(lo, Math.min(hi, to));
   fadeEdges(vp);
   paintBack(vp);
+  softWindow(vp, was, v.y);
   moveTo(list, v.y, dur);
 }
 
@@ -3952,8 +4001,11 @@ function paintView(vp, idx) {
   v.snap = false;
   const dur = snap ? 0 : jump ? 0.7 : 1.15;
   if (v.free) { paintBack(vp); readStyle(vp, 0.5); return; }
+  const was = snap ? null : v.y;
   v.y = centreOf(vp, target);
   fadeEdges(vp);
+  if (snap || v.va == null) { v.va = v.vb = null; for (const l of lines) l._vis = undefined; }
+  softWindow(vp, ...(was == null ? [v.y] : [was, v.y]));
   moveTo(list, v.y, dur);
   // only the lines near the focus change; the rest stay dim (a fresh list sets every line once)
   const all = snap || jump;

@@ -11,6 +11,11 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(FolioEngineM.class);
         registerPlugin(FolioPlayback.class);
         super.onCreate(savedInstanceState);
+        // Phones stay upright; tablets (600 dp and wider) turn with the screen, where both layouts fit
+        // (newer Android ignores an upright-only app on large screens anyway and letterboxes it)
+        setRequestedOrientation(getResources().getConfiguration().smallestScreenWidthDp >= 600
+            ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+            : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         // Adds /_folio_media_/ on top of Capacitor's own request handling
         bridge.setWebViewClient(new FolioEngineMServer(bridge));
         EdgeToEdge.enable(this);
