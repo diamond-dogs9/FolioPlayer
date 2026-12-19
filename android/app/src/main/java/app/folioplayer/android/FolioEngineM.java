@@ -225,6 +225,20 @@ public class FolioEngineM extends Plugin {
         call.resolve();
     }
 
+    /**
+     * The theme's ground colour, kept for the next start: the window and the WebView paint it before the page
+     * has drawn, so opening or coming back to the app never flashes grey or white.
+     */
+    @PluginMethod
+    public void setGround(PluginCall call) {
+        String hex = call.getString("color", "");
+        if (hex == null || !hex.matches("#[0-9a-fA-F]{6}")) { call.reject("Bad colour"); return; }
+        int c = android.graphics.Color.parseColor(hex);
+        getContext().getSharedPreferences("folio", Context.MODE_PRIVATE).edit().putInt("ground", c).apply();
+        getActivity().runOnUiThread(() -> MainActivity.paintGround(getActivity(), bridge.getWebView(), c));
+        call.resolve();
+    }
+
     /** The installed version (name and code), to tell whether a newer APK is out. */
     @PluginMethod
     public void appInfo(PluginCall call) {

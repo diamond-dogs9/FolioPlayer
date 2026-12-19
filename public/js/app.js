@@ -15,7 +15,7 @@ import { dropLyrics, undoDrop, hiddenList, unhide, allSaved, dropByKey } from '.
 import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './FolioEngine/lyrics.js';
 import { LIMITS, PlaylistError, playlists, createPlaylist, renamePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistItem, deletePlaylist, setPlaylistImage, clearPlaylistImage, playlistImageUrl, playlistImageNow } from './FolioEngine/playlists.js';
 import { audio, ensure as ensureAudio, BANDS, BAND_LABELS, MAX_DB, PRESETS, GROUPS, setEq, usePreset, setBand, savePreset, deletePreset, presetName, setMode, setPeqBand, addPeqBand, removePeqBand, importEq, exportEq, curveNow, FREQS, PEQ_MAX, PEQ_TYPES, hasGain, setConcert, exportState, importState, VENUES, rates, eqNow } from './FolioEngine/audio.js';
-import { NATIVE, touchFeedback, appInfo, watchPhoneMusic, phoneMusicSignature, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
+import { NATIVE, setGround, touchFeedback, appInfo, watchPhoneMusic, phoneMusicSignature, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
 
 // ---------- motion: two named curves, no plugins ----------
 const gsap = window.gsap;
@@ -98,9 +98,10 @@ async function newestAndroid() {
     return ANDROID_TAG_RE.test(tag || '') ? tag : '';
   } catch { return ''; }
 }
+// "v3.0.0 on GitHub"; an older test build (a nightly) still says so
 const androidLabel = tag => {
   const m = tag.match(/^v(\d+\.\d+\.\d+)(?:-nightly\.(\d+))?/);
-  return m ? `Beta · v${m[1]}${m[2] ? ` nightly ${m[2]}` : ''} on GitHub` : 'Beta · download from GitHub';
+  return m ? `v${m[1]}${m[2] ? ` nightly ${m[2]}` : ''} on GitHub` : 'Download from GitHub';
 };
 // Firefox has no install event and its web apps do not report a display mode, so there the player runs in
 // the tab (or a Firefox web app window) once you choose to open it
@@ -129,6 +130,22 @@ const releaseHTML = r => `<div class="rel"><div class="rv"><span class="mo">v${e
   ${r.new?.length ? `<div class="rk">New</div><ul>${r.new.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
   ${r.fixed?.length ? `<div class="rk">Fixed</div><ul>${r.fixed.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
 </div></div>`;
+
+// The eras: Windows was the stable version and Android a beta until 3.0.0; from 3.0.0 both are stable
+const era = (platform, version) => (parseInt(version, 10) >= 3 ? 'Both stable' : platform === 'android' ? 'Mobile beta' : 'Stable desktop');
+// What's new on the download page: per platform, the latest version open and the earlier ones folded away
+function updatesHTML() {
+  const plat = (name, platform, list) => {
+    if (!list.length) return '';
+    const tagged = list.map(r => ({ ...r, tag: era(platform, r.version) }));
+    const [latest, ...older] = tagged;
+    return `<div class="plat"><div class="plh"><span class="pln">${name}</span><span class="rtag on">${esc(latest.tag)}</span></div>
+      <details class="rgroup" open><summary>Latest version <span class="mo">v${esc(latest.version)}</span></summary>${releaseHTML(latest)}</details>
+      ${older.length ? `<details class="rgroup"><summary>Previous versions <span class="rcount">${older.length}</span></summary>${older.map(releaseHTML).join('')}</details>` : ''}</div>`;
+  };
+  const win = plat('Windows', 'windows', RELEASES), droid = plat('Android', 'android', ANDROID_NOTES.map(phoneRelease));
+  return PHONE ? droid + win : win + droid;   // a phone visitor sees Android first, as with the download buttons
+}
 
 // ---------- no selecting, no context menu, no long-press actions (text fields excepted) ----------
 const editable = t => t?.closest?.('input, textarea');
@@ -232,8 +249,11 @@ function sheetDrag(el) {
 // ---------- covers ----------
 // The current theme's colours, for the few things script colours (the sung lyric line)
 let tc = colorsOf(loadTheme());
+let groundTimer = 0;
+if (NATIVE) setTimeout(() => setGround(tc.ground), 3000);   // also for a theme chosen before this build
 window.addEventListener('folio-theme', e => {
   tc = e.detail;
+  if (NATIVE) { clearTimeout(groundTimer); groundTimer = setTimeout(() => setGround(tc.ground), 400); }
   resetLyricViews(); paint();
 });
 
@@ -331,6 +351,18 @@ function requestClose(n = 1) {
   n = Math.min(n, layers.length);
   if (n) history.go(-n);
 }
+// Android's Back (button or gesture): a screen that opened on its own (End of album, after the last song)
+// has a history entry made without a tap, and the WebView's own Back skips such entries. So Back is
+// handled here: it closes the top layer, else steps back a page, else sends the app to the background.
+if (NATIVE) {
+  const appPlugin = window.Capacitor?.Plugins?.App;
+  appPlugin?.addListener?.('backButton', ({ canGoBack }) => {
+    if (menuEl) { closeMenu(); return; }
+    if (layers.length) { requestClose(); return; }
+    if (canGoBack) history.back();
+    else appPlugin.minimizeApp?.();
+  });
+}
 window.addEventListener('popstate', e => {
   const depth = e.state?.folioLayer || 0;
   while (layers.length > depth) layers.pop()();
@@ -362,7 +394,6 @@ async function enterFromLanding() {
 
 const setNote = t => { const n = $('.landing .note'); if (n) { n.textContent = t; gsap.fromTo(n, { autoAlpha: 0, y: 4 }, { autoAlpha: 1, y: 0, duration: 0.6 }); } };
 
-// Android beta: the known problems, said plainly once per version
 // Android: a newer APK is out. The site keeps the newest build's tag and version code at
 // /js/android.json; the app asks once a day and says so once per new build, with a link to GitHub.
 async function checkAndroidUpdate() {
@@ -380,7 +411,7 @@ async function checkAndroidUpdate() {
   const tag = latest?.tag, code = +latest?.code;
   if (!ANDROID_TAG_RE.test(tag || '') || !(code > me.code) || localStorage.getItem('folio.updSeen') === tag) return;
   localStorage.setItem('folio.updSeen', tag);
-  const label = androidLabel(tag).replace(/^Beta · /, '').replace(/ on GitHub$/, '');
+  const label = androidLabel(tag).replace(/ on GitHub$/, '');
   panel(`
     <div class="eyebrow">Update</div>
     <h2 class="s">FolioPlayer ${esc(label)} is out</h2>
@@ -399,16 +430,6 @@ async function phoneWhatsNew() {
   const list = ANDROID_NOTES.filter(n => { const c = apkCode(n.build); return c > seen && c <= me.code; });
   if (list.length) setTimeout(() => showWhatsNew(list.map(phoneRelease), `Updated to ${apkLabel(me.name)}`), 1200);
 }
-function showAndroidBeta() {
-  if (!NATIVE || !ANDROID_KNOWN.length || localStorage.getItem('folio.betaSeen') === VERSION) return;
-  localStorage.setItem('folio.betaSeen', VERSION);
-  const { el, close } = panel(`
-    <div class="eyebrow">Folio on Android · beta</div>
-    <h2 class="s">Not stable yet</h2>
-    <p class="rnote">The Android app is still a beta. Windows is the stable version. These problems are known and being worked on:</p>
-    <ul class="known">${ANDROID_KNOWN.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
-    <button class="btn" data-close>Got it</button>`, 'beta');
-}
 
 // Where FolioPlayer runs, said plainly. Shown on the download page and in Settings › About.
 const BROWSERS = [
@@ -426,7 +447,7 @@ function renderLanding() {
   landingClean = clean;
   window.addEventListener('hashchange', clean);
   const win = `<button class="get" data-act="install">${icon.desktop(22)}<span class="gt"><span class="gn">${FIREFOX ? 'Open in Firefox' : 'Windows'}</span><span class="gs">${FIREFOX ? 'Runs here, with a few limits' : 'Install from Edge or Chrome'}</span></span></button>`;
-  const droid = `<a class="get" data-act="android" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">${icon.phone(22)}<span class="gt"><span class="gn">Android</span><span class="gs">Beta · download from GitHub</span></span></a>`;
+  const droid = `<a class="get" data-act="android" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">${icon.phone(22)}<span class="gt"><span class="gn">Android</span><span class="gs">Download from GitHub</span></span></a>`;
   newestAndroid().then(tag => {
     if (!tag) return;
     for (const a of document.querySelectorAll('a[data-act="android"]')) {
@@ -443,7 +464,7 @@ function renderLanding() {
         <h1 class="s">Your FLAC library, in one quiet place.</h1>
         <p class="lede">A calm music player for the music you already have. No accounts, no streaming, just your files.</p>
         <div class="gets">${PHONE ? droid + win : win + droid}</div>
-        <p class="beta"><b>Android is a beta and not stable yet.</b> The nightly plays through Android's own player, with controls in the notification and on the lock screen. Expect rough edges: see the known issues in Updates. Windows is the stable version.</p>
+        <p class="beta"><b>Both stable.</b> From v${esc(VERSION)}, Windows and Android are stable versions of the same player, with the same equaliser and ImConcert.</p>
         <div class="actions">
           <button class="btn ghost" data-act="how">How it works</button>
           <button class="btn ghost" data-act="terms">Terms of Service</button>
@@ -457,8 +478,7 @@ function renderLanding() {
         <div class="step"><span>03</span>Press play</div>
       </div>
     </div>
-    ${RELEASES.length ? `<section class="updates"><div class="eyebrow">Updates</div>${RELEASES.map(releaseHTML).join('')}
-      ${ANDROID_KNOWN.length ? `<div class="rel"><div class="rv"><span class="mo">Android</span><span>Beta · known issues</span></div><div class="rl"><ul>${ANDROID_KNOWN.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div></div>` : ''}</section>` : ''}
+    ${RELEASES.length ? `<section class="updates"><div class="eyebrow">What's new</div><div class="plats">${updatesHTML()}</div></section>` : ''}
     <footer>
       ${browsersHTML()}
       <p><b>Android:</b> an app you install from GitHub. iPhone is not supported yet.</p>
@@ -830,9 +850,13 @@ function applyNavBar() {
   movePill(route(), true);
 }
 function openNavMore(btn) {
+  // a second press on More closes the menu it opened (the press itself already closed it)
+  if (menuEl?.dataset.from === 'navmore') { closeMenu(); return; }
+  if (menuShut.from === 'navmore' && performance.now() - menuShut.at < 500) return;
   const shown = navShown();
   const r = btn.getBoundingClientRect();
   openMenu(r.left + r.width / 2, r.top, NAV.filter(([k]) => !shown.includes(k)).map(([k, l]) => ({ label: l, icon: icon[k](16), run: () => { sfx('nav'); location.hash = '#/' + k; } })));
+  if (menuEl) menuEl.dataset.from = 'navmore';
 }
 function navBarRow() {
   const shown = navShown();
@@ -1993,10 +2017,12 @@ function bindSearch(input) {
 
 // ---------- the right-click menu ----------
 let menuEl = null;
+let menuShut = { from: null, at: 0 };   // which menu closed last, and when: pressing More again closes its menu
 function closeMenu() {
   if (!menuEl) return;
   const el = menuEl;
   menuEl = null;
+  menuShut = { from: el.dataset.from || null, at: performance.now() };
   gsap.to(el, { autoAlpha: 0, scale: 0.97, duration: 0.15, ease: 'drift', onComplete: () => el.remove() });
 }
 function openMenu(x, y, items, after) {
@@ -4367,18 +4393,25 @@ window.addEventListener('resize', () => {
 });
 
 // ---------- phone gestures on the stage ----------
-// Now Playing: hold a finger anywhere for a quarter of a second, then swipe up for Up next or down to close.
-// Taps, the waveform's sideways seek and the buttons are left alone, and Now Playing stays still under the
-// finger: the swipe acts when it ends. Lyrics: the header drags the sheet down, as the hold-drag does.
+// Now Playing: a swipe down anywhere closes it. For Up next, hold a finger anywhere for a quarter of a second,
+// then swipe up (a held swipe down closes too). Taps, the waveform's sideways seek and the buttons are left
+// alone, and Now Playing stays still under the finger: the swipe acts when it ends. Lyrics: the header drags the sheet down, as the hold-drag does.
 function stageGestures(el) {
   let sheet = null;
   drag(el, {
-    filter: e => isMobile.matches && stage?.mode === 'lyrics' && e.target.closest('.top, .lhead') && !e.target.closest('input, textarea'),
-    onStart: axis => { sheet = axis === 'y' && stage?.mode === 'lyrics' ? stage.pane : null; return !!sheet; },
+    filter: e => isMobile.matches && !e.target.closest('input, textarea') && (stage?.mode === 'lyrics' ? e.target.closest('.top, .lhead') : e.target.closest('.top, .np')),
+    onStart: axis => {
+      if (axis !== 'y') return false;
+      sheet = stage?.mode === 'lyrics' ? stage.pane : null;
+      return true;
+    },
     onMove: (dx, dy) => { if (sheet) { sheet.classList.add('sheet'); sheetY(Math.max(0, dy)); } },
     onEnd: (dx, dy, axis, vx, vy) => {
       const p = sheet; sheet = null;
-      if (!p) return;
+      if (!p) {   // Now Playing: a plain swipe down closes it (a swipe up needs the hold, for Up next)
+        if (axis !== 'cancel' && stage?.mode === 'now' && (dy > 90 || vy > 700)) requestClose();
+        return;
+      }
       if (axis !== 'cancel' && (dy > 110 || vy > 700)) requestClose();
       else sheetY(0, axis === 'cancel' ? 0.3 : 0.45);
     },
@@ -4855,7 +4888,6 @@ async function startApp() {
   await restore();
   renderShell();
   readyResolve();
-  setTimeout(showAndroidBeta, 1600);
   setTimeout(() => checkAndroidUpdate().catch(() => {}), 4000);
   // kanji titles become searchable by romaji once the dictionary is on this device
   if (lib.songs.some(t => /[\u4e00-\u9fff]/.test(t.title + t.artist + t.album))) {

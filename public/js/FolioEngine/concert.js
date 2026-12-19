@@ -53,7 +53,7 @@ export function loadConcert() { return Promise.resolve(); }   // nothing to load
 // So each device measures its own venues once, silently and offline, at its own rate, the same way
 // the tests do: stereo pink noise at -20 dBFS, RMS after the tail has built up, matched to the
 // input. The result is kept on the device. Until it is ready, the table's values are used.
-const CAL_V = 3;
+const CAL_V = 4;   // 4: the allpass form changed
 const calKey = rate => `folio.concert.cal.v${CAL_V}.${rate}`;
 const calMem = new Map();
 export function calibration(rate) {
@@ -113,14 +113,20 @@ const AP_IN = [5.0, 1.7], AP_OUT_L = [12.6, 7.7], AP_OUT_R = [10.0, 5.1];
 const RT_FIX = 1.06;  // measured (Schroeder T20): without it the big rooms ring about 8% short
 
 function allpass(c, ms, g = 0.5) {
-  // Schroeder allpass: v = x + g·v[n-D],  y = -g·v + v[n-D]
+  // Schroeder allpass: v = x + g·v[n-D],  y = -g·v + v[n-D]  =  -g·x + (1-g²)·v[n-D]
+  // Written in the second form on purpose. A browser runs a feedback loop one block late at the point where
+  // it re-enters the loop, and with the first form (the output fed from both v and v[n-D]) that point
+  // depended on how the browser happened to order the nodes: the same venue sounded a little different
+  // from one session to the next. Here the loop is only entered through the delay, so every session, and
+  // the Android player that copies it, hears the same room.
   const input = c.createGain(), sum = c.createGain(), out = c.createGain();
   const d = c.createDelay(0.1); d.delayTime.value = ms / 1000;
   const fb = c.createGain(); fb.gain.value = g;
   const ff = c.createGain(); ff.gain.value = -g;
+  const through = c.createGain(); through.gain.value = 1 - g * g;
   input.connect(sum); sum.connect(d); d.connect(fb); fb.connect(sum);
-  sum.connect(ff); ff.connect(out); d.connect(out);
-  return { input, output: out, nodes: [input, sum, out, d, fb, ff] };
+  input.connect(ff); ff.connect(out); d.connect(through); through.connect(out);
+  return { input, output: out, nodes: [input, sum, out, d, fb, ff, through] };
 }
 
 // makeupOverride: used by the calibration itself (1 = measure the raw level)
