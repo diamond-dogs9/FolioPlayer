@@ -45,7 +45,7 @@ function sfxCtx() {
   if (!sctx) {
     sctx = capped('interactive', SFX_RATE).c;
     bus = sctx.createGain();
-    bus.gain.value = 0.9;
+    bus.gain.value = 2.8; // about 10 dB louder than before (v2.2.7): easy to notice, still well under the music
     const felt = sctx.createBiquadFilter();
     felt.type = 'lowpass';
     felt.frequency.value = 2400;

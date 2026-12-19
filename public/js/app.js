@@ -15,7 +15,7 @@ import { dropLyrics, undoDrop, hiddenList, unhide, allSaved, dropByKey } from '.
 import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './FolioEngine/lyrics.js';
 import { LIMITS, PlaylistError, playlists, createPlaylist, renamePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistItem, deletePlaylist, setPlaylistImage, clearPlaylistImage, playlistImageUrl, playlistImageNow } from './FolioEngine/playlists.js';
 import { audio, ensure as ensureAudio, BANDS, BAND_LABELS, MAX_DB, PRESETS, GROUPS, setEq, usePreset, setBand, savePreset, deletePreset, presetName, setMode, setPeqBand, addPeqBand, removePeqBand, importEq, exportEq, curveNow, FREQS, PEQ_MAX, PEQ_TYPES, hasGain, setConcert, exportState, importState, VENUES, rates } from './FolioEngine/audio.js';
-import { NATIVE, touchFeedback, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
+import { NATIVE, touchFeedback, appInfo, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
 
 // ---------- motion: two named curves, no plugins ----------
 const gsap = window.gsap;
@@ -57,7 +57,7 @@ applyUiSize();
 
 const settings = { sounds: true, fades: true, gapless: true, replaygain: true, drop: true, dedupe: true, autoLyrics: false, termsAccepted: false,
   artistInfo: true, translate: false, latin: true, translateTo: (navigator.language || '').toLowerCase().startsWith('id') ? 'id' : 'en', immersive: false, imLyrics: false,
-  audio: null, concertLast: 'hall', haptics: true };
+  audio: null, concertLast: 'hall', haptics: true, awake: false };
 // Android: every interface sound can also be felt; a press is a light tap, a hold a firmer one
 const FEEL = { tap: 'tap', nav: 'tap', skip: 'tap', open: 'tap', close: 'tap', soft: 'tap', toggle: 'confirm', play: 'confirm', done: 'confirm', chime: 'confirm', error: 'reject' };
 const feel = kind => { if (NATIVE && settings.haptics !== false) touchFeedback(kind); };
@@ -315,6 +315,31 @@ async function enterFromLanding() {
 const setNote = t => { const n = $('.landing .note'); if (n) { n.textContent = t; gsap.fromTo(n, { autoAlpha: 0, y: 4 }, { autoAlpha: 1, y: 0, duration: 0.6 }); } };
 
 // Android beta: the known problems, said plainly once per version
+// Android: a newer APK is out. The site keeps the newest build's tag and version code at
+// /js/android.json; the app asks once a day and says so once per new build, with a link to GitHub.
+async function checkAndroidUpdate() {
+  if (!NATIVE || settings.updateCheck === false) return;
+  const last = +localStorage.getItem('folio.updCheckAt') || 0;
+  if (Date.now() - last < 20 * 3600 * 1000) return;
+  localStorage.setItem('folio.updCheckAt', String(Date.now()));
+  const me = await appInfo();
+  if (!me.code) return; // a development build
+  let latest;
+  try {
+    const r = await fetch('https://folioplayer.web.app/js/android.json', { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' });
+    latest = r.ok ? await r.json() : null;
+  } catch { return; }
+  const tag = latest?.tag, code = +latest?.code;
+  if (!ANDROID_TAG_RE.test(tag || '') || !(code > me.code) || localStorage.getItem('folio.updSeen') === tag) return;
+  localStorage.setItem('folio.updSeen', tag);
+  const label = androidLabel(tag).replace(/^Beta · /, '').replace(/ on GitHub$/, '');
+  panel(`
+    <div class="eyebrow">Update</div>
+    <h2 class="s">FolioPlayer ${esc(label)} is out</h2>
+    <p class="rnote">You have ${esc(me.name)}. The new APK installs over this one and keeps your library, lyrics and settings.</p>
+    <div class="placts"><a class="btn" href="${RELEASES_URL}/tag/${esc(tag)}" target="_blank" rel="noopener noreferrer" data-close>Get it on GitHub</a><button class="btn ghost" data-close>Later</button></div>`, 'beta');
+}
+
 function showAndroidBeta() {
   if (!NATIVE || !ANDROID_KNOWN.length || localStorage.getItem('folio.betaSeen') === VERSION) return;
   localStorage.setItem('folio.betaSeen', VERSION);
@@ -2294,17 +2319,21 @@ function bindWave(w) {
   w.addEventListener('pointerdown', e => {
     // only the main button (left click, a finger, a pen tip) seeks; right, middle and side buttons do nothing
     if (e.button !== 0 || !e.isPrimary || !player.current()) return;
-    const move = ev => { if (ev.pointerId !== e.pointerId) return; const r = w.getBoundingClientRect(); scrubTo = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)); };
+    // slide to the moment you want and rest there a moment: the song jumps there while you still hold,
+    // so there is no need to keep holding; letting go also jumps
+    let dwell = 0, jumped = -1;
+    const rest = () => { clearTimeout(dwell); dwell = setTimeout(() => { if (scrubTo == null || Math.abs(scrubTo - jumped) < 0.002) return; jumped = scrubTo; seek(scrubTo * player.duration()); sfx('soft'); }, 380); };
+    const move = ev => { if (ev.pointerId !== e.pointerId) return; const r = w.getBoundingClientRect(); scrubTo = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)); if (ev !== e) rest(); };
     move(e);
     kick();
     w.setPointerCapture(e.pointerId);
-    const done = ev => { w.removeEventListener('pointermove', move); w.removeEventListener('pointerup', up); w.removeEventListener('pointercancel', cancel); };
+    const done = ev => { clearTimeout(dwell); w.removeEventListener('pointermove', move); w.removeEventListener('pointerup', up); w.removeEventListener('pointercancel', cancel); };
     const up = ev => {
       if (ev.pointerId !== e.pointerId) return;
       move(ev);
-      seek(scrubTo * player.duration());
+      clearTimeout(dwell);
+      if (Math.abs(scrubTo - jumped) >= 0.002) { seek(scrubTo * player.duration()); sfx('soft'); }
       scrubTo = null;
-      sfx('soft');
       kick();
       done();
     };
@@ -2438,12 +2467,31 @@ function fitNowPlaying(np) {
   if (!isMobile.matches) { np.style.removeProperty('--art'); return; }
   const info = np.querySelector('.info'), art = np.querySelector('.art');
   if (!info || !art) return;
+  fitTitle(np.querySelector('h1'));
   const cs = getComputedStyle(np);
   const h = np.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - info.offsetHeight;
   const w = np.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
   const size = Math.floor(Math.max(0, Math.min(w, h - 8)));
   np.style.setProperty('--art', `${size}px`);
   art.hidden = size < 96; // too little room: no picture rather than a crumb of one
+}
+// The title always takes the room of two lines at its normal size: a long title gets smaller type instead of
+// more lines, so the picture, the waveform and the buttons below never move between songs
+function fitTitle(h1) {
+  if (!h1) return;
+  h1.style.fontSize = '';
+  h1.classList.remove('squeezed');
+  if (!isMobile.matches) { h1.style.height = ''; return; }
+  const base = parseFloat(getComputedStyle(h1).fontSize);
+  const box = Math.ceil(base * 1.15 * 2);
+  h1.style.height = `${box}px`;
+  // measured as a plain block: the bottom-aligned box hides text that runs over its top
+  h1.style.display = 'block';
+  let size = base;
+  while (h1.scrollHeight > box + 1 && size > base * 0.62) { size -= 1; h1.style.fontSize = `${size}px`; }
+  const over = h1.scrollHeight > box + 1;
+  h1.style.display = '';
+  if (over) h1.classList.add('squeezed'); // still too long at the smallest size: two lines and an ellipsis
 }
 function watchNowPlaying(root) {
   for (const np of root.matches?.('.np') ? [root] : root.querySelectorAll?.('.np') || []) {
@@ -2530,8 +2578,21 @@ function stageMore(b) {
     { label: 'Up next', icon: icon.queue(16), run: go('queue') },
     { label: 'Song info', icon: icon.info(16), run: go('info') },
     { label: imm ? 'Exit immersive' : 'Immersive', icon: icon.immersive(16), run: go('immersive') },
+    { label: settings.awake ? 'Always awake · on' : 'Always awake', icon: icon.immersive(16), run: () => { settings.awake = !settings.awake; saveSettings(); sfx('toggle'); keepAwake(); toast(settings.awake ? 'The screen stays on while Folio is open' : 'The screen turns off as usual'); } },
   ]);
 }
+
+// Always awake: the screen stays on while Folio is open (Android: the window flag; computers: a screen wake lock)
+let wakeLock = null;
+async function keepAwake() {
+  const on = !!settings.awake && !document.hidden;
+  if (NATIVE) { window.Capacitor?.Plugins?.FolioEngineM?.keepAwake?.({ on: !!settings.awake }).catch(() => {}); return; }
+  try {
+    if (on && !wakeLock && navigator.wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
+    else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch { wakeLock = null; }
+}
+document.addEventListener('visibilitychange', () => { if (settings.awake) keepAwake(); });
 
 function wireStage(grow = true) {
   const el = stage.el;
@@ -3645,6 +3706,7 @@ function engineModules() {
       <div class="set"><div class="grow"><div class="t">Removed lyrics</div><div class="m" data-hiddencount>Counting…</div></div><button class="btn ghost sm" data-eng="hidden">Manage</button></div>`),
     NATIVE ? engModule('audio', 'FolioAudio', 'Playback on this phone', `
       <div class="set"><div class="grow"><div class="t">Player</div><div class="m">Android's own player: keeps going with the screen off, with controls in the notification and on the lock screen</div></div></div>
+      <div class="set"><div class="grow"><div class="t">Check for updates</div><div class="m">Once a day Folio asks folioplayer.web.app which Android build is newest, and tells you when yours is behind. Nothing about you is sent</div></div>${toggleBtn('updateCheck', settings.updateCheck !== false)}</div>
       <div class="set"><div class="grow"><div class="t">Vibration</div><div class="m">A light tap when you press, a firmer one when you hold</div></div>${toggleBtn('haptics', settings.haptics !== false)}</div>
       <div class="set"><div class="grow"><div class="t">Equaliser and ImConcert</div><div class="m">On computers for now. They come to Android in a later version</div></div></div>`) :
     engModule('audio', 'FolioAudio', 'Formats, equaliser and the safety limiter', `
@@ -3928,7 +3990,7 @@ window.addEventListener('resize', () => {
 // ---------- phone gestures on the stage ----------
 // Pull down: Lyrics back to Now Playing, Now Playing closed. Swipe the artwork sideways: next or previous.
 function stageGestures(el) {
-  const zone = t => t.closest('.top, .np .art, .lhead, .np h1, .np .sub') && !t.closest('button, .wave');
+  const zone = t => t.closest('.top, .np, .lhead') && !t.closest('button, .wave, a, .tags');
   let artX = false;
   drag(el, {
     filter: e => isMobile.matches && zone(e.target),
@@ -3938,7 +4000,7 @@ function stageGestures(el) {
     },
     onMove: (dx, dy, axis) => {
       if (artX) gsap.set($('.np .art', stage.pane), { x: dx * 0.7, rotation: dx * 0.01 });
-      else gsap.set(el, { y: Math.max(0, dy) });
+      else gsap.set(el, { y: dy > 0 ? dy : stage?.mode === 'now' ? dy * 0.12 : 0 }); // upward: a small give, then Up next
     },
     onEnd: (dx, dy, axis, vx, vy) => {
       if (artX) {
@@ -3949,6 +4011,7 @@ function stageGestures(el) {
         } else gsap.to(art, { x: 0, rotation: 0, duration: 0.5 });
         return;
       }
+      if (stage?.mode === 'now' && (dy < -90 || vy < -700)) { gsap.to(el, { y: 0, duration: 0.5 }); sfx('open'); openQueue(); return; }
       if (dy > 120 || vy > 800) {
         if (stage?.mode === 'lyrics') { gsap.to(el, { y: 0, duration: 0.5 }); requestClose(); }
         else { if (stage) stage.dragClose = true; requestClose(); }
@@ -4199,6 +4262,16 @@ function showEnd(album) {
   sfx('chime');
   const close = () => gsap.to(el, { autoAlpha: 0, duration: 0.6, ease: 'drift', onComplete: () => { el.remove(); if (route() === 'home') refreshView(); } });
   pushLayer(close);
+  // phones: pull the screen down to close it, like Now Playing
+  drag(el, {
+    filter: e => isMobile.matches && !e.target.closest('button, a, .card'),
+    onStart: axis => axis === 'y',
+    onMove: (dx, dy) => gsap.set(el, { y: Math.max(0, dy) }),
+    onEnd: (dx, dy, axis, vx, vy) => {
+      if (dy > 110 || vy > 700) { sfx('close'); requestClose(); }
+      else gsap.to(el, { y: 0, duration: 0.5 });
+    },
+  });
   gsap.timeline()
     .fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 1, ease: 'drift' })
     .from($('.eyebrow', el), { autoAlpha: 0, y: 8, duration: 1 }, 0.3)
@@ -4350,6 +4423,7 @@ async function startApp() {
   renderShell();
   readyResolve();
   setTimeout(showAndroidBeta, 1600);
+  setTimeout(() => checkAndroidUpdate().catch(() => {}), 4000);
   // kanji titles become searchable by romaji once the dictionary is on this device
   if (lib.songs.some(t => /[\u4e00-\u9fff]/.test(t.title + t.artist + t.album))) {
     dictionaryCached().then(ok => ok && (window.requestIdleCallback || setTimeout)(() => loadTokenizer().then(() => setSearchRomanizer(romanizeText)).catch(() => {}), { timeout: 4000 }));
@@ -4378,6 +4452,7 @@ async function boot() {
   if ('romaji' in settings) { if (settings.romaji) settings.translate = true; delete settings.romaji; }
   setSoundsEnabled(settings.sounds);
   setFades(settings.fades);
+  if (settings.awake) keepAwake();
   setOption('replaygain', settings.replaygain);
   setOption('gapless', settings.gapless);
   if (!NATIVE) importState(settings.audio); // Android: no EQ or ImConcert yet

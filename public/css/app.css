@@ -1271,3 +1271,11 @@ p, li, .lede, .note, .rnote, .snote, .beta { text-wrap: pretty; }
   .lyrics .col > .eyebrow { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 }
 @media (max-width: 760px) { .np .sub .lnk { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; text-align: left; } }
+
+/* Phones: the title keeps the room of two lines (fitTitle shrinks long ones), the artist and album one line,
+   so nothing under them moves from song to song */
+@media (max-width: 760px) {
+  .np h1 { display: flex; align-items: flex-end; overflow: hidden; -webkit-line-clamp: unset; }
+  .np h1.squeezed { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .np .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; }
+}

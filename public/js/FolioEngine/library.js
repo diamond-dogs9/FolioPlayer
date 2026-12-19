@@ -117,6 +117,21 @@ async function walk(dir, path, out, onFound) {
   }
 }
 
+// Android: what Folio could not read in the file itself, the phone's own tag reader (MediaStore) may have.
+// Only real tags count: MediaStore puts the file name in the title when a file has none.
+function fillFromPhone(t, file) {
+  const q = file.quick;
+  if (!q) return;
+  const bare = file.name.replace(/\.[^.]+$/, '');
+  if (!t.title && q.title && q.title !== bare) t.title = q.title;
+  t.artist ||= q.artist;
+  t.album ||= q.album;
+  t.albumArtist ||= q.albumArtist;
+  if (!t.track && q.track) { t.track = q.track % 1000 || undefined; t.disc ||= Math.floor(q.track / 1000) || undefined; }
+  if (!t.year && q.year) t.year = String(q.year);
+  if (!t.duration && q.duration) t.duration = q.duration / 1000;
+}
+
 function fallbackFromPath(t, segs) {
   const file = segs[segs.length - 1];
   const dirName = segs.length > 1 ? segs[segs.length - 2] : '';
@@ -124,6 +139,9 @@ function fallbackFromPath(t, segs) {
   let title = file.replace(/\.[^.]+$/, '');
   const num = title.match(/^(\d{1,3})[\s.\-_]+(.+)$/);
   if (num) { t.track ||= parseInt(num[1]); title = num[2]; }
+  // "Artist - Title" file names: the artist does not belong in the title
+  const dash = !t.title && title.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  if (dash) { t.artist ||= dash[1].trim(); title = dash[2]; }
   t.title ||= title.trim();
   t.album ||= dirName || 'Loose files';
   t.artist ||= parent || 'Unknown artist';
@@ -165,6 +183,7 @@ async function buildTrack(file, id, src, segs, extra = {}) {
     lyrics: m.lyrics || '', lyricsSrc: m.lyrics ? 'tags' : '', md5: m.md5, addedAt: Date.now(), v: SCHEMA, mv: META_V,
   };
   if (file.mediaId != null) t.mediaId = String(file.mediaId);
+  fillFromPhone(t, file);
   fallbackFromPath(t, segs);
   if (extra.lrc) {
     try {
