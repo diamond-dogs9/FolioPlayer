@@ -454,8 +454,9 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
    Top bar, artwork, text and controls share one centred frame, so both edges always line up. */
 .stage { position: fixed; inset: 0; z-index: 40; display: flex; flex-direction: column; background: var(--ground); --inline: max(var(--edge), (100% - var(--frame)) / 2); }
 .stage .content { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.stage .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.stage .pane.out { position: absolute; inset: 0; pointer-events: none; } /* the layout being left keeps its exact place while it fades */
+.stage .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; contain: layout style; } /* a change inside one page does not re-lay the other */
+.stage .pane.out { position: absolute; inset: 0; pointer-events: none; }
+.stage .pane.sheet { position: absolute; inset: 0; z-index: 1; background: var(--ground); will-change: transform; contain: strict; } /* phones: Lyrics slide over Now Playing as one layer */ /* the layout being left keeps its exact place while it fades */
 .stage .top { display: flex; align-items: center; justify-content: space-between; height: 5rem; flex: none; padding: 0 var(--inline); }
 .stage .top .ib { padding: 0 0.75rem; color: var(--muted); font-size: 0.8125rem; }
 .stage .top .ib:hover { color: var(--text); }
@@ -680,6 +681,8 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
   .np { display: flex; flex-direction: column; align-items: stretch; justify-content: center; gap: 0; padding: 0.5rem 1.25rem calc(1rem + var(--sb)); overflow: hidden;
         --art: min(100%, calc(100dvh - 27.75rem - var(--st) - var(--sb))); } /* first guess; fitNowPlaying() sets the real size */
   .np .art { width: var(--art); flex: none; max-width: 100%; align-self: center; touch-action: none; }
+  .stage .pane { touch-action: none; }   /* swipes work anywhere on Now Playing and Lyrics; the browser must not take them as a scroll */
+  .stage .lyrics .free { touch-action: pan-y; }   /* lyrics without timing scroll as a page */
   .np .art[hidden] { display: none; }
   .np .info { flex: none; }
   .np .info { max-width: none; }
@@ -1261,10 +1264,8 @@ h1, h2, .t, .m, .sub, .vn, .vl, .snote { overflow-wrap: anywhere; }
 /* a folder in search results: its icon in place of a cover */
 .sr .srf { display: flex; align-items: center; justify-content: center; background: var(--panel); color: var(--muted); }
 
-/* Android: the phone's own player plays the music, so the equaliser and ImConcert stay on computers for now */
-.native [data-s="eq"],
+/* Android: the equaliser runs in the phone's own player; ImConcert stays on computers for now */
 .native [data-s="concert"],
-.native [data-aud="eq"],
 .native [data-aud="concert"] { display: none !important; }
 
 /* Line breaks: headings split into even lines, and running text never leaves one word alone on its last line */

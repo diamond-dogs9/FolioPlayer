@@ -264,6 +264,19 @@ function applyEq(instant = false) {
 
 const changed = () => audio.dispatchEvent(new Event('change'));
 
+// For a player outside this page (Android's own player): the filters, preamp and on/off exactly as the
+// graph above sets them, so the phone sounds the same as the computer. q is as the browser's node takes it.
+export function eqNow() {
+  if (!state.eqOn) return { on: false, pre: 1, filters: [] };
+  if (state.mode === 'parametric') {
+    const filters = peqFilters(state.peq.bands);
+    const fromFile = state.peq.preamp != null ? Math.pow(10, state.peq.preamp / 20) : 1;
+    return { on: true, pre: Math.min(autoPre(response(filters)), fromFile), filters };
+  }
+  const filters = graphicFilters(state.gains);
+  return { on: true, pre: autoPre(response(filters)), filters };
+}
+
 // ---------- EQ ----------
 const apply = () => { if (g) { applyEq(); setRoute(wanted()); } changed(); };
 export function setEq(on) { state.eqOn = !!on; apply(); }

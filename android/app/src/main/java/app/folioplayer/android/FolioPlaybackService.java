@@ -22,7 +22,11 @@ import androidx.media3.common.Player;
 import androidx.media3.common.util.BitmapLoader;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.datasource.DataSourceBitmapLoader;
+import androidx.media3.common.audio.AudioProcessor;
+import androidx.media3.exoplayer.DefaultRenderersFactory;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.audio.AudioSink;
+import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.session.MediaSession;
@@ -61,7 +65,18 @@ public class FolioPlaybackService extends MediaSessionService {
         // in nightly 1 and could not jump past the part already read, so jumps snapped back.
         DefaultExtractorsFactory extractors = new DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true);
-        player = new ExoPlayer.Builder(this)
+        // Folio's equaliser sits in the player's own audio path, so it works with the screen off too
+        DefaultRenderersFactory renderers = new DefaultRenderersFactory(this) {
+            @Override
+            protected AudioSink buildAudioSink(@NonNull android.content.Context ctx, boolean floatOut, boolean params) {
+                return new DefaultAudioSink.Builder(ctx)
+                    .setAudioProcessors(new AudioProcessor[] { new FolioEq() })
+                    .setEnableFloatOutput(floatOut)
+                    .setEnableAudioTrackPlaybackParams(params)
+                    .build();
+            }
+        };
+        player = new ExoPlayer.Builder(this, renderers)
             .setMediaSourceFactory(new DefaultMediaSourceFactory(this, extractors))
             .setAudioAttributes(new AudioAttributes.Builder()
                 .setUsage(C.USAGE_MEDIA)
