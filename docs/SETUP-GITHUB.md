@@ -1,101 +1,103 @@
-# Setup GitHub, Firebase dan kunci APK
+# Setting up GitHub, Firebase and the APK key
 
-Dikerjakan sekali saja, urut dari atas. Semua perintah dijalankan di PC Anda, bukan di repo.
+Done once, from top to bottom. Every command runs on your own computer, not in the repo.
 
 ---
 
-## 1. Akun GitHub
+## 1. GitHub account
 
-- Aktifkan **two-factor authentication**, sebaiknya dengan passkey (Settings → Password and authentication).
-- Simpan recovery codes di password manager.
+- Turn on **two-factor authentication**, preferably with a passkey (Settings → Password and authentication).
+- Keep the recovery codes in a password manager.
 
-## 2. Pengaturan repo (Settings di `diamond-dogs9/FolioPlayer`)
+## 2. Repository settings (Settings in `diamond-dogs9/FolioPlayer`)
 
 ### General
-- **Features:** matikan Wiki dan Projects kalau tidak dipakai.
-- **Pull Requests:** centang *Automatically delete head branches*.
-- **Releases:** aktifkan *Immutable releases*, supaya APK yang sudah terbit tidak bisa diganti diam-diam.
+- **Features:** turn off Wiki and Projects if they are not used.
+- **Pull Requests:** tick *Automatically delete head branches*.
+- **Releases:** turn on *Immutable releases*, so a published APK cannot be swapped quietly.
 
 ### Actions → General
-- **Actions permissions:** pilih *Allow diamond-dogs9, and select non-diamond-dogs9, actions and reusable workflows*, lalu centang:
+- **Actions permissions:** choose *Allow diamond-dogs9, and select non-diamond-dogs9, actions and reusable workflows*, then tick:
   - *Allow actions created by GitHub*
   - *Require actions to be pinned to a full-length commit SHA*
-  - Di kotak daftar, isi:
+  - In the list box, enter:
     ```
     gradle/*,
     google-github-actions/auth@*
     ```
 - **Fork pull request workflows:** *Require approval for all external contributors*.
-- **Workflow permissions:** *Read repository contents and packages permissions*. Jangan centang *Allow GitHub Actions to create and approve pull requests*.
+- **Workflow permissions:** *Read repository contents and packages permissions*. Do not tick *Allow GitHub Actions to create and approve pull requests*.
 
 ### Rules → Rulesets
-1. **Ruleset `main`** (Target: default branch), aktifkan:
+1. **Ruleset `main`** (target: default branch), turn on:
    - *Restrict deletions*
    - *Block force pushes*
    - *Require linear history*
-   - *Require a pull request before merging* (approval: 0, karena Anda satu-satunya pemilik)
-   - *Require status checks to pass* → tambahkan `check` dan `android-debug` (muncul setelah CI jalan pertama kali)
-2. **Ruleset `release tags`** (Target: tags, pola `v*`), aktifkan:
+   - *Require a pull request before merging* (approvals: 0, since you are the only owner)
+   - *Require status checks to pass* → add `check` and `android-debug` (they appear after CI first runs)
+2. **Ruleset `release tags`** (target: tags, pattern `v*`), turn on:
    - *Restrict creations*, *Restrict updates*, *Restrict deletions*
-   - Bypass list: hanya Anda (Repository admin)
+   - Bypass list: only you (Repository admin), set to *Always*
 
-   Hasilnya: hanya Anda yang bisa membuat tag rilis, dan tag yang sudah ada tidak bisa dipindah.
+   Result: only you can create release tags, and an existing tag cannot be moved.
+   If GitHub answers "Cannot create ref due to creations being restricted", the account creating the tag is not
+   on the bypass list (or the bypass is set to *For pull requests only*).
 
 ### Environments
 1. **`release`**
-   - *Required reviewers:* Anda sendiri. Setiap build APK menunggu persetujuan Anda sebelum kunci dibuka.
-   - *Deployment branches and tags:* *Selected* → tambahkan **tag** `v*`.
+   - *Required reviewers:* yourself. Every APK build waits for your approval before the key is unlocked.
+   - *Deployment branches and tags:* *Selected* → add the **tag** `v*`.
 2. **`production`**
    - *Deployment branches and tags:* *Selected* → branch `main`.
-   - Required reviewers: opsional.
+   - Required reviewers: optional.
 
-### Advanced Security (dulu bernama "Code security")
+### Advanced Security (formerly "Code security")
 - Private vulnerability reporting: **On**
 - Dependabot alerts, Dependabot security updates: **On**
-- **Secret Protection** dan **Push protection**: untuk repo publik sudah menyala otomatis. Kalau ada, nyalakan juga *Non-provider patterns* dan *Validity checks*.
-- CodeQL: biarkan *Default setup* **off**. Repo ini sudah punya workflow CodeQL sendiri.
+- **Secret Protection** and **Push protection**: already on for public repositories. If offered, also turn on *Non-provider patterns* and *Validity checks*.
+- CodeQL: leave *Default setup* **off**. This repository has its own CodeQL workflow.
 
-## 3. Kunci tanda tangan APK (keystore)
+## 3. APK signing key (keystore)
 
-Butuh JDK (`keytool`). Kalau ada Android Studio, `keytool` sudah ikut.
+Needs a JDK (`keytool`). Android Studio includes `keytool`.
 
 ```bash
 keytool -genkeypair -v -keystore folio-release.jks -alias folio \
   -keyalg RSA -keysize 4096 -validity 10000
 ```
 
-- Pakai password panjang (minimal 20 karakter) dari password manager.
-- **Simpan `folio-release.jks` dan password-nya di dua tempat aman** (password manager + satu cadangan offline). Kalau kunci ini hilang, update APK berikutnya tidak bisa dipasang di atas versi lama.
-- Jangan pernah taruh file ini di folder repo. `.gitignore` dan CI sudah menolaknya, tapi tetap jangan.
+- Use a long password (at least 20 characters) from a password manager.
+- **Keep `folio-release.jks` and its password in two safe places** (a password manager + one offline backup). If this key is lost, later APKs cannot be installed over the old version.
+- Never put this file in the repository folder. `.gitignore` and CI already reject it, but still don't.
 
-Ambil sidik jarinya:
+Get its fingerprint:
 ```bash
 keytool -list -v -keystore folio-release.jks -alias folio | grep SHA256
 ```
 
-Masukkan ke GitHub. Pakai `gh` CLI supaya nilai rahasia tidak lewat clipboard:
+Add it to GitHub. Use the `gh` CLI so secret values never pass through the clipboard:
 ```bash
 base64 -w0 folio-release.jks | gh secret set ANDROID_KEYSTORE_BASE64 --env release -R diamond-dogs9/FolioPlayer
-gh secret set ANDROID_KEYSTORE_PASSWORD --env release -R diamond-dogs9/FolioPlayer   # ketik saat diminta
+gh secret set ANDROID_KEYSTORE_PASSWORD --env release -R diamond-dogs9/FolioPlayer   # typed when asked
 gh secret set ANDROID_KEY_PASSWORD      --env release -R diamond-dogs9/FolioPlayer
 gh secret set ANDROID_KEY_ALIAS --env release -R diamond-dogs9/FolioPlayer --body folio
-gh variable set ANDROID_CERT_SHA256 --env release -R diamond-dogs9/FolioPlayer --body "AB:CD:..."   # hasil SHA256 di atas
+gh variable set ANDROID_CERT_SHA256 --env release -R diamond-dogs9/FolioPlayer --body "AB:CD:..."   # the SHA256 above
 ```
-Windows (PowerShell), ganti baris pertama dengan:
+On Windows (PowerShell), replace the first line with:
 ```powershell
 [Convert]::ToBase64String([IO.File]::ReadAllBytes("folio-release.jks")) | gh secret set ANDROID_KEYSTORE_BASE64 --env release -R diamond-dogs9/FolioPlayer
 ```
 
-Tidak bisa memakai `gh`? Isi lewat web: **Settings → Environments → release**, tambahkan empat *secrets* dan satu *variable* dengan nama yang sama seperti di atas. Isi keystore bisa disalin dengan
-`[Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\folio-release.jks")) | Set-Clipboard`, lalu kosongkan clipboard setelahnya.
+Can't use `gh`? Fill them in on the web: **Settings → Environments → release**, add four *secrets* and one *variable* with the same names as above. The keystore content can be copied with
+`[Convert]::ToBase64String([IO.File]::ReadAllBytes("$PWD\folio-release.jks")) | Set-Clipboard`; clear the clipboard afterwards.
 
-## 4. Deploy Firebase tanpa kunci tersimpan (Workload Identity)
+## 4. Firebase deploys without a stored key (Workload Identity)
 
-Paling mudah dijalankan di **Google Cloud Shell** (ikon `>_` di console.cloud.google.com). Perintah di bawah memakai format bash, jadi tidak jalan di PowerShell.
+Easiest in **Google Cloud Shell** (the `>_` icon in console.cloud.google.com). The commands below are bash, so they do not run in PowerShell.
 
-GitHub mendapat izin deploy yang berlaku beberapa menit saja, dan hanya untuk repo ini di branch `main`. Tidak ada file kunci service account yang bisa bocor.
+GitHub gets deploy permission that lasts only a few minutes, and only for this repository on branch `main`. There is no service-account key file that could leak.
 
-Butuh `gcloud` dan `gh`, lalu login dulu: `gcloud auth login`.
+Needs `gcloud` and `gh`; log in first: `gcloud auth login`.
 
 ```bash
 PROJECT=folioplayer
@@ -108,7 +110,7 @@ gcloud services enable iamcredentials.googleapis.com sts.googleapis.com firebase
 gcloud iam workload-identity-pools create github --location=global --project $PROJECT \
   --display-name="GitHub Actions"
 
-# Dikunci ke ID repo dan ID akun (bukan nama), di branch main, environment production
+# Locked to the repository ID and account ID (not names), on branch main, environment production
 gcloud iam workload-identity-pools providers create-oidc folio-repo \
   --location=global --workload-identity-pool=github --project $PROJECT \
   --issuer-uri="https://token.actions.githubusercontent.com" \
@@ -131,16 +133,17 @@ gh variable set GCP_DEPLOY_SA --env production -R diamond-dogs9/FolioPlayer --bo
 gh variable set FIREBASE_PROJECT_ID --env production -R diamond-dogs9/FolioPlayer --body "$PROJECT"
 ```
 
-Ini bukan rahasia, jadi disimpan sebagai *variables*, bukan *secrets*. Tanpa repo dan branch yang cocok, nilai-nilai ini tidak berguna bagi orang lain.
+These are not secrets, so they are stored as *variables*. Without the matching repository and branch they are useless to anyone else.
 
-## 5. Cek akhir
+## 5. Final check
 
-- Push ke `main` lewat pull request → **CI** hijau, **Deploy web** jalan, `https://folioplayer.web.app` ter-update.
-- Buat tag rilis (hanya Anda yang bisa, karena ruleset tag) → **Release Android APK** menunggu persetujuan Anda di tab Actions → setujui → APK muncul di Releases:
+- Push to `main` through a pull request → **CI** green, **Deploy web** runs, `https://folioplayer.web.app` updates.
+- Create a release tag (only you can, because of the tag ruleset) → **Release Android APK** waits for your approval in the Actions tab → approve → the APK appears under Releases. In PowerShell, one command per line:
   ```powershell
   $sha = gh api repos/diamond-dogs9/FolioPlayer/commits/main --jq .sha
   gh api repos/diamond-dogs9/FolioPlayer/git/refs -f ref=refs/tags/v1.0.3 -f sha=$sha
   ```
-- Rilis immutable: satu nama tag hanya sekali pakai. Build ulang versi yang sama memakai `v1.0.3-2`, `v1.0.3-3`, dan seterusnya.
-- Run gagal? Jangan dihapus. Klik **Re-run failed jobs**, atau **Run workflow** dengan memilih tag-nya.
-- Cek APK: `gh attestation verify FolioPlayer-v1.0.3.apk -R diamond-dogs9/FolioPlayer`
+  Never create the tag with "Draft a new release": the workflow publishes the release itself.
+- Immutable releases: a tag name is used only once. Rebuilds of the same version use `v1.0.3-2`, `v1.0.3-3` and so on; Android test builds use `v1.0.3-nightly.1`, `-nightly.2` and so on.
+- A run failed? Don't delete it. Click **Re-run failed jobs**, or **Run workflow** and choose the tag.
+- Check an APK: `gh attestation verify FolioPlayer-v1.0.3.apk -R diamond-dogs9/FolioPlayer`
