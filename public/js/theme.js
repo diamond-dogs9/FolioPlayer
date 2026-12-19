@@ -113,7 +113,7 @@ export function applyTheme(st) {
     root.style.colorScheme = isLight(c.ground) ? 'light' : 'dark';
   } else { root.style.removeProperty('--on-accent'); root.style.removeProperty('color-scheme'); }
   document.querySelector('meta[name="theme-color"]')?.setAttribute('content', c.ground);
-  cursors(c);
+  if (!COARSE) cursors(c);   // the drawn cursors only matter where there is a mouse
   window.dispatchEvent(new CustomEvent('folio-theme', { detail: c }));
 }
 
@@ -121,6 +121,8 @@ export function applyTheme(st) {
 // The animations are cancelled when the change is done: left in place (fill: forwards) they stayed
 // on the page and froze the next change, so light, dark, light again showed no movement at all.
 let running = null;
+// touch screens, where there is no pointer to draw and where the cheapest theme change is the right one
+const COARSE = matchMedia('(pointer: coarse)').matches && !matchMedia('(pointer: fine)').matches;
 export function switchTheme(st, from, during) {
   saveTheme(st);
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -131,9 +133,13 @@ export function switchTheme(st, from, during) {
   running = vt;
   let anim = null;
   vt.ready.then(() => {
-    // fill: forwards holds the last frame until the transition ends; without it the old page showed for a frame
-    anim = root.animate({ clipPath: ['polygon(0 0, 0 0, 0 0)', 'polygon(0 0, 220% 0, 0 220%)'] },
-      { duration: 640, easing: 'cubic-bezier(.22, 1, .36, 1)', fill: 'forwards', pseudoElement: '::view-transition-new(root)' });
+    // fill: forwards holds the last frame until the transition ends; without it the old page showed for a frame.
+    // Phones and touch screens cross-fade instead (opacity runs on the compositor; the diagonal clip was
+    // redrawn by the page on every frame, which is what made some theme changes stutter there).
+    anim = COARSE
+      ? root.animate({ opacity: [0, 1] }, { duration: 360, easing: 'cubic-bezier(.22, 1, .36, 1)', fill: 'forwards', pseudoElement: '::view-transition-new(root)' })
+      : root.animate({ clipPath: ['polygon(0 0, 0 0, 0 0)', 'polygon(0 0, 220% 0, 0 220%)'] },
+        { duration: 640, easing: 'cubic-bezier(.22, 1, .36, 1)', fill: 'forwards', pseudoElement: '::view-transition-new(root)' });
   }).catch(() => {});
   return vt.finished.catch(() => {}).finally(() => { anim?.cancel(); if (running === vt) running = null; });
 }

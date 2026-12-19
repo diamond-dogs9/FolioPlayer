@@ -45,6 +45,8 @@ self.FOLIO_RELEASES = [
       'Android: the ⋯ menu in Now Playing starts with Go to album and Go to artist',
       'Android: the waveform works like a normal slider: slide, let go, and the song starts there',
       'Android: after each new APK, Folio shows what changed on phones, once',
+      'Lyrics: the soft copy of a line breaks onto the same lines as the line itself, so blurred lines no longer show as a double image. Only lines inside the lyrics window draw their blur, on every device',
+      'Android: pulling Now Playing down closes it like Close and Back do; opening it, leaving Lyrics and changing theme are smoother; tablets rotate and use their height',
       'The download page always offers the newest APK, ranked by version rather than by the order GitHub lists releases',
       'Android nightly 3: Latin letters for Japanese lyrics (romaji) work; the dictionary comes with the app',
       'Android nightly 3: songs whose album picture was missing get it from the file itself, and one song without a picture no longer leaves its whole album without one',
@@ -442,6 +444,19 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '2.2.7-nightly.9',
+    date: '2026-12-19',
+    new: [
+      'Past and coming lyric lines are softly blurred on phones too. Only the lines you can see draw the blur, so it costs little',
+      'Tablets turn with the screen, and an upright tablet shows Now Playing stacked and Lyrics across the whole width',
+    ],
+    fixed: [
+      'Pulling Now Playing down closes it exactly like the Close button and Back: the artwork flies home and the page fades',
+      'Opening Now Playing, going back from Lyrics and changing theme drop far fewer frames. The waveform grows in off the main thread, the page rises as one piece, and themes cross-fade',
+      'A blurred lyric line no longer shows as a double image when it breaks onto two lines',
+    ],
+  },
   {
     build: '2.2.7-nightly.8',
     date: '2026-12-19',
