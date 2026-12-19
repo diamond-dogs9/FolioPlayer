@@ -133,9 +133,13 @@ jobs:
           [ "$PRE" = "true" ] && { title="$title · Android beta"; intro='Android nightly: a beta test build, signed like a release. Windows stays the stable version.'; }
           printf '%s\n\nSHA-256: `%s`\n\nCheck where it was built: `gh attestation verify FolioPlayer-v%s.apk -R %s`\n' "$intro" "$SHA" "$NAME" "$GITHUB_REPOSITORY" > notes.md
           # Draft first, then publish: an immutable release locks once it is published
-          gh release create "$TAG" "FolioPlayer-v$NAME.apk" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file notes.md --verify-tag --draft
-          if [ "$PRE" = "true" ]; then
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
-          else
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
+          url=$(gh release create "$TAG" "FolioPlayer-v$NAME.apk" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file notes.md --verify-tag --draft)
+          draft="${url##*/}"
+          if [ "$PRE" = "true" ]; then flags="--prerelease --latest=false"; else flags="--latest"; fi
+          # shellcheck disable=SC2086
+          if ! gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false $flags; then
+            # A tag that once had a published release (even a deleted one) can never get another: leave no stray draft
+            gh release delete "$draft" --repo "$GITHUB_REPOSITORY" --yes || true
+            echo "::error::Could not publish $TAG. If it says the tag was used by an immutable release, make a new tag (the next -N or -nightly.N)."
+            exit 1
           fi

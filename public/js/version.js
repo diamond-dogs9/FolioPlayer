@@ -418,4 +418,4 @@ self.FOLIO_ANDROID_KNOWN = [
 ];
 
 // The Android build the download page points to: a nightly (GitHub pre-release) while Android is in beta
-self.FOLIO_ANDROID_TAG = 'v2.2.7-nightly.1';
+self.FOLIO_ANDROID_TAG = 'v2.2.7-nightly.2';

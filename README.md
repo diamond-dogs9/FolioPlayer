@@ -31,6 +31,7 @@ Versi ditulis di dua tempat yang harus sama: `public/js/version.js` dan `version
 4. Android nightly (beta): tag `v1.0.3-nightly.1`, `-nightly.2`, dst. (1–59) → APK bertanda tangan sebagai GitHub
    pre-release, tidak pernah jadi "latest". versionCode-nya sedikit di bawah rilis `v1.0.3`, jadi rilis itu nanti bisa
    dipasang di atasnya. Halaman unduhan mengarah ke tag di `FOLIO_ANDROID_TAG` (`version.js`); samakan dengan tag yang dibuat.
+   Buat tag lewat `git push`, jangan lewat "Draft a new release" di GitHub: tag yang pernah punya rilis (walau dihapus) tidak bisa dipakai lagi.
 
 **PC (PWA):** app yang sudah ter-install memperbarui dirinya sendiri. Service worker mendeteksi `version.js` berubah,
 user melihat toast "Reload", lalu popup "What's new". Perubahan nama, ikon atau warna di manifest diterapkan Chrome
