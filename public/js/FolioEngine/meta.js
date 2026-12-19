@@ -9,7 +9,7 @@ const ALL_EXT = { flac: 'audio/flac', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 
 const probe = typeof Audio !== 'undefined' ? new Audio() : null;
 export const AUDIO_EXT = Object.keys(ALL_EXT).filter(e => !probe || e === 'm4a' || e === 'alac' || probe.canPlayType(ALL_EXT[e]) !== '');
 // Bumped when reading of a format improves: those files are read again on the next scan
-export const META_V = 4; // 3: Opus and Ogg tags over many pages, WAV tags. 4: FLAC behind an ID3 tag; Android fills gaps from MediaStore
+export const META_V = 5; // 3: Opus and Ogg tags over many pages, WAV tags. 4: FLAC behind an ID3 tag; Android fills gaps from MediaStore. 5: release date, genre, composer, label, copyright, BPM, ISRC
 export const REREAD = /\.(flac|mp3|m4a|aac|alac|mp4|ogg|oga|opus|wav|wave)$/i;
 
 const ext = name => (name.split('.').pop() || '').toLowerCase();
@@ -44,7 +44,8 @@ const syncsafe = (b, o) => (b[o] << 21) | (b[o + 1] << 14) | (b[o + 2] << 7) | b
 function emptyMeta(file) {
   return {
     format: ext(file.name).toUpperCase(),
-    title: '', artist: '', albumArtist: '', album: '', year: '',
+    title: '', artist: '', albumArtist: '', album: '', year: '', date: '',
+    genre: '', composer: '', label: '', copyright: '', bpm: 0, isrc: '',
     track: 0, trackTotal: 0, disc: 0,
     duration: 0, sampleRate: 0, bitDepth: 0, channels: 0,
     lyrics: '', picture: null, md5: '', rg: null,
@@ -70,7 +71,14 @@ function applyVorbis(meta, b, o) {
       case 'ARTIST': meta.artist ||= val; break;
       case 'ALBUMARTIST': case 'ALBUM ARTIST': meta.albumArtist ||= val; break;
       case 'ALBUM': meta.album ||= val; break;
-      case 'DATE': case 'YEAR': meta.year ||= val.slice(0, 4); break;
+      case 'DATE': case 'YEAR': meta.year ||= val.slice(0, 4); meta.date ||= val.trim(); break;
+      case 'ORIGINALDATE': case 'RELEASEDATE': case 'RELEASE DATE': meta.date ||= val.trim(); meta.year ||= val.slice(0, 4); break;
+      case 'GENRE': meta.genre ||= val; break;
+      case 'COMPOSER': meta.composer ||= val; break;
+      case 'LABEL': case 'ORGANIZATION': case 'PUBLISHER': meta.label ||= val; break;
+      case 'COPYRIGHT': meta.copyright ||= val; break;
+      case 'BPM': meta.bpm ||= Math.round(parseFloat(val)) || 0; break;
+      case 'ISRC': meta.isrc ||= val; break;
       case 'TRACKNUMBER': { const [n, t] = val.split('/'); meta.track = parseInt(n) || 0; if (t) meta.trackTotal = parseInt(t) || 0; break; }
       case 'TRACKTOTAL': case 'TOTALTRACKS': meta.trackTotal = parseInt(val) || meta.trackTotal; break;
       case 'DISCNUMBER': meta.disc = parseInt(val) || 0; break;
@@ -208,7 +216,13 @@ async function readId3(file, meta) {
       else if (id === 'TALB') meta.album ||= v;
       else if (id === 'TRCK') { const [n, t] = v.split('/'); meta.track = parseInt(n) || 0; meta.trackTotal = parseInt(t) || 0; }
       else if (id === 'TPOS') meta.disc = parseInt(v) || 0;
-      else if (id === 'TDRC' || id === 'TYER') meta.year ||= v.slice(0, 4);
+      else if (id === 'TDRC' || id === 'TYER' || id === 'TDRL') { meta.year ||= v.slice(0, 4); meta.date ||= v; }
+      else if (id === 'TCON') meta.genre ||= v.replace(/^\((\d+)\)$/, '');
+      else if (id === 'TCOM') meta.composer ||= v;
+      else if (id === 'TPUB') meta.label ||= v;
+      else if (id === 'TCOP') meta.copyright ||= v;
+      else if (id === 'TBPM') meta.bpm ||= Math.round(parseFloat(v)) || 0;
+      else if (id === 'TSRC') meta.isrc ||= v;
     } else if (id === 'USLT') {
       let p = 4; // enc + lang
       p += termLen(f, p, enc) + (enc === 1 || enc === 2 ? 2 : 1);
@@ -323,7 +337,11 @@ async function readMp4(file, meta) {
         case '\u00a9ART': meta.artist ||= text(); break;
         case 'aART': meta.albumArtist ||= text(); break;
         case '\u00a9alb': meta.album ||= text(); break;
-        case '\u00a9day': meta.year ||= text().slice(0, 4); break;
+        case '\u00a9day': meta.year ||= text().slice(0, 4); meta.date ||= text(); break;
+        case '\u00a9gen': meta.genre ||= text(); break;
+        case '\u00a9wrt': meta.composer ||= text(); break;
+        case 'cprt': meta.copyright ||= text(); break;
+        case 'tmpo': if (d.length >= 2) meta.bpm ||= (d[0] << 8) | d[1]; break;
         case '\u00a9lyr': { const l = text(); if (l) meta.lyrics = l; break; }
         case 'trkn': if (d.length >= 6) { meta.track = (d[2] << 8) | d[3]; meta.trackTotal = (d[4] << 8) | d[5]; } break;
         case 'disk': if (d.length >= 4) meta.disc = (d[2] << 8) | d[3]; break;
@@ -507,7 +525,7 @@ export async function readMeta(file, { probe = false } = {}) {
         if (at >= 0) { start = at; sig = 'fLaC'; }
       }
       if (sig === 'fLaC') await readFlac(file, meta, start);
-      if (id3) for (const k of ['title', 'artist', 'albumArtist', 'album', 'year', 'track', 'disc', 'lyrics', 'picture', 'rg']) if (!meta[k] && id3[k]) meta[k] = id3[k];
+      if (id3) for (const k of ['title', 'artist', 'albumArtist', 'album', 'year', 'date', 'genre', 'composer', 'label', 'copyright', 'bpm', 'isrc', 'track', 'disc', 'lyrics', 'picture', 'rg']) if (!meta[k] && id3[k]) meta[k] = id3[k];
     } else if (e === 'mp3' || e === 'aac') {
       const start = await readId3(file, meta);
       if (e === 'mp3') { await mp3Duration(file, meta, start || 0); await readId3v1(file, meta); }

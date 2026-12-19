@@ -19,10 +19,11 @@
 //      already in that language). It is reported as such, never kept.
 //   6. Keeping: good results are kept on this device, so a song is translated once.
 import { db } from './db.js';
+import { detectLang } from './translit.js';
 
 export const TARGETS = { en: 'English', id: 'Indonesian' };
 export const supported = () => typeof self !== 'undefined' && 'Translator' in self;
-const VERSION = 'v2';                                   // results kept by older versions are not reused
+const VERSION = 'v3';                                   // results kept by older versions are not reused
 
 const ALIAS = { in: 'id', iw: 'he', ji: 'yi', jw: 'jv', ind: 'id', eng: 'en' };
 export const base = l => { const b = String(l || '').toLowerCase().split('-')[0]; return ALIAS[b] || b; };
@@ -69,6 +70,43 @@ export async function sourceOf(text, scriptLang) {
     d.destroy?.();
     return best && best.confidence > 0.6 && best.detectedLanguage !== 'und' ? base(best.detectedLanguage) : null;
   } catch { return null; }
+}
+
+// Songs that change language line by line (Japanese verses, an English chorus): every line is sent to
+// the model of its own language. One model for the whole song left the other language untouched.
+const OTHER_SCRIPT = /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u;
+function lineSource(text) {
+  const own = OTHER_SCRIPT.test(text) ? detectLang(text) || (/[\u3040-\u30ff]/.test(text) ? 'ja' : null) : null;
+  return own ? base(own) : null;
+}
+// The language of every piece: its own script, else the language the Latin lines are in
+function sourcesFor(texts, songSource) {
+  const s = base(songSource);
+  const own = texts.map(x => lineSource(x));
+  const latinLines = texts.filter((x, i) => !own[i] && /\p{L}/u.test(x));
+  const latin = s && !detectLangLike(s) ? s : wordsSay(latinLines.join('\n')) || 'en';
+  // a single kanji line of a Japanese song is still Japanese, not Chinese
+  return own.map(l => (l === 'zh' && s === 'ja' ? 'ja' : l || latin));
+}
+// languages written in their own script (their Latin-letter lines are a different language)
+const detectLangLike = l => ['ja', 'zh', 'ko', 'ru', 'uk', 'be', 'bg', 'sr', 'mk', 'el', 'ar', 'fa', 'ur', 'he', 'hi', 'bn', 'pa', 'gu', 'or', 'ta', 'te', 'kn', 'ml', 'th', 'hy', 'ka'].includes(l);
+// The languages a song's lines are in, most lines first
+export function songLanguages(songLines, songSource) {
+  const texts = songLines.filter(x => /\p{L}/u.test(x));
+  const n = new Map();
+  for (const l of sourcesFor(texts, songSource)) n.set(l, (n.get(l) || 0) + 1);
+  return [...n.entries()].sort((a, b) => b[1] - a[1]).map(([l]) => l);
+}
+// For the whole song: the least ready of its languages ('same' only when every line is in the target)
+export async function songState(songLines, songSource, target) {
+  const langs = songLanguages(songLines, songSource).filter(l => l !== base(target));
+  if (!langs.length) return 'same';
+  const states = await Promise.all(langs.map(l => pairState(l, target)));
+  if (states.every(x => x === 'unsupported')) return 'unsupported';
+  return states.includes('download') ? 'download' : 'ready';
+}
+export function prepareSong(songLines, songSource, target, progress) {
+  for (const l of songLanguages(songLines, songSource)) prepare(l, target, progress);
 }
 
 // ---------- 2. what the browser can do ----------
@@ -152,32 +190,47 @@ export async function translate(songLines, source, target) {
   const key = keyOf(songLines.join('\n'), s, t);
   const kept = await db.get('kv', key).catch(() => null);
   if (kept?.length === songLines.length) return kept;
-  const r = await route(s, t);
-  if (r.state === 'unavailable') throw new TranslateError('unsupported', `${s} to ${t} is not available in this browser`);
   // each distinct piece of text once; brackets ("(oh, oh)") translated on their own, as some models drop them
   const PARTS = /([(（\[［【「『][^)）\]］】」』]*[)）\]］】」』])/;
   const OPEN = '(（[［【「『';
   const plan = songLines.map(l => l.trim().split(PARTS).filter(p => p !== '').map(p => (OPEN.includes(p[0]) ? [p[0], p.slice(1, -1), p.slice(-1)] : ['', p, ''])));
   const texts = [], at = new Map();
   for (const parts of plan) for (const [, x] of parts) { const k = x.trim(); if (k && /\p{L}/u.test(k) && !at.has(k)) { at.set(k, texts.length); texts.push(k); } }
-  let done = texts;
-  try {
-    done = await serial(async () => {
-      let cur = texts;
-      for (const [a, b] of r.steps) cur = await lines(await translator(a, b), cur);
-      return cur;
-    });
-  } catch (err) {
-    const n = err?.name;
-    if (n === 'NotAllowedError' || n === 'InvalidStateError' || r.state !== 'available') throw new TranslateError('download', 'The language has to be downloaded first');
-    throw new TranslateError('failed', `${n || 'Error'}${err?.message ? ': ' + String(err.message).slice(0, 100) : ''}`);
+  // the pieces of each language go to that language's model; pieces already in the target stay as they are
+  const langOf = sourcesFor(texts, s);
+  const groups = new Map();
+  langOf.forEach((l, i) => { if (l !== t) { if (!groups.has(l)) groups.set(l, []); groups.get(l).push(i); } });
+  if (!groups.size) throw new TranslateError('same');
+  const done = texts.slice();
+  let translated = 0, needsDownload = false;
+  for (const [l, idx] of groups) {
+    const r = await route(l, t);
+    if (r.state === 'unavailable') continue;
+    try {
+      const got = await serial(async () => {
+        let cur = idx.map(i => texts[i]);
+        for (const [a, b] of r.steps) cur = await lines(await translator(a, b), cur);
+        return cur;
+      });
+      idx.forEach((i, j) => { done[i] = got[j]; });
+      translated += idx.length;
+    } catch (err) {
+      const n = err?.name;
+      if (n === 'NotAllowedError' || n === 'InvalidStateError' || r.state !== 'available') { needsDownload = true; continue; }
+      throw new TranslateError('failed', `${n || 'Error'}${err?.message ? ': ' + String(err.message).slice(0, 100) : ''}`);
+    }
   }
+  if (needsDownload) throw new TranslateError('download', 'The language has to be downloaded first');
+  if (!translated) throw new TranslateError('unsupported', `${[...groups.keys()].join(', ')} to ${t} is not available in this browser`);
   const out = plan.map(parts => parts.map(([o, x, c]) => {
     const k = x.trim();
     const tt = at.has(k) ? (done[at.get(k)] || k).trim() : x;
     return o + (o || c ? tt : x.replace(k, tt)) + c;
   }).join('').replace(/\s+/g, ' ').trim());
-  if (sameShare(songLines, out) >= 0.6) throw new TranslateError('same');
+  // only the lines that were sent for translating count: lines already in the target stay the same on purpose
+  const sent = new Set([...groups.values()].flat().map(i => texts[i]));
+  const sentLines = songLines.map((l, i) => [l, out[i]]).filter(([l]) => [...sent].some(k => l.includes(k)));
+  if (sameShare(sentLines.map(x => x[0]), sentLines.map(x => x[1])) >= 0.6) throw new TranslateError('same');
   db.set('kv', key, out).catch(() => {});
   return out;
 }

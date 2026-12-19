@@ -2,6 +2,7 @@
 // A listen counts as a play after 30 seconds or half the song, whichever comes first (the rule Last.fm
 // uses, with a shorter floor); anything shorter is kept as a skip. Nothing leaves the device.
 import { db } from './db.js';
+import { splitArtists } from './library.js';
 
 const fold = s => (s || '').normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
 export const songKey = t => `${fold(t.artist)}|${fold(t.title)}`;
@@ -91,9 +92,11 @@ export function stats(all, period) {
   const clock = Array(24).fill(0), week = Array(7).fill(0);
   for (const e of list) { const d = new Date(e.start); clock[d.getHours()] += e.ms; week[(d.getDay() + 6) % 7] += e.ms; }
   // "new": first heard in this period, compared with everything before it
-  const before = new Set(all.filter(e => e.start < from && e.play).map(e => e.artist && fold(e.artist)));
+  // every artist of a song counts on their own ("A & B" is a play for A and for B)
+  const each = e => splitArtists(e.artist).map(n => ({ ...e, artist: n }));
+  const before = new Set(all.filter(e => e.start < from && e.play).flatMap(each).map(e => fold(e.artist)));
   const beforeSongs = new Set(all.filter(e => e.start < from && e.play).map(e => e.k));
-  const artists = new Set(plays.map(e => fold(e.artist)).filter(Boolean));
+  const artists = new Set(plays.flatMap(each).map(e => fold(e.artist)).filter(Boolean));
   const songs = new Set(plays.map(e => e.k));
   const decades = new Map();
   for (const e of list) if (e.year > 1900) { const d = Math.floor(e.year / 10) * 10; decades.set(d, (decades.get(d) || 0) + e.ms); }
@@ -107,7 +110,7 @@ export function stats(all, period) {
     songs: songs.size, artists: artists.size,
     newSongs: [...songs].filter(k => !beforeSongs.has(k)).length, newArtists: [...artists].filter(a => !before.has(a)).length,
     topSongs: top(list, e => e.k, e => ({ title: e.title, artist: e.artist, id: e.id, albumKey: e.albumKey })),
-    topArtists: top(list, e => fold(e.artist), e => ({ name: e.artist })),
+    topArtists: top(list.flatMap(each), e => fold(e.artist), e => ({ name: e.artist })),
     topAlbums: top(list, e => e.albumKey || fold(e.album), e => ({ album: e.album, artist: e.albumArtist, albumKey: e.albumKey })),
     clock, week, busiestDay,
     streak: streaks(all.map(e => dayOf(e.start))).current, bestStreak: streaks(days).best,
