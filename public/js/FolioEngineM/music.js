@@ -131,6 +131,11 @@ export function nativeRoot() {
   };
 }
 
+// The installed APK's version, { name, code } (code 0 for a development build)
+export async function appInfo() {
+  try { return await plugin().appInfo(); } catch { return { name: '', code: 0 }; }
+}
+
 // A short vibration (Android follows its own "Touch feedback" setting). kind: tap | confirm | reject | long
 let lastBuzz = 0;
 export function touchFeedback(kind = 'tap') {

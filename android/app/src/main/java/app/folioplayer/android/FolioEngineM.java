@@ -170,6 +170,32 @@ public class FolioEngineM extends Plugin {
         return v == null || "<unknown>".equals(v) ? "" : v.trim();
     }
 
+    /** Always awake: the screen stays on while Folio is in front (the window flag; it ends with the app). */
+    @PluginMethod
+    public void keepAwake(PluginCall call) {
+        boolean on = Boolean.TRUE.equals(call.getBoolean("on", false));
+        getActivity().runOnUiThread(() -> {
+            if (on) getActivity().getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else getActivity().getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        });
+        call.resolve();
+    }
+
+    /** The installed version (name and code), to tell whether a newer APK is out. */
+    @PluginMethod
+    public void appInfo(PluginCall call) {
+        JSObject r = new JSObject();
+        try {
+            android.content.pm.PackageInfo pi = getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0);
+            r.put("name", pi.versionName);
+            r.put("code", Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode);
+        } catch (Exception e) {
+            r.put("name", "");
+            r.put("code", 0);
+        }
+        call.resolve(r);
+    }
+
     /**
      * A short vibration. performHapticFeedback stayed silent on phones whose "Touch feedback" is off,
      * which is the default on many, so Folio uses the vibrator itself (VIBRATE, a normal permission).

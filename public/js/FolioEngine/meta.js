@@ -9,8 +9,8 @@ const ALL_EXT = { flac: 'audio/flac', mp3: 'audio/mpeg', m4a: 'audio/mp4', aac: 
 const probe = typeof Audio !== 'undefined' ? new Audio() : null;
 export const AUDIO_EXT = Object.keys(ALL_EXT).filter(e => !probe || e === 'm4a' || e === 'alac' || probe.canPlayType(ALL_EXT[e]) !== '');
 // Bumped when reading of a format improves: those files are read again on the next scan
-export const META_V = 3; // 3: Opus and Ogg tags over many pages, WAV tags
-export const REREAD = /\.(mp3|m4a|aac|alac|mp4|ogg|oga|opus|wav|wave)$/i;
+export const META_V = 4; // 3: Opus and Ogg tags over many pages, WAV tags. 4: FLAC behind an ID3 tag; Android fills gaps from MediaStore
+export const REREAD = /\.(flac|mp3|m4a|aac|alac|mp4|ogg|oga|opus|wav|wave)$/i;
 
 const ext = name => (name.split('.').pop() || '').toLowerCase();
 export const isAudio = name => AUDIO_EXT.includes(ext(name));

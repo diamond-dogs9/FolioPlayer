@@ -61,7 +61,13 @@ jobs:
           # newest published release (nightly or stable) that carries an APK; the page falls back to the Releases list
           tag=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '[.[] | select(.draft | not) | select(any(.assets[]; .name | endswith(".apk")))][0].tag_name // ""')
           if [[ -n "$tag" && ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]{1,2}|-nightly\.[0-9]{1,2})?$ ]]; then tag=""; fi
-          printf '{"tag":"%s"}\n' "$tag" > public/js/android.json
+          code=0
+          if [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-([0-9]+)|-nightly\.([0-9]+))?$ ]]; then
+            base=$(( (BASH_REMATCH[1] * 10000 + BASH_REMATCH[2] * 100 + BASH_REMATCH[3]) * 100 ))
+            if [ -n "${BASH_REMATCH[6]}" ]; then code=$(( base - 60 + BASH_REMATCH[6] )); else code=$(( base + ${BASH_REMATCH[5]:-1} )); fi
+          fi
+          # the same versionCode the release workflow gives the APK, so the app can tell it is behind
+          printf '{"tag":"%s","code":%d}\n' "$tag" "$code" > public/js/android.json
           echo "Android download: ${tag:-Releases list}"
       - name: Deploy hosting
         if: steps.setup.outputs.ready == 'true'
