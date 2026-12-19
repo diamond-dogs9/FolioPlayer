@@ -31,7 +31,7 @@ jobs:
           read -r tag version < <(node -e '
             const vm = require("vm"), fs = require("fs"), s = { self: {} };
             vm.runInNewContext(fs.readFileSync("public/js/version.js", "utf8"), s);
-            process.stdout.write((s.self.FOLIO_ANDROID_TAG || "-") + " " + s.self.FOLIO_VERSION);')
+            process.stdout.write((s.self.FOLIO_ANDROID_TAG || "-") + " " + s.self.FOLIO_VERSION + "\n");')
           if ! [[ "$tag" =~ ^v${version//./\\.}-nightly\.[0-9]{1,2}$ ]]; then
             echo "::error::FOLIO_ANDROID_TAG in version.js must be v$version-nightly.N (it is \"$tag\"). Set it in a pull request first."
             exit 1
