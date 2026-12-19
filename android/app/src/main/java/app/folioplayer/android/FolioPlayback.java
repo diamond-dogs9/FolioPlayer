@@ -205,6 +205,30 @@ public class FolioPlayback extends Plugin {
         });
     }
 
+    // The equaliser: { on, pre (linear), filters: [{ type, f, g, q }] }, worked out by the app exactly as for
+    // the browser. Only Folio itself calls this; the values are checked and bounded before use.
+    @PluginMethod
+    public void setEq(PluginCall call) {
+        boolean on = Boolean.TRUE.equals(call.getBoolean("on", false));
+        double pre = Math.max(0.01, Math.min(4.0, Args.dec(call, "pre", 1.0)));
+        com.getcapacitor.JSArray list = call.getArray("filters", new com.getcapacitor.JSArray());
+        java.util.ArrayList<FolioEq.Band> bands = new java.util.ArrayList<>();
+        for (int i = 0; i < Math.min(list.length(), 32); i++) {
+            org.json.JSONObject o = list.optJSONObject(i);
+            if (o == null) continue;
+            String type = o.optString("type", "peaking");
+            if (!java.util.Arrays.asList("peaking", "lowshelf", "highshelf", "lowpass", "highpass").contains(type)) continue;
+            double f = Math.max(10, Math.min(24000, o.optDouble("f", 1000)));
+            double g = Math.max(-30, Math.min(30, o.optDouble("g", 0)));
+            double q = o.optDouble("q", 1);
+            if (!Double.isFinite(f) || !Double.isFinite(g) || !Double.isFinite(q)) continue;
+            q = type.equals("lowpass") || type.equals("highpass") ? Math.max(-40, Math.min(40, q)) : Math.max(0.01, Math.min(40, q));
+            bands.add(new FolioEq.Band(type, f, g, q));
+        }
+        FolioEq.set(new FolioEq.Settings(on, pre, bands.toArray(new FolioEq.Band[0])));
+        call.resolve();
+    }
+
     @PluginMethod
     public void stop(PluginCall call) {
         withPlayer(call, p -> { p.stop(); p.clearMediaItems(); });

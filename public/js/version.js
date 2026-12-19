@@ -47,6 +47,8 @@ self.FOLIO_RELEASES = [
       'Android: after each new APK, Folio shows what changed on phones, once',
       'Lyrics: the soft copy of a line breaks onto the same lines as the line itself, so blurred lines no longer show as a double image. Only lines inside the lyrics window draw their blur, on every device',
       'Android: pulling Now Playing down closes it like Close and Back do; opening it, leaving Lyrics and changing theme are smoother; tablets rotate and use their height',
+      'Lyrics: a soft line that would break differently from the sharp one stays sharp, so there is never a double image; Latin letters are left out under lines already in Latin letters',
+      'Android: the equaliser, the same as on computers (presets, graphic, parametric, AutoEQ and Squiglink), in the phone\'s own player; Lyrics as a sheet with hold-and-drag to close; swipes from anywhere on Now Playing',
       'The download page always offers the newest APK, ranked by version rather than by the order GitHub lists releases',
       'Android nightly 3: Latin letters for Japanese lyrics (romaji) work; the dictionary comes with the app',
       'Android nightly 3: songs whose album picture was missing get it from the file itself, and one song without a picture no longer leaves its whole album without one',
@@ -444,6 +446,20 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '2.2.7-nightly.10',
+    date: '2026-12-19',
+    new: [
+      'The equaliser comes to Android, the same as on computers: presets, the ten-band graphic EQ, parametric filters, your own presets, and AutoEQ and Squiglink files. It runs in the phone\'s own player, so it keeps working with the screen off, with the same safety limiter',
+      'Lyrics are a sheet over Now Playing: they slide up to open and down to close. Hold anywhere on the lyrics for a moment, then drag down to close them; a quick drag still scrolls',
+      'Swipe up for Up next and down to close from anywhere on Now Playing, even over the waveform. The waveform only moves the song on a sideways slide or a tap',
+    ],
+    fixed: [
+      'Going back from Lyrics to Now Playing no longer rebuilds Now Playing: it was waiting underneath, so only the sheet moves',
+      'A soft (blurred) lyric line that would break onto different lines than the line itself now stays sharp instead of showing a double image',
+      'Latin letters are no longer shown under lines that are already in Latin letters',
+    ],
+  },
   {
     build: '2.2.7-nightly.9',
     date: '2026-12-19',

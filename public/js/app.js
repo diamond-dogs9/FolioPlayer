@@ -14,7 +14,7 @@ import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dic
 import { dropLyrics, undoDrop, hiddenList, unhide, allSaved, dropByKey } from './FolioEngine/lyrics.js';
 import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './FolioEngine/lyrics.js';
 import { LIMITS, PlaylistError, playlists, createPlaylist, renamePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistItem, deletePlaylist, setPlaylistImage, clearPlaylistImage, playlistImageUrl, playlistImageNow } from './FolioEngine/playlists.js';
-import { audio, ensure as ensureAudio, BANDS, BAND_LABELS, MAX_DB, PRESETS, GROUPS, setEq, usePreset, setBand, savePreset, deletePreset, presetName, setMode, setPeqBand, addPeqBand, removePeqBand, importEq, exportEq, curveNow, FREQS, PEQ_MAX, PEQ_TYPES, hasGain, setConcert, exportState, importState, VENUES, rates } from './FolioEngine/audio.js';
+import { audio, ensure as ensureAudio, BANDS, BAND_LABELS, MAX_DB, PRESETS, GROUPS, setEq, usePreset, setBand, savePreset, deletePreset, presetName, setMode, setPeqBand, addPeqBand, removePeqBand, importEq, exportEq, curveNow, FREQS, PEQ_MAX, PEQ_TYPES, hasGain, setConcert, exportState, importState, VENUES, rates, eqNow } from './FolioEngine/audio.js';
 import { NATIVE, touchFeedback, appInfo, watchPhoneMusic, phoneMusicSignature, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
 
 // ---------- motion: two named curves, no plugins ----------
@@ -2381,11 +2381,33 @@ function bindWave(w) {
     // on a moment also jumps there before letting go; a finger only jumps when it lifts.
     let dwell = 0, jumped = -1;
     const touch = e.pointerType !== 'mouse';
+    // A finger first shows where it is going: sideways seeks, up or down is a swipe for the page (Up next,
+    // close) and leaves the song alone. A tap without moving still jumps to that spot.
+    if (touch && isMobile.matches) {
+      const x0 = e.clientX, y0 = e.clientY;
+      const wait = ev => {
+        if (ev.pointerId !== e.pointerId) return;
+        const dx = ev.clientX - x0, dy = ev.clientY - y0;
+        if (Math.hypot(dx, dy) < 8) return;
+        stop();
+        if (Math.abs(dx) > Math.abs(dy)) begin(ev);
+      };
+      const tap = ev => { if (ev.pointerId !== e.pointerId) return; stop(); if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 8) { begin(ev); up(ev); } };
+      const stop = () => { w.removeEventListener('pointermove', wait); w.removeEventListener('pointerup', tap); w.removeEventListener('pointercancel', stop); };
+      w.addEventListener('pointermove', wait);
+      w.addEventListener('pointerup', tap);
+      w.addEventListener('pointercancel', stop);
+    }
     const rest = () => { clearTimeout(dwell); if (touch) return; dwell = setTimeout(() => { if (scrubTo == null || Math.abs(scrubTo - jumped) < 0.002) return; jumped = scrubTo; seek(scrubTo * player.duration()); sfx('soft'); }, 380); };
     const move = ev => { if (ev.pointerId !== e.pointerId) return; const r = w.getBoundingClientRect(); scrubTo = Math.max(0, Math.min(1, (ev.clientX - r.left) / r.width)); if (ev !== e) rest(); };
-    move(e);
-    kick();
-    w.setPointerCapture(e.pointerId);
+    function begin(ev) {
+      move(ev);
+      kick();
+      try { w.setPointerCapture(e.pointerId); } catch {}
+      w.addEventListener('pointermove', move);
+      w.addEventListener('pointerup', up);
+      w.addEventListener('pointercancel', cancel);
+    }
     const done = ev => { clearTimeout(dwell); w.removeEventListener('pointermove', move); w.removeEventListener('pointerup', up); w.removeEventListener('pointercancel', cancel); };
     const up = ev => {
       if (ev.pointerId !== e.pointerId) return;
@@ -2397,9 +2419,7 @@ function bindWave(w) {
       done();
     };
     const cancel = ev => { if (ev.pointerId !== e.pointerId) return; scrubTo = null; kick(); done(); };   // nothing moves if the press is taken away
-    w.addEventListener('pointermove', move);
-    w.addEventListener('pointerup', up);
-    w.addEventListener('pointercancel', cancel);
+    if (!(touch && isMobile.matches)) begin(e);
   });
   w.addEventListener('keydown', e => {
     if (e.key === 'ArrowRight') { seek(player.time() + 5); e.preventDefault(); e.stopPropagation(); kick(); }
@@ -2460,7 +2480,9 @@ function lyricsBody(ly, where) {
   const tr = settings.translate && ly && effTarget() ? trCache.get(trKey()) : null;
   const words = settings.imLyrics && ly?.synced ? imTimes() : null;
   const oText = (l, i) => words?.[i] ? words[i].map((w, j) => `<span class="wd" data-w="${j}">${esc(w.text)}</span>${esc(w.tail)}`).join('') : esc(l.text);
-  const line = (l, i) => `<span class="o">${oText(l, i)}</span>${rm?.[i] ? `<span class="rm">${esc(rm[i])}</span>` : ''}${tr?.[i] && tr[i] !== l.text ? `<span class="tl">${esc(tr[i])}</span>` : ''}`;
+  // Latin letters only where they differ from the line (an English line in a Japanese song needs none)
+  const same = (a, b) => String(a).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '') === String(b).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  const line = (l, i) => `<span class="o">${oText(l, i)}</span>${rm?.[i] && !same(rm[i], l.text) ? `<span class="rm">${esc(rm[i])}</span>` : ''}${tr?.[i] && tr[i] !== l.text ? `<span class="tl">${esc(tr[i])}</span>` : ''}`;
   const find = where === 'stage' ? `<button class="btn ghost sm" data-s="find">${icon.search()}Find lyrics</button>` : '';
   if (!ly && lyr.lsrc?.hidden) return `<div class="none"><h2 class="s">Lyrics removed</h2><p>Folio Engine will not look for them again on its own. Find lyrics brings them back.</p>${find}</div>`;
   if (!ly) return where === 'stage'
@@ -2605,6 +2627,7 @@ function openStage(mode = 'now') {
   stage = { el, mode, track: t };
   lyrFor(t);
   stageGestures(el);
+  sheetHold(el);
   lyricScrolling(el);
   holdToStop(el);
   setImmersive(settings.immersive, true);
@@ -3038,7 +3061,8 @@ function lyricButtons() {
   for (const b of lyrBtns('latin')) { b.hidden = !(showRow(b) && needLatin()); pressed(b, settings.latin !== false); }
   // on phones the song's name sits right under the bar: it keeps clear of the row hanging there
   // on phones what sits right under the bar moves down by the height of the row hanging there
-  requestAnimationFrame(() => { for (const r of [stage?.el, concertUI?.el]) { const hg = r && $('.hang', r); if (hg) r.style.setProperty('--hangh', `${hg.offsetHeight ? hg.offsetHeight + 8 : 0}px`); } });
+  // (written only when it changes: writing it every time made the browser lay the stage out twice in one frame)
+  requestAnimationFrame(() => { for (const r of [stage?.el, concertUI?.el]) { const hg = r && $('.hang', r); if (!hg) continue; const v = `${hg.offsetHeight ? hg.offsetHeight + 8 : 0}px`; if (r._hangh !== v) { r._hangh = v; r.style.setProperty('--hangh', v); } } });
 }
 
 async function runTranslation(fromClick) {
@@ -3169,6 +3193,7 @@ function swapPane({ travel = true } = {}) {
   const pane = document.createElement('div');
   pane.className = 'pane';
   pane.innerHTML = stageInner(stage.mode);
+  if (old.classList.contains('sheet')) pane.classList.add('sheet');
   old.classList.add('out');
   old.inert = true;
   content.appendChild(pane);
@@ -3214,7 +3239,95 @@ function switchStage(mode) {
   $('[data-s="mode"]', stage.el).classList.toggle('on', mode === 'lyrics');
   lyricButtons();
   if (mode === 'lyrics' && settings.translate) { ensureRoman(); runTranslation(false); }
-  swapPane();
+  if (isMobile.matches) sheetTo(mode); else swapPane();
+}
+
+// Phones: Lyrics are a sheet over Now Playing. Opening slides it up; closing slides it down and shows the
+// Now Playing that waited underneath, already built, so nothing is rebuilt and only one layer moves.
+function sheetTo(mode) {
+  stage.intro?.progress(1);
+  landFlights();
+  const content = $('.content', stage.el);
+  $$('.pane.out', content).forEach(p => { gsap.killTweensOf(p); p.remove(); });
+  if (mode === 'lyrics') {
+    const under = stage.pane;
+    const sheet = document.createElement('div');
+    sheet.className = 'pane sheet';
+    sheet.innerHTML = stageInner('lyrics');
+    content.appendChild(sheet);
+    under._track = stage.track.id;
+    under.inert = true;
+    stage.under = under;
+    stage.pane = sheet;
+    wireStage(false);
+    gsap.fromTo(sheet, { yPercent: 100 }, { yPercent: 0, duration: 0.5, ease: 'cozy',
+      // fully covered: Now Playing is not drawn at all until the sheet moves again
+      onComplete: () => { if (stage?.under === under) under.style.visibility = 'hidden'; } });
+    return;
+  }
+  const sheet = stage.pane;
+  sheet.classList.add('sheet');
+  let under = stage.under;
+  if (!under || !under.isConnected || under._track !== stage.track.id) {
+    // opened straight into Lyrics, or the song changed meanwhile: build Now Playing underneath first
+    under?.remove();
+    under = document.createElement('div');
+    under.className = 'pane';
+    under.innerHTML = stageInner('now');
+    content.insertBefore(under, sheet);
+    stage.pane = under;
+    wireStage(false);
+  } else {
+    stage.pane = under;
+    paintModes();
+  }
+  under.style.visibility = '';
+  under.inert = false;
+  stage.under = null;
+  sheet.inert = true;
+  gsap.to(sheet, { yPercent: 100, duration: 0.42, ease: 'power2.inOut', overwrite: true, onComplete: () => sheet.remove() });
+  paint();
+}
+
+// Phones: hold anywhere on the Lyrics sheet, then drag it down to close it. A plain drag still scrolls the
+// lyrics and a tap still jumps to a line; only a finger that rests first (a quarter of a second) takes the sheet.
+const SHEET_HOLD = 260;
+function sheetHold(el) {
+  let st = null;
+  el.addEventListener('pointerdown', e => {
+    if (!isMobile.matches || e.pointerType === 'mouse' || stage?.mode !== 'lyrics' || !stage.pane?.classList.contains('sheet') && !stage.pane?.querySelector('.lyrics')) return;
+    if (!e.target.closest('.content') || e.target.closest('input, textarea')) return;
+    st = { id: e.pointerId, x: e.clientX, y: e.clientY, t: 0, on: false, last: e.clientY, lt: performance.now(), v: 0 };
+    st.timer = setTimeout(() => {
+      if (!st) return;
+      st.on = true;
+      stage.held = true;
+      feel('long');
+      try { el.setPointerCapture(st.id); } catch {}
+    }, SHEET_HOLD);
+  }, true);
+  el.addEventListener('pointermove', e => {
+    if (!st || e.pointerId !== st.id) return;
+    if (!st.on) { if (Math.hypot(e.clientX - st.x, e.clientY - st.y) > 5) { clearTimeout(st.timer); st = null; } return; }
+    const now = performance.now();
+    st.v = (e.clientY - st.last) / Math.max(1, now - st.lt) * 1000; st.last = e.clientY; st.lt = now;
+    const p = stage?.pane;
+    if (p) { p.classList.add('sheet'); if (stage.under) stage.under.style.visibility = ''; gsap.set(p, { y: Math.max(0, e.clientY - st.y) }); }
+    e.stopPropagation();
+  }, true);
+  const end = e => {
+    if (!st || e.pointerId !== st.id) return;
+    clearTimeout(st.timer);
+    const s0 = st; st = null;
+    if (!s0.on) return;
+    stage.el.dataset.dragged = Date.now();   // the lift is not a tap on a line
+    setTimeout(() => { if (stage) stage.held = false; }, 0);
+    const dy = e.clientY - s0.y, p = stage?.pane;
+    if (dy > 110 || s0.v > 700) requestClose();
+    else if (p) gsap.to(p, { y: 0, duration: 0.45, ease: 'cozy', onComplete: () => { if (stage?.under && stage.mode === 'lyrics') stage.under.style.visibility = 'hidden'; } });
+  };
+  el.addEventListener('pointerup', end, true);
+  el.addEventListener('pointercancel', end, true);
 }
 
 function refreshStageTrack() {
@@ -3258,7 +3371,15 @@ let concertUI = null;
 let audioSaveTimer = 0;
 const venueName = id => VENUES.find(v => v.id === id)?.name || '';
 
+// Android: every change of the equaliser goes to the phone's player, at most once a frame
+let eqSendQueued = false;
+function sendEq() {
+  if (!NATIVE || eqSendQueued) return;
+  eqSendQueued = true;
+  requestAnimationFrame(() => { eqSendQueued = false; window.Capacitor?.Plugins?.FolioPlayback?.setEq?.(eqNow()).catch(() => {}); });
+}
 audio.addEventListener('change', () => {
+  sendEq();
   settings.audio = exportState();
   clearTimeout(audioSaveTimer);
   audioSaveTimer = setTimeout(saveSettings, 300);
@@ -3351,7 +3472,7 @@ function openConcert() {
   if (!t) { toast('Play a song first, then open ImConcert'); return; }
   if (concertUI) return;
   if (!audio.state.concert) setConcert(settings.concertLast || 'hall');
-  ensureAudio();
+  if (!NATIVE) ensureAudio();
   const el = document.createElement('div');
   el.className = 'concert';
   el.innerHTML = concertHTML();
@@ -3526,8 +3647,8 @@ const yd = (y, h) => (h / 2 - y) / (h / 2) * CURVE_DB;
 const hzText = f => (f >= 1000 ? `${+(f / 1000).toFixed(f >= 10000 ? 1 : 2)}k` : `${Math.round(f)}`);
 
 function openEq() {
-  if (eqUI || NATIVE) return;
-  ensureAudio();
+  if (eqUI) return;
+  if (!NATIVE) ensureAudio();
   const p = panel(`<div class="eyebrow">FolioAudio</div>
     <div class="eqhead"><h2 class="s">Equaliser</h2><div class="eqhbtns"><button class="btn ghost sm" data-eqpara aria-pressed="false">Parametric</button><button class="btn ghost sm" data-eqon></button></div></div>
     <div class="eqcurve"><svg data-curve aria-hidden="true"></svg><div class="eqaxis num">${[20, 100, 1000, 10000, 20000].map(f => `<span style="left:${(Math.log(f / 20) / Math.log(1000) * 100).toFixed(2)}%">${hzText(f)}</span>`).join('')}</div></div>
@@ -3787,7 +3908,9 @@ function engineModules() {
       <div class="set"><div class="grow"><div class="t">Player</div><div class="m">Android's own player: keeps going with the screen off, with controls in the notification and on the lock screen</div></div></div>
       <div class="set"><div class="grow"><div class="t">Check for updates</div><div class="m">Once a day Folio asks folioplayer.web.app which Android build is newest, and tells you when yours is behind. Nothing about you is sent</div></div>${toggleBtn('updateCheck', settings.updateCheck !== false)}</div>
       <div class="set"><div class="grow"><div class="t">Vibration</div><div class="m">A light tap when you press, a firmer one when you hold</div></div>${toggleBtn('haptics', settings.haptics !== false)}</div>
-      <div class="set"><div class="grow"><div class="t">Equaliser and ImConcert</div><div class="m">On computers for now. They come to Android in a later version</div></div></div>`) :
+      <div class="set"><div class="grow"><div class="t">Equaliser</div><div class="m" data-eqline>${esc(eqLine())}</div></div><button class="btn ghost sm" data-aud="eqtoggle" data-eqtgl>${audio.state.eqOn ? 'On' : 'Off'}</button><button class="btn ghost sm" data-aud="eq">Open</button></div>
+      <div class="set"><div class="grow"><div class="t">Safety limiter</div><div class="m">Comes on with the EQ and keeps peaks under −1 dB. With the EQ off, nothing touches the sound</div></div></div>
+      <div class="set"><div class="grow"><div class="t">ImConcert</div><div class="m">On computers for now. It comes to Android in a later version</div></div></div>`) :
     engModule('audio', 'FolioAudio', 'Formats, equaliser and the safety limiter', `
       <div class="set"><div class="grow"><div class="t">Equaliser</div><div class="m" data-eqline>${esc(eqLine())}</div></div><button class="btn ghost sm" data-aud="eqtoggle" data-eqtgl>${audio.state.eqOn ? 'On' : 'Off'}</button><button class="btn ghost sm" data-aud="eq">Open</button></div>
       <div class="set"><div class="grow"><div class="t">Formats</div><div class="m">${esc(playableFormats())} in this browser</div></div></div>
@@ -3919,7 +4042,7 @@ function lineTo(el, o, b, sc, c, dur) {
 // so only those draw their soft copy
 function softWindow(vp, ...ys) {
   const list = vp.firstElementChild, lines = list?.children;
-  if (!SOFT_LYRICS || !lines?.length || !lines[0].lastElementChild?.classList.contains('bl')) return;
+  if (!SOFT_LYRICS || !lines?.length || !(list._soft ??= !!list.querySelector('.bl'))) return;
   const v = lv(vp), h = vp.clientHeight || 0;
   // a jump further than the window: only where it lands (the lines rushing past are dim and brief)
   if (ys.length > 1 && Math.abs(ys[0] - ys[1]) > h) ys = [ys[ys.length - 1]];
@@ -3929,12 +4052,21 @@ function softWindow(vp, ...ys) {
   const b = find(l => l.offsetTop >= bot) - 1;
   if (v.va === a && v.vb === b) return;
   const pa = v.va ?? 0, pb = v.vb ?? lines.length - 1;
+  const fresh = [];
   for (let i = Math.min(a, pa); i <= Math.max(b, pb) && i < lines.length; i++) {
     if (i < 0) continue;
     const on = i >= a && i <= b;
-    if (lines[i]._vis !== on) { lines[i]._vis = on; lines[i].classList.toggle('vis', on); }
+    if (lines[i]._vis !== on) { lines[i]._vis = on; lines[i].classList.toggle('vis', on); if (on && !lines[i]._fit) fresh.push(lines[i]); }
   }
   v.va = a; v.vb = b;
+  // The soft copy must break onto exactly the same lines as the line itself, or it shows as a second,
+  // offset image of the words. Checked once per line when it first comes into view (one read for all of
+  // them); a copy that does not match is removed, and that line simply stays sharp.
+  if (fresh.length) {
+    // the words' own boxes (.o, Latin letters, translation) are compared; the soft copy's outer box also holds the line's padding
+    const h = fresh.map(l => [l.firstElementChild.scrollHeight, l.lastElementChild.scrollHeight - (parseFloat(getComputedStyle(l).paddingTop) || 0) - (parseFloat(getComputedStyle(l).paddingBottom) || 0)]);
+    fresh.forEach((l, k) => { l._fit = true; if (Math.abs(h[k][0] - h[k][1]) > 1) { l.lastElementChild.remove(); l.firstElementChild.style.transition = 'none'; l.firstElementChild.style.opacity = '1'; } });
+  }
 }
 function paintBack(vp) {
   const v = lv(vp), b = vp.parentElement?.querySelector('[data-lback]');
@@ -4037,6 +4169,7 @@ function lyricScrolling(root) {
   }, { passive: false });
   root.addEventListener('pointerdown', e => {
     if (e.pointerType === 'mouse') return;
+    if (stage?.held) return;
     const vp = e.target.closest('.viewport');
     if (!vp || !lyr.lyrics?.synced || !vp.firstElementChild) return;
     const v = lv(vp), list = vp.firstElementChild;
@@ -4046,6 +4179,7 @@ function lyricScrolling(root) {
     v.dragged = false;
     const move = ev => {
       if (ev.pointerId !== e.pointerId) return;
+      if (stage?.held && !moved) return;   // the finger rested first: it is lifting the sheet, not scrolling
       const d = ev.clientY - p0;
       if (!moved && Math.abs(d) < 6) return;
       if (!moved) { moved = true; v.dragged = true; letGo(vp); }
@@ -4099,16 +4233,21 @@ window.addEventListener('resize', () => {
 // ---------- phone gestures on the stage ----------
 // Pull down: Lyrics back to Now Playing, Now Playing closed. Swipe the artwork sideways: next or previous.
 function stageGestures(el) {
-  const zone = t => t.closest('.top, .np, .lhead') && !t.closest('button, .wave, a, .tags');
-  let artX = false;
+  // Now Playing: a swipe up or down works from anywhere, buttons and the waveform included (the waveform
+  // only seeks on a sideways drag, so an upward swipe over it never moves the song). Lyrics: the header.
+  const zone = t => (stage?.mode === 'now' ? t.closest('.top, .np') : t.closest('.top, .lhead')) && !t.closest('input, textarea, .tags');
+  let artX = false, sheet = null;
   drag(el, {
     filter: e => isMobile.matches && zone(e.target),
     onStart: (axis, target) => {
       artX = axis === 'x' && !!target.closest('.np .art') && stage?.mode === 'now';
+      // the Lyrics header drags the sheet itself, as the long-press drag does
+      sheet = axis === 'y' && stage?.mode === 'lyrics' ? stage.pane : null;
       return axis === 'y' || artX;
     },
     onMove: (dx, dy, axis) => {
       if (artX) gsap.set($('.np .art', stage.pane), { x: dx * 0.7, rotation: dx * 0.01 });
+      else if (sheet) { sheet.classList.add('sheet'); if (stage.under) stage.under.style.visibility = ''; gsap.set(sheet, { y: Math.max(0, dy) }); }
       else gsap.set(el, { y: dy > 0 ? dy : stage?.mode === 'now' ? dy * 0.12 : 0 }); // upward: a small give, then Up next
     },
     onEnd: (dx, dy, axis, vx, vy) => {
@@ -4121,6 +4260,12 @@ function stageGestures(el) {
         return;
       }
       if (stage?.mode === 'now' && (dy < -90 || vy < -700)) { gsap.to(el, { y: 0, duration: 0.5 }); sfx('open'); openQueue(); return; }
+      if (sheet) {
+        const p = sheet; sheet = null;
+        if (dy > 110 || vy > 700) requestClose();
+        else gsap.to(p, { y: 0, duration: 0.45, ease: 'cozy', onComplete: () => { if (stage?.under && stage.mode === 'lyrics') stage.under.style.visibility = 'hidden'; } });
+        return;
+      }
       if (dy > 120 || vy > 800) {
         if (stage?.mode === 'lyrics') { gsap.to(el, { y: 0, duration: 0.5 }); requestClose(); }
         else { if (stage) stage.dragClose = true; requestClose(); }
@@ -4590,7 +4735,9 @@ async function boot() {
   if (settings.awake) keepAwake();
   setOption('replaygain', settings.replaygain);
   setOption('gapless', settings.gapless);
-  if (!NATIVE) importState(settings.audio); // Android: no EQ or ImConcert yet
+  // Android: the equaliser runs in the phone's own player (ImConcert stays on computers for now)
+  importState(NATIVE ? { ...(settings.audio || {}), concert: null } : settings.audio);
+  if (NATIVE) sendEq();
   if (installed()) return startApp();
   renderLanding();
   readyResolve();
