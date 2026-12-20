@@ -379,7 +379,16 @@ function hydrateCovers(root = document) {
 
 // ---------- toast ----------
 let toastEl = null;
+// A new note waits until the one showing has been up long enough to read (half its time, at least
+// 2.5 s), then takes its place. Notes in a row are shown one after another, none lost.
+let toastShown = 0, toastNeed = 0, toastQueue = [], toastTimer = 0;
 function toast(msg, action, fn) {
+  const wait = toastEl?.isConnected ? toastShown + toastNeed - performance.now() : 0;
+  if (wait > 0) {
+    toastQueue.push([msg, action, fn]);
+    if (!toastTimer) toastTimer = setTimeout(() => { toastTimer = 0; const next = toastQueue.shift(); if (next) { toastEl?.remove(); toastEl = null; toast(...next); } }, wait);
+    return;
+  }
   toastEl?.remove();
   const el = document.createElement('div');
   el.className = 'toast';
@@ -389,7 +398,10 @@ function toast(msg, action, fn) {
   document.body.appendChild(el);
   toastEl = el;
   gsap.fromTo(el, { autoAlpha: 0, y: 12 }, { autoAlpha: 1, y: 0, duration: 0.6 });
-  setTimeout(hide, action ? 7000 : 3800);
+  // long notes stay longer, so they can be read to the end (about 60 ms a letter, 3.8 to 11 s)
+  const life = Math.max(action ? 7000 : 3800, Math.min(11000, msg.length * 60));
+  toastShown = performance.now(); toastNeed = Math.max(2500, life / 2);
+  setTimeout(() => { hide(); if (toastQueue.length && !toastTimer) { const next = toastQueue.shift(); setTimeout(() => toast(...next), 450); } }, life);
 }
 
 // ---------- what's new ----------
@@ -707,8 +719,8 @@ async function folderSetup(root) {
     <div class="s brand">FolioPlayer</div>
     <h1 class="s">Which folders hold your music?</h1>
     <p class="sub">${plural(tree.n, 'song')} found. Leave out what is not music, like voice notes or downloads. Leaving a folder out leaves out everything inside it. You can change this later in Settings.</p>
-    <div class="flist" data-flist>${folderRows()}</div>
-    <button class="btn" data-setupgo>Continue</button>`;
+    <button class="btn" data-setupgo>Continue</button>
+    <div class="flist" data-flist>${folderRows()}</div>`;
   box.innerHTML = draw();
   gsap.from(box.children, { autoAlpha: 0, y: 12, stagger: 0.05, duration: 0.7 });
   return await new Promise(res => {
@@ -3276,8 +3288,45 @@ async function ensureRoman() {
   if (lyr.track?.id === t.id) redrawLyrics();
 }
 
+// Lyrics changed in place (Latin letters or a translation arrived, the language was recognised):
+// only what changed is rewritten, each line keeps its place, look and motion, and the window glides
+// to the sung line if the lines grew. Fading the whole column out and in looked like a short reload.
+function updateLyricsInPlace(col) {
+  const tmp = document.createElement('div');
+  tmp.innerHTML = lyricsCol(stage.track, lyr.lyrics);
+  const oldList = $('.viewport .list', col), newList = $('.viewport .list', tmp);
+  if (!oldList || !newList || oldList.children.length !== newList.children.length || tmp.children.length !== col.children.length) return false;
+  [...tmp.children].forEach((n, i) => {
+    const o = col.children[i];
+    if (o.classList.contains('lvwrap') || o.outerHTML === n.outerHTML) return;
+    o.replaceWith(n);
+    hydrateCovers(n);
+  });
+  let grew = false;
+  for (let i = 0; i < oldList.children.length; i++) {
+    const o = oldList.children[i], n = newList.children[i];
+    if (o.innerHTML === n.innerHTML) continue;
+    const h = o.offsetHeight;
+    // the sharp copy and the soft copy keep the opacity the line had
+    const op = [...o.children].map(c => c.style.opacity);
+    o.innerHTML = n.innerHTML;
+    [...o.children].forEach((c, k) => { c.style.transition = 'none'; if (op[k] != null) c.style.opacity = op[k]; });
+    o._fit = false; o._vis = false; o.classList.remove('vis');
+    if (o.offsetHeight !== h) grew = true;
+  }
+  const vp = $('.viewport', col), v = vp && lv(vp);
+  if (v) {
+    oldList._soft = undefined;
+    v.va = v.vb = undefined;
+    if (grew) v.idx = -2;      // glides to the sung line at its new place
+    softWindow(vp, v.y);
+  }
+  paintLyrics(player.time());
+  return true;
+}
 function redrawLyrics() {
-  const col = stage?.mode === 'lyrics' && $('.lyrics .col', stage.pane);
+  let col = stage?.mode === 'lyrics' && $('.lyrics .col', stage.pane);
+  if (col && stage.track && updateLyricsInPlace(col)) col = null;
   if (col) {
     gsap.to(col, {
       autoAlpha: 0, duration: 0.25, ease: 'drift', overwrite: true, onComplete: () => {
@@ -3539,8 +3588,40 @@ const setTr = (status, msg = '') => {
 // when a language has finished downloading, the song is translated with it right away (on the phone the
 // first press used to stop at the download, and Translate had to be turned off and on again)
 let trAgain = 0;
+// A language download is said out loud with a note when it starts and when it ends: the phone's own
+// download notice is easy to miss. ML Kit reports no percentage, so the phone shows how many megabytes
+// have arrived instead, read from its model folder.
+const langName = c => { try { return new Intl.DisplayNames(['en'], { type: 'language' }).of(base(c)); } catch { return c; } };
+let trDl = null, trDlCount = 0;   // downloads running now (a song can need two: into English, then onward)
+function trDownloadWatch(on) {
+  const P = window.Capacitor?.Plugins?.FolioTranslate;
+  trDlCount = Math.max(0, trDlCount + (on ? 1 : -1));
+  if (on && !trDl) {
+    const pair = `${langName(lyr.src || 'en')} and ${langName(effTarget() || 'en')}`;
+    trDl = { pair, base: null, mb: 0, timer: 0 };
+    toast(`Downloading ${pair} for translation. This happens once per language (about 30 MB each); after that it works offline`);
+    const poll = async () => {
+      if (!trDl || !P?.downloadedBytes) return;
+      try {
+        const { bytes } = await P.downloadedBytes();
+        if (trDl.base == null) trDl.base = bytes;
+        trDl.mb = Math.max(0, Math.round((bytes - trDl.base) / 1048576));
+        lyricButtons();
+      } catch { /* no number, the label says Downloading */ }
+      if (trDl) trDl.timer = setTimeout(poll, 700);
+    };
+    poll();
+  } else if (!on && trDl && !trDlCount) {
+    clearTimeout(trDl.timer);
+    const pair = trDl.pair;
+    trDl = null;
+    sfx('done');
+    toast(`${pair} downloaded. Translating now`);
+  }
+}
 const onTrProgress = loaded => {
   lyr.tr = { ...lyr.tr, status: 'progress', pct: loaded };
+  if (NATIVE) trDownloadWatch(loaded < 1);
   lyricButtons();
   if (loaded >= 1) { clearTimeout(trAgain); trAgain = setTimeout(() => { if (settings.translate && effTarget() && !trCache.has(trKey())) runTranslation(true); }, 120); }
 };
@@ -3563,7 +3644,7 @@ function lyricButtons() {
   for (const b of lyrBtns('tr')) {
     b.hidden = !(shownIn(b.closest('.stage, .concert')) && lyr.lyrics && words);
     const busy = st === 'busy' || romanLoading;
-    $('.lbl', b).textContent = 'Translate' + (!settings.translate ? '' : st === 'progress' ? ` ${Math.round((lyr.tr.pct || 0) * 100)}%` : busy ? ' ·' : st === 'download' ? ' ↓' : st === 'error' ? ' !' : '');
+    $('.lbl', b).textContent = 'Translate' + (!settings.translate ? '' : trDl ? (trDl.mb ? ` · ${trDl.mb} MB` : ' · downloading') : st === 'progress' ? ` ${Math.round((lyr.tr.pct || 0) * 100)}%` : busy ? ' ·' : st === 'download' ? ' ↓' : st === 'error' ? ' !' : '');
     b.title = !settings.translate ? 'Press to translate · hold to turn off'
       : st === 'download' ? `Press to download ${TARGETS[effTarget()] || 'the language'} (once) · hold to turn off`
       : st === 'error' ? `${lyr.tr.msg || 'Translation failed'} · press to try again · hold to turn off`

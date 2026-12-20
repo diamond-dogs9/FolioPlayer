@@ -28,6 +28,8 @@ async def test_setup(t):
     p = await first_run(t)
     p.check(await p.has('[data-setupgo]'), 'the folder setup comes first')
     p.check(await p.js("window.__folio?.lib?.tracks?.size || 0") == 0, 'nothing is read yet')
+    above = await p.js("(()=>{const b=document.querySelector('[data-setupgo]').getBoundingClientRect(),l=document.querySelector('.fsetup .flist').getBoundingClientRect();return b.bottom<=l.top})()")
+    p.check(above, 'Continue sits above the folder list, so a long list cannot push it away')
     rows = await p.js("[...document.querySelectorAll('.fsetup .frow .fp')].map(e=>e.textContent)")
     p.check('Album B' in rows, 'the folders inside Music are shown', rows)
     await p.js("[...document.querySelectorAll('.fsetup .frow')].find(r=>r.querySelector('.fp').textContent==='Album B').querySelector('[data-exclude]').click()"); await p.wait(300)

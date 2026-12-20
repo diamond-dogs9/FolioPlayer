@@ -16,12 +16,15 @@ export function installTranslator() {
       try { return (await P.availability({ source: sourceLanguage, target: targetLanguage })).state; } catch { return 'unavailable'; }
     },
     async create({ sourceLanguage, targetLanguage, monitor } = {}) {
-      // the model has no progress to report: the start and the end are told, as the browser's would
+      // the model has no progress to report: the start and the end of a real download are told, as the
+      // browser's would; a language already on the phone reports nothing
       const target = new EventTarget();
       try { monitor?.(target); } catch { /* the page's own listener */ }
-      target.dispatchEvent(Object.assign(new Event('downloadprogress'), { loaded: 0 }));
+      let need = true;
+      try { need = (await P.availability({ source: sourceLanguage, target: targetLanguage })).state !== 'available'; } catch { /* assume it downloads */ }
+      if (need) target.dispatchEvent(Object.assign(new Event('downloadprogress'), { loaded: 0 }));
       await P.prepare({ source: sourceLanguage, target: targetLanguage });
-      target.dispatchEvent(Object.assign(new Event('downloadprogress'), { loaded: 1 }));
+      if (need) target.dispatchEvent(Object.assign(new Event('downloadprogress'), { loaded: 1 }));
       return {
         async translate(text) { return (await P.translate({ source: sourceLanguage, target: targetLanguage, text: String(text) })).text; },
         destroy() {},
