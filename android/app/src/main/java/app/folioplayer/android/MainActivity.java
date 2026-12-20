@@ -12,6 +12,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(FolioPlayback.class);
         registerPlugin(FolioTranslate.class);
         registerPlugin(FolioFrames.class);
+        registerPlugin(FolioStorage.class);
         super.onCreate(savedInstanceState);
         // Phones stay upright; tablets (600 dp and wider) turn with the screen, where both layouts fit
         // (newer Android ignores an upright-only app on large screens anyway and letterboxes it)

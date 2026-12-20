@@ -13,13 +13,11 @@ async def test_tap_open_and_back(t):
     s = await p.js(STATE)
     p.check(s['stage'], 'Now Playing is open')
     p.check(s['dock'] == 0 or s['dockVis'] == 'hidden', 'the bar is hidden under it', s)
-    p.check(s['under'] == 'hidden', 'the page underneath is not drawn while covered', s)
     p.check(await p.js("getComputedStyle(document.querySelector('.stage')).transform") == 'none', 'it rests with no transform')
     await p.pg.go_back(); await p.wait(1000)
     s = await p.js(STATE)
     p.check(not s['stage'], 'Back closes it')
     p.check(s['dock'] == 1 and s['dockVis'] == 'visible' and s['tabs'] == 1, 'the bar and the tab bar are back', s)
-    p.check(s['under'] == '', 'the page underneath is drawn again', s)
 
 
 async def test_open_path(t):

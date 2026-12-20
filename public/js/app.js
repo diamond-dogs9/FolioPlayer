@@ -24,6 +24,10 @@ installTranslator();   // Android: the phone's translator, before anything asks 
 const gsap = window.gsap;
 gsap.registerEase('cozy', gsap.parseEase('power3.out'));     // long, unhurried settle
 gsap.registerEase('drift', gsap.parseEase('power2.out'));    // things leaving go at once, then settle
+// Start a motion once the page has drawn what it just built (two frames later). On Android the
+// WebView drops frames while its page is busy, so building first and moving after keeps the motion
+// itself clean; the wait is about 15-35 ms.
+const afterPaint = fn => requestAnimationFrame(() => requestAnimationFrame(fn));
 // the same curves for the browser's own animations (Web Animations), which run on the compositor
 const CSS_EASE = { cozy: 'cubic-bezier(.215, .61, .355, 1)', drift: 'cubic-bezier(.25, .46, .45, .94)', 'power2.inOut': 'cubic-bezier(.455, .03, .515, .955)', 'power2.in': 'cubic-bezier(.55, .085, .68, .53)' };
 gsap.defaults({ ease: 'cozy', duration: 0.8 });
@@ -1518,6 +1522,18 @@ function folderRows() {
 
 // Settings: one card per subject. Language opens a page of its own.
 const sgroup = (title, rows, note = '') => `<section class="sgroup" data-in><h2 class="sh">${title}</h2>${note ? `<p class="snote">${note}</p>` : ''}<div class="sbody">${rows}</div></section>`;
+// Settings › Other › Storage (Android): what FolioPlayer keeps on the phone, folder by folder
+let storageInfo = null;
+const mb = b => `${(b / 1048576).toFixed(b < 10485760 ? 1 : 0)} MB`;
+const storageName = p => {
+  const known = [[/^cache\/WebView/i, 'WebView cache'], [/IndexedDB/i, 'Library data (covers, lyrics, levels)'], [/mlkit|translate/i, 'Translation languages'],
+    [/^cache\//, 'Cache'], [/^app_webview\//, 'WebView data'], [/^code_cache/, 'Code cache'], [/^files\//, 'Files'], [/^no_backup\//, 'Kept, not backed up']];
+  const k = known.find(([re]) => re.test(p));
+  return k ? `${k[1]} · ${p.replace(/\/$/, '')}` : p.replace(/\/$/, '');
+};
+const storageRow = () => `<div class="set fstore"><div class="grow"><div class="t">Storage</div><div class="m">${storageInfo ? `${mb(storageInfo.total)} in FolioPlayer's own folder, ${mb(storageInfo.cache)} of it cache. Your music is not counted: it stays where it is` : "What FolioPlayer keeps on this phone, folder by folder. Your music is not counted"}</div>
+  ${storageInfo ? `<div class="fmlist mo">${storageInfo.folders.slice(0, 14).map(f => `<div>${esc(mb(f.bytes))} · ${esc(storageName(f.path))}</div>`).join('')}</div>
+  <div class="fmbtns"><button class="btn ghost sm" data-st="copy">Copy</button></div>` : ''}</div><button class="btn ghost sm" data-st="check">${storageInfo ? 'Check again' : 'Check'}</button></div>`;
 // Settings › Other › Frame meter: for testing how smooth the motions are on this phone
 const frameMeterRow = () => `<div class="set fmeter"><div class="grow"><div class="t">Frame meter</div><div class="m">Measures every opening and closing of Now Playing, ImConcert, Lyrics, Up next and Info, as the screen shows it. For testing; it stays off when FolioPlayer restarts</div>
   ${meter.on ? `<div class="fmlist mo">${frameResults.length ? frameResults.slice(0, 12).map(r => `<div>${esc(frameLine(r))}</div>`).join('') : '<div>Open and close things, then come back here</div>'}</div>
@@ -1566,7 +1582,7 @@ function viewSettings(sub) {
       ${NATIVE ? `<div class="set"><div class="grow"><div class="t">Vibration</div><div class="m">A light tap when you press, a firmer one when you hold</div></div>${toggleBtn('haptics', settings.haptics !== false)}</div>` : ''}
       ${navBarRow()}
       <div class="set"><div class="grow"><div class="t">Interface sounds</div><div class="m">Soft taps and chimes</div></div>${toggleBtn('sounds', settings.sounds)}</div>
-      ${NATIVE ? frameMeterRow() : ''}`,
+      ${NATIVE ? frameMeterRow() + storageRow() : ''}`,
       `${NATIVE ? 'Vibration, ' : ''}the menu bar at the bottom${NATIVE ? '' : ' of small windows'}, and interface sounds`)}
     ${sgroup('Folio Engine', engineModules(), 'Everything here stays on this device. Your music files are never changed.')}
     ${sgroup('About', `
@@ -1849,6 +1865,19 @@ document.addEventListener('click', async e => {
     await backgroundScan();
     folderState = 'granted';
     refreshView();
+    return;
+  }
+  const stb = t.closest('[data-st]');
+  if (stb) {
+    if (stb.dataset.st === 'check') {
+      stb.disabled = true; stb.textContent = 'Checking…';
+      (window.Capacitor?.Plugins?.FolioStorage?.usage?.() || Promise.reject()).then(u => { storageInfo = u; }, () => toast('Could not read the storage'))
+        .finally(() => { const row = $('.fstore'); if (row) row.outerHTML = storageRow(); });
+    } else if (storageInfo) {
+      const model = (navigator.userAgent.match(/Android [\d.]+; ([^;)]+)/) || [])[1] || 'Android';
+      const text = [`FolioPlayer ${VERSION} (${self.FOLIO_BUILD || 'dev'}) · ${model} · storage ${mb(storageInfo.total)}, cache ${mb(storageInfo.cache)}`, ...storageInfo.folders.map(f => `${mb(f.bytes)}  ${f.path}`)].join('\n');
+      navigator.clipboard.writeText(text).then(() => toast('Copied. Paste it in a message'), () => toast('Could not copy'));
+    }
     return;
   }
   const fm = t.closest('[data-fm]');
@@ -2943,14 +2972,8 @@ function sceneBreaks() {
   return [H * BAR_GONE / s, show / s, (show + H * PAGE_IN) / s].filter(x => x > 0 && x < 1);
 }
 const sceneEls = el => ({ dock: $('.dock'), tabs: $('.sidebar'), page: el, fade: el && sceneFade(el) });
-// The page under a settled Now Playing is not drawn at all (only one full screen for the phone to paint)
-function sceneCover(on) {
-  const b = $('.shell > .body');
-  if (b && (b.style.visibility === 'hidden') !== on) b.style.visibility = on ? 'hidden' : '';
-}
 function sceneAt(el, p) {
   scene.p = p = Math.max(0, Math.min(1, p));
-  sceneCover(false);
   const v = sceneVals(p), e = sceneEls(el);
   for (const k of ['dock', 'tabs', 'page', 'fade']) if (e[k]) gsap.set(e[k], { y: v[k][0], autoAlpha: v[k][1] });
 }
@@ -2971,7 +2994,6 @@ function sceneTo(el, to, done, quick) {
     scene.tw = gsap.to(o, { t: 1, duration: dur, ease: 'none', onUpdate: () => sceneAt(el, at(o.t)), onComplete: () => { scene.tw = null; done?.(); } });
     return;
   }
-  sceneCover(false);
   // keyframes sit at the break points, placed along the eased progress (offset 0..1 from 'from' to 'to')
   const ps = [from, ...sceneBreaks().filter(b => (b - from) * (to - from) > 0 && (to - b) * (to - from) > 0), to].sort((a, b) => (a - b) * Math.sign(to - from));
   const frames = { dock: [], tabs: [], page: [], fade: [] };
@@ -3012,12 +3034,10 @@ function sceneSettled(el) {
   el.querySelector(':scope > .pullfade')?.remove();
   gsap.set('.dock', { autoAlpha: 0, y: 0 });
   gsap.set('.sidebar', { clearProps: 'transform,opacity,visibility' });
-  if (el.isConnected && el.style.visibility !== 'hidden') sceneCover(true);
 }
 function sceneRest() {
   scene.tw?.kill(); scene.tw = null;
   scene.el = null; scene.p = 0;
-  sceneCover(false);
   gsap.set('.dock', { autoAlpha: 1, y: 0 });
   gsap.set('.sidebar', { clearProps: 'transform,opacity,visibility' });
 }
@@ -3028,7 +3048,7 @@ function sceneOpen(el, pull) {
   sceneAt(el, scene.p);
   if (pull) { el.dataset.pulling = '1'; return; }
   sfx('open');
-  sceneTo(el, 1, () => sceneSettled(el));
+  afterPaint(() => { if (scene.el === el && el.isConnected && !el.dataset.pulling && scene.p < 1 && !scene.tw) sceneTo(el, 1, () => sceneSettled(el)); });
 }
 // closing: the page sinks and fades from wherever it is, then the bar comes down into place
 function sceneClose(el, quiet) {
@@ -3774,8 +3794,7 @@ function sheetTo(mode, done) {
     wireStage(false);
     // the sheet and its bar rise together from below the screen; once they cover it, Now Playing is not drawn
     gsap.set([sheet, $('.top', stage.el)], { y: stage.el.clientHeight });
-    measure('Lyrics open', 500);
-    sheetY(0, 0.5, 'cozy');
+    afterPaint(() => { if (stage?.pane !== sheet) return; measure('Lyrics open', 500); sheetY(0, 0.5, 'cozy'); });
     return;
   }
   const sheet = stage.pane;
@@ -5017,10 +5036,15 @@ function panel(html, cls = '') {
   el.addEventListener('click', e => { if (((e.target === el || e.target === scrim) && performance.now() - opened > 350) || e.target.closest('[data-close]')) { sfx('close'); requestClose(); } });
   sheetDrag(el);
   if (sheet) {
-    measure(`${what} open`, 500);
-    scrim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 400, easing: CSS_EASE.cozy });
     gsap.set(box, { y: box.offsetHeight + 24 });
-    glideY(box, 0, 0.5, 'cozy', () => gsap.set(box, { clearProps: 'transform' }));
+    scrim.style.opacity = '0';
+    afterPaint(() => {
+      if (!el.isConnected || el.style.pointerEvents === 'none') return;
+      measure(`${what} open`, 500);
+      scrim.style.opacity = '';
+      scrim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 400, easing: CSS_EASE.cozy });
+      glideY(box, 0, 0.5, 'cozy', () => gsap.set(box, { clearProps: 'transform' }));
+    });
   } else gsap.timeline().fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.45 }).from(box, { y: 18, duration: 0.8 }, 0);
   sfx('open');
   return { el, close: () => requestClose() };
