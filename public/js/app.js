@@ -27,6 +27,11 @@ gsap.registerEase('drift', gsap.parseEase('power2.out'));    // things leaving g
 // Start a motion once the page has drawn what it just built (two frames later). On Android the
 // WebView drops frames while its page is busy, so building first and moving after keeps the motion
 // itself clean; the wait is about 15-35 ms.
+// Is a big motion running (Now Playing, ImConcert, a sheet or a panel)? Work that can wait (pictures,
+// the clock, the progress) waits for it: on Android every change to the page during a motion costs frames.
+let glides = 0;
+const moving = () => { try { return glides > 0 || !!scene.tw; } catch { return glides > 0; } };   // (scene is declared further down)
+const whenStill = fn => { const go = () => (moving() ? setTimeout(go, 60) : fn()); go(); };
 const afterPaint = fn => requestAnimationFrame(() => requestAnimationFrame(fn));
 // the same curves for the browser's own animations (Web Animations), which run on the compositor
 const CSS_EASE = { cozy: 'cubic-bezier(.215, .61, .355, 1)', drift: 'cubic-bezier(.25, .46, .45, .94)', 'power2.inOut': 'cubic-bezier(.455, .03, .515, .955)', 'power2.in': 'cubic-bezier(.55, .085, .68, .53)' };
@@ -345,6 +350,7 @@ const coverObserver = new IntersectionObserver(entries => {
 
 const coverRetried = new Set();
 function loadCover(el) {
+  if (moving()) { whenStill(() => el.isConnected && loadCover(el)); return; }
   coverUrl(el.dataset.key).then(url => {
     if (!url || !el.isConnected) return;
     const img = new Image();
@@ -681,8 +687,51 @@ function renderOnboard() {
     sfx('tap');
     if (!supportsFolders) { pickFiles(true); return; }
     const handle = await chooseFolder();
-    if (handle) await linkFolder(handle, root);
+    if (!handle) return;
+    if (NATIVE && await folderSetup(root)) return;   // the scan starts from the folder setup
+    await linkFolder(handle, root);
   };
+}
+
+// Android, first run: before anything is read, choose which folders hold music (voice notes, WhatsApp
+// audio, ringtones and recordings can be left out from the start). Everything is included unless left out.
+async function folderSetup(root) {
+  const tree = await refreshPhoneFolders().catch(() => null);
+  if (!tree || !tree.kids.size) return false;
+  const tops = [...tree.kids.values()];
+  if (tops.length === 1) openFolders.add(tops[0].path);   // one folder on top (usually Music or the phone's storage): show what is inside
+  const box = root;
+  await gsap.to(box.children, { autoAlpha: 0, y: -10, stagger: 0.03, duration: 0.4, ease: 'drift' });
+  box.classList.add('fsetup');
+  const draw = () => `
+    <div class="s brand">FolioPlayer</div>
+    <h1 class="s">Which folders hold your music?</h1>
+    <p class="sub">${plural(tree.n, 'song')} found. Leave out what is not music, like voice notes or downloads. Leaving a folder out leaves out everything inside it. You can change this later in Settings.</p>
+    <div class="flist" data-flist>${folderRows()}</div>
+    <button class="btn" data-setupgo>Continue</button>`;
+  box.innerHTML = draw();
+  gsap.from(box.children, { autoAlpha: 0, y: 12, stagger: 0.05, duration: 0.7 });
+  return await new Promise(res => {
+    box.onclick = async e => {
+      const t = e.target;
+      const fo = t.closest('[data-fopen]');
+      if (fo) { sfx('tap'); const p = fo.dataset.fopen; openFolders.has(p) ? openFolders.delete(p) : openFolders.add(p); $('[data-flist]', box).innerHTML = folderRows(); return; }
+      const exb = t.closest('[data-exclude]');
+      if (exb) {
+        sfx('toggle');
+        const path = exb.dataset.exclude, ex = excludedFolders(), off = ex.includes(path);
+        setExcluded(off ? ex.filter(p => p !== path) : [...ex, path]);
+        $('[data-flist]', box).innerHTML = folderRows();
+        return;
+      }
+      if (t.closest('[data-setupgo]')) {
+        box.onclick = null;
+        sfx('tap');
+        await linkFolder(nativeRoot(), box);
+        res(true);
+      }
+    };
+  });
 }
 
 // Folder on desktop; on Android, the music MediaStore knows about (asks for permission once)
@@ -769,7 +818,7 @@ function renderShell() {
       <button class="ib lyr" data-p="lyrics" aria-label="Lyrics" title="Lyrics (L)">${icon.lyrics()}</button>
       <div class="mprog"><i></i></div>
     </footer>
-    <div class="scanbar" hidden><span class="sl num">Reading your library</span><div class="bar"><i></i></div></div>
+    <div class="scanbar" hidden role="status"><span class="sl num">Reading your library</span><span class="pct num"></span></div>
   </div>`;
   const shell = $('.shell');
   $('.sidebar', shell).addEventListener('click', e => {
@@ -856,21 +905,23 @@ function watchFolder() {
 }
 addEventListener('focus', () => { if (Date.now() - lastScanAt > 60000) refreshFolder(false); });
 
+let scanAgain = null;   // a scan asked for while one runs (a folder left out or put back): it runs right after
 async function backgroundScan(first = false, quiet = false) {
-  if (!lib.root || scanning) return;
+  if (!lib.root) return;
+  if (scanning) { return new Promise(res => { scanAgain = scanAgain || []; scanAgain.push(res); }); }
   scanning = true;
   folderState = 'scanning';
   renderMeta();
   const bar = $('.scanbar');
-  const show = on => { if (!bar) return; if (on && bar.hidden) { bar.hidden = false; gsap.fromTo(bar, { autoAlpha: 0, y: -8 }, { autoAlpha: 1, y: 0, duration: 0.6 }); } else if (!on && !bar.hidden) gsap.to(bar, { autoAlpha: 0, y: -8, duration: 0.5, onComplete: () => { bar.hidden = true; } }); };
+  const show = on => { if (!bar) return; document.documentElement.classList.toggle('scanning', on); if (on && bar.hidden) { bar.hidden = false; gsap.fromTo(bar, { autoAlpha: 0, y: -8 }, { autoAlpha: 1, y: 0, duration: 0.6 }); } else if (!on && !bar.hidden) gsap.to(bar, { autoAlpha: 0, y: -8, duration: 0.5, onComplete: () => { bar.hidden = true; } }); };
   try {
     await scanRoot(p => {
       if (!bar) return;
-      if (p.phase === 'finding' && (first || (!quiet && p.done > 25))) { show(true); $('.sl', bar).textContent = p.done ? `Finding music · ${p.done}` : 'Finding music'; }
+      if (p.phase === 'finding' && (first || (!quiet && p.done > 25))) { show(true); $('.sl', bar).textContent = p.done ? `Finding music · ${p.done}` : 'Finding music'; $('.pct', bar).textContent = ''; }
       if (p.phase === 'reading' || p.phase === 'batch') {
         if (first || (!quiet && p.total > 25)) show(true);
         $('.sl', bar).textContent = `Reading your library · ${p.done} of ${p.total}`;
-        gsap.to($('.bar i', bar), { scaleX: p.total ? p.done / p.total : 0, duration: 0.6, overwrite: true });
+        $('.pct', bar).textContent = p.total ? `${Math.floor((p.done / p.total) * 100)}%` : '';
       }
       if (p.phase === 'batch' && Date.now() - lastRefresh > 1500) { lastRefresh = Date.now(); refreshView(); }
       if (p.phase === 'done' && p.changed) refreshView();
@@ -878,6 +929,14 @@ async function backgroundScan(first = false, quiet = false) {
   } catch (err) { console.warn(err); }
   scanning = false;
   lastScanAt = Date.now();
+  if (scanAgain) {
+    // something changed while that scan ran (it read the folders before the change): read them again now
+    const waiting = scanAgain; scanAgain = null;
+    show(false);
+    await backgroundScan(false, true);
+    waiting.forEach(r => r());
+    return;
+  }
   folderState = 'granted';
   if (observedRoot !== lib.root) watchFolder();
   show(false);
@@ -2487,6 +2546,7 @@ function setBar(fill, knob, p) {
 function paint() {
   const t = player.current();
   if (!t) return;
+  if (moving() && scrubTo == null) { setTimeout(kick, 80); return; }   // the clock and bars catch up when the motion ends
   const d = player.duration() || 1;
   const time = scrubTo != null ? scrubTo * d : player.time();
   const p = Math.min(1, time / d);
@@ -3467,7 +3527,15 @@ async function openArtistPhoto(name) {
 // on this device; nothing is sent anywhere (see FolioEngine/translate.js for how it works).
 const trCache = new Map();                                  // `${target}|${lyrics}` -> translated lines
 const otherTo = k => (k === 'id' ? 'en' : 'id');
-const setTr = (status, msg = '') => { lyr.tr = { ...lyr.tr, status, msg }; lyricButtons(); };
+const setTr = (status, msg = '') => {
+  // a translation that did not work says so once per song, with what to try
+  if (status === 'error' && lyr.tr?.status !== 'error' && lyr.track && lyr.track.id !== lyr.trSorry) {
+    lyr.trSorry = lyr.track.id;
+    toast(`Sorry, this song could not be translated${msg ? ` (${msg.replace(/\.$/, '')})` : ''}. Hold Translate to turn it off, then press it again`);
+  }
+  lyr.tr = { ...lyr.tr, status, msg };
+  lyricButtons();
+};
 // when a language has finished downloading, the song is translated with it right away (on the phone the
 // first press used to stop at the download, and Translate had to be turned off and on again)
 let trAgain = 0;
@@ -3560,6 +3628,12 @@ async function runTranslation(fromClick) {
 function startTranslate(fromClick = true) {
   settings.translate = true;
   saveSettings();
+  // the first time: what to expect, and what to do when nothing shows
+  if (fromClick && !localStorage.getItem('folio.trTip')) {
+    localStorage.setItem('folio.trTip', '1');
+    toast(NATIVE ? 'The translation appears in a moment (the first time, the language downloads). If nothing shows, hold Translate to turn it off, then press it again'
+      : 'The translation appears in a moment. If nothing shows, hold Translate to turn it off, then press it again');
+  }
   if (!lyr.srcAsked && !lyr.src) lyr.src = quickSource(romanKey(), lyr.lang);
   const to = effTarget();
   if (fromClick && to && lyr.src && supported()) prepareSong(lyr.lyrics?.lines.map(l => l.text) || [], lyr.src, to, onTrProgress);
@@ -3759,7 +3833,8 @@ function glideY(els, to, dur, ease = 'cozy', done) {
     gsap.set(n, { y: to });
     const a = n.animate([{ transform: `translate(0px, ${from}px)` }, { transform: `translate(0px, ${to}px)` }], { duration: dur * 1000, easing: CSS_EASE[ease] });
     n._glide = a;
-    a.finished.then(() => { if (n._glide === a) n._glide = null; if (!--left) done?.(); }, () => {});
+    glides++;
+    a.finished.then(() => { glides--; if (n._glide === a) n._glide = null; if (!--left) done?.(); }, () => { glides--; });
   }
 }
 // Move the Lyrics sheet and its bar together; Now Playing (and its bar) show underneath while it is moved

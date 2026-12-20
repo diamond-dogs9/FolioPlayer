@@ -632,7 +632,7 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .toast button { padding: 0; border: 0; background: none; color: var(--sage); font-size: 0.8125rem; }
 .drop { position: fixed; inset: 1rem; z-index: 70; display: flex; align-items: center; justify-content: center; border: 1px dashed var(--sage); border-radius: var(--r-l); background: color-mix(in srgb, var(--ground) 90%, transparent); pointer-events: none; }
 .drop div { font-size: 1.75rem; }
-.scanbar { position: fixed; top: 1rem; left: 50%; z-index: 30; transform: translateX(-50%); width: 20rem; display: flex; flex-direction: column; gap: 0.5rem; padding: 0.75rem 1rem; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); font-size: 0.75rem; color: var(--muted); }
+.scanbar { position: fixed; top: 1rem; left: 50%; z-index: 30; transform: translateX(-50%); width: 20rem; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding: 0.625rem 1rem; border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); font-size: 0.75rem; color: var(--muted); }
 
 /* phone search sheet */
 .msheet { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; padding: calc(0.75rem + var(--st)) 1.25rem 0; background: var(--ground); }
@@ -720,7 +720,8 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
   .frow .fx { grid-row: 1 / 3; }
   .frow .fn { grid-row: 2; grid-column: 2; }
   .frow .btn, .frow .fstate { grid-row: 1 / 3; grid-column: 3; }
-  .scanbar { top: calc(0.75rem + var(--st)); width: calc(100% - 2.5rem); }
+  .scanbar { top: calc(var(--st) + 5.5rem); width: calc(100% - 2.5rem); }   /* under the page title, clear of its buttons */
+  html.scanning .vhead { margin-bottom: 4.25rem; }   /* the page moves down by the banner, so it covers nothing */
   .toast { bottom: calc(var(--tabs) + var(--mini) + 1.5rem); width: max-content; max-width: calc(100% - 2.5rem); }
 
   /* mini player above the tabs */
@@ -1413,3 +1414,14 @@ p, li, .lede, .note, .rnote, .snote, .beta { text-wrap: pretty; }
 /* Settings › Other › Frame meter: the last measurements, small and copyable */
 .fmeter .fmlist, .fstore .fmlist { margin-top: 0.5rem; display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.6875rem; line-height: 1.4; color: var(--muted); user-select: text; -webkit-user-select: text; }
 .fmeter .fmbtns, .fstore .fmbtns { display: flex; align-items: center; gap: 1rem; margin-top: 0.5rem; }
+
+/* reading the library: the count on the left, how far along on the right */
+.scanbar .pct { font-size: 0.875rem; color: var(--text); font-weight: 500; }
+.scanbar .pct:empty { display: none; }
+/* no lyrics: the message sits in the middle of the lyrics area */
+.lyrics .none { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; min-height: min(22rem, 50vh); }
+.lyrics .none h2, .lyrics .none p { margin-inline: auto; }
+/* Android, first run: choosing folders before the library is read */
+.onboard.fsetup { justify-content: flex-start; padding-top: calc(var(--st, 0px) + 3rem); overflow-y: auto; }
+.onboard.fsetup .flist { width: min(100%, 32rem); margin: 1rem 0 1.5rem; text-align: left; }
+.onboard.fsetup .sub { max-width: 32rem; }

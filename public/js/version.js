@@ -11,6 +11,8 @@ self.FOLIO_RELEASES = [
       'Lyrics you scroll by hand go back to the sung line 2 seconds after you let go (it was 4)',
       'Translate turns off at once when you unpick the last language and there is nothing else to show',
       'Computers: text is sharper on 1080p screens: DM Sans now comes with hinting on ordinary screens, so letters line up with the pixels, and text is no longer drawn with grey smoothing all the time',
+      'A song without lyrics shows its message in the middle of the lyrics area',
+      'The first press of Translate says what to expect and what to do if nothing shows, and a song that cannot be translated says so',
     ],
   },
   {
@@ -492,6 +494,18 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '3.1.0-nightly.7',
+    date: '2026-12-20',
+    new: [
+      'First run: after you allow access to your music, choose which folders hold it (leave out voice notes, downloads and the like) before anything is read',
+      'Reading your library shows under the page title, with how far along it is in percent, and the page moves down so nothing is covered',
+    ],
+    fixed: [
+      'A folder left out while the library was still being read is now left out (its songs stayed until another change)',
+      'Smoother motions: pictures, the clock and the progress wait until Now Playing, Lyrics or a panel has finished moving',
+    ],
+  },
   {
     build: '3.1.0-nightly.6',
     date: '2026-12-20',

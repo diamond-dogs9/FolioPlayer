@@ -69,3 +69,17 @@ async def test_soft_focus(t):
     await open_lyrics(q)
     r = await q.js("({lite: document.documentElement.classList.contains('lite'), bl: document.querySelectorAll('.stage .lyrics .ln > .bl').length, lines: document.querySelectorAll('.stage .lyrics .ln').length})")
     q.check(r['lite'] and r['bl'] == 0 and r['lines'] > 0, 'phones with 4 GB or less: light mode, no soft copies', r)
+
+
+async def test_no_lyrics_centred(t):
+    """A song without lyrics shows its message in the middle of the lyrics area"""
+    p = await t.phone()
+    await p.tapsel("document.querySelector('.dock .now')", 1300)
+    await p.tapsel(p.visible('.stage [data-s=mode]'), 1400)
+    r = await p.js("""(()=>{const n=document.querySelector('.stage .pane.sheet .lyrics .none');if(!n)return null;
+      const h=n.querySelector('h2').getBoundingClientRect(), c=n.getBoundingClientRect();
+      return {mid: Math.abs((h.left+h.right)/2-(c.left+c.right)/2), align: getComputedStyle(n).textAlign, top: h.top-c.top, bottom: c.bottom-h.bottom}})()""")
+    p.check(r is not None, 'the message shows')
+    if r:
+        p.check(r['mid'] < 2 and r['align'] == 'center', 'it is centred across', r)
+        p.check(r['top'] > 20, 'and sits away from the top, in the middle', r)
