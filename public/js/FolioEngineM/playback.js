@@ -13,27 +13,30 @@ let onErr = null;
 
 // A report asked for before the latest jump still carries the old position: it must not pull playback back
 let sent = 0, lastSeek = 0;
-function take(s, seq = Infinity) {
+function take(s, seq = Infinity, at = performance.now()) {
   if (!s || typeof s !== 'object') return snap;
   if (seq < lastSeek && Math.abs(s.position - (snap.position + (snap.playing ? performance.now() - snap.at : 0))) > 1500) {
     const { position, ...rest } = s;
     snap = { ...snap, ...rest };
-  } else snap = { ...snap, ...s, at: performance.now() };
+  } else snap = { ...snap, ...s, at };
   for (const f of watchers) { try { f(snap); } catch (err) { console.warn('[playback]', err); } }
   return snap;
 }
 
 async function call(method, args = {}) {
-  const seq = ++sent;
+  const seq = ++sent, t0 = performance.now();
   if (method === 'seek') lastSeek = seq;
-  return take(await plugin()[method](args), seq);
+  const s = await plugin()[method](args);
+  // the phone read the position somewhere during the round trip: halfway is the best guess, so a
+  // report does not pull the clock back by the time the answer took to arrive
+  return take(s, seq, (t0 + performance.now()) / 2);
 }
 
 export const onNativeState = f => watchers.add(f);
 export const onNativeError = f => { onErr = f; };
 
 if (NATIVE_PLAYBACK) {
-  plugin().addListener('state', take);
+  plugin().addListener('state', s => take(s));
   plugin().addListener('error', e => onErr?.(e));
   // Coming back to the app: ask where the music is now; while playing, correct any drift now and then
   document.addEventListener('visibilitychange', () => { if (!document.hidden) call('state').catch(() => {}); });

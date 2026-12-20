@@ -9,6 +9,7 @@ self.FOLIO_RELEASES = [
     ],
     fixed: [
       'Lyrics you scroll by hand go back to the sung line 2 seconds after you let go (it was 4)',
+      'Translate turns off at once when you unpick the last language and there is nothing else to show',
     ],
   },
   {
@@ -490,6 +491,21 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '3.1.0-nightly.2',
+    date: '2026-12-20',
+    new: [
+      'Now Playing and ImConcert open and close with one motion, by tap, pull, Back or a swipe down: the bar rises and the menu bar sinks as the page comes up, and the other way round when it goes down',
+      'Pull ImConcert down by its top bar or the venue to close it, like Now Playing',
+    ],
+    fixed: [
+      'The old opening animation no longer plays',
+      'A tap beside Up next closes it again',
+      'ImLyrics: a word that has just been sung no longer twitches when the next one lights',
+      'Translate works on the first press: a language that has to download is used as soon as it arrives, with no need to turn Translate off and on',
+      'Buttons look off as soon as their feature is off; a tap no longer leaves them lit until you tap somewhere else',
+    ],
+  },
   {
     build: '3.1.0-nightly.1',
     date: '2026-12-20',
