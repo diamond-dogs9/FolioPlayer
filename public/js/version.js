@@ -7,9 +7,14 @@ self.FOLIO_RELEASES = [
     note: 'A patch: small fixes after 3.0.0.',
     new: [
       'Settings has a gear icon on computers too',
+      'Custom themes: up to 10 presets (it was 5). Ten is the limit',
+      'Lyrics you scroll by hand go back to the sung line 4 seconds after you let go (it was 8)',
+      'Every menu button closes its menu when pressed again',
     ],
     fixed: [
       'The note that ImConcert stays on is short, like the other notes',
+      'The download page keeps its own look: a theme chosen in the installed app no longer shows up on the website',
+      'When the song changes, the new lyrics fade in over the old ones with no empty moment',
       'In narrow windows, More opens and closes its menu on every press, however quick, and a tap elsewhere no longer closes it (a menu opened earlier could still close it)',
     ],
   },
@@ -475,6 +480,20 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '3.0.1-nightly.3',
+    date: '2026-12-20',
+    new: [
+      'Swipe up on Now Playing opens Up next again. In Up next, hold and pull down, anywhere, to go back',
+      'Every menu button works like More: press it again and its menu closes',
+      'Custom themes: up to 10 presets (it was 5). Ten is the limit',
+      'Lyrics you scroll by hand go back to the sung line 4 seconds after you let go (it was 8)',
+    ],
+    fixed: [
+      'When a song ends while Lyrics are open, the next song\'s lyrics fade in over the old ones with no empty moment, and Now Playing underneath is ready with the new song before you go back to it',
+      'Home\'s started albums scroll sideways from anywhere on a card, the picture included, without snapping back or stretching at the ends',
+    ],
+  },
   {
     build: '3.0.1-nightly.2',
     date: '2026-12-20',

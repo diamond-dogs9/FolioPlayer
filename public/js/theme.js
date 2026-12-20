@@ -1,9 +1,9 @@
-// Themes: Black (the original), White, and up to five Custom presets made from three colours.
+// Themes: Black (the original), White, and up to ten Custom presets made from three colours (ten is the limit).
 // The choice lives in localStorage so it is applied before anything is drawn (no flash).
 // The pointer is FolioPlayer's own, drawn in the theme's colours.
 
 const KEY = 'folio.theme';
-export const MAX_CUSTOM = 5;
+export const MAX_CUSTOM = 10;
 export const BASE = {
   black: { ground: '#141415', text: '#E6E6E3', accent: '#A9BDAE' },
   white: { ground: '#F5F4F0', text: '#1B1B1D', accent: '#4C6B55' },
@@ -144,5 +144,19 @@ export function switchTheme(st, from, during) {
   return vt.finished.catch(() => {}).finally(() => { anim?.cancel(); if (running === vt) running = null; });
 }
 
+// The website (the download page in a browser tab) always wears the default Black: the theme belongs to the
+// app, and the app and the site share this browser's storage. The app is the Android app, an installed
+// window, or Firefox's or the local preview's app mode; app.js puts the saved theme on when the app starts.
+const DISPLAY = ['standalone', 'window-controls-overlay', 'minimal-ui', 'fullscreen'];
+const inApp = () => {
+  try {
+    return !!window.Capacitor?.isNativePlatform?.() || DISPLAY.some(m => matchMedia(`(display-mode: ${m})`).matches) || navigator.standalone === true
+      || localStorage.getItem('folio.ffapp') === '1' || localStorage.getItem('folio.preview') === '1';
+  } catch { return true; }
+};
+export const SITE_THEME = { mode: 'black', slot: 0, customs: [] };
+export let onSite = !inApp();
+
 // Apply at once, when this module loads, before the first frame
-applyTheme(loadTheme());
+applyTheme(onSite ? SITE_THEME : loadTheme());
+export function appTheme() { if (onSite) { onSite = false; applyTheme(loadTheme()); } }

@@ -1,4 +1,4 @@
-import { loadTheme, switchTheme, applyTheme, colorsOf, contrast, fromAccent, MAX_CUSTOM, BASE } from './theme.js'; // first: the theme is set before anything is drawn
+import { loadTheme, switchTheme, applyTheme, appTheme, onSite, SITE_THEME, colorsOf, contrast, fromAccent, MAX_CUSTOM, BASE } from './theme.js'; // first: the theme is set before anything is drawn
 import { db } from './FolioEngine/db.js';
 import { lib, forgetCover, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, folderMode, sessionRoot, rebuild, search, searchAll, setSearchRomanizer, saveTagEdit, resetTagEdit, EDITABLE, splitArtists } from './FolioEngine/library.js';
 import { artistInfo, cachedArtist, setArtistPhoto, findRecordings, releaseCover } from './FolioEngine/online.js';
@@ -286,7 +286,7 @@ function sheetDrag(el) {
 
 // ---------- covers ----------
 // The current theme's colours, for the few things script colours (the sung lyric line)
-let tc = colorsOf(loadTheme());
+let tc = colorsOf(onSite ? SITE_THEME : loadTheme());
 let groundTimer = 0;
 if (NATIVE) setTimeout(() => setGround(tc.ground), 3000);   // also for a theme chosen before this build
 window.addEventListener('folio-theme', e => {
@@ -2063,8 +2063,14 @@ function closeMenu() {
   if (el.dataset.from === 'navmore') $('[data-navmore]')?.classList.remove('open');
   gsap.to(el, { autoAlpha: 0, scale: 0.97, duration: 0.15, ease: 'drift', onComplete: () => el.remove() });
 }
+// The button pressed last: a second press on the button that opened a menu closes that menu, as More does
+let pressedBtn = null;
+addEventListener('pointerdown', e => { pressedBtn = e.target.closest?.('button, [role="button"]') || null; }, true);
 function openMenu(x, y, items, after, { sticky = false } = {}) {
-  if (performance.now() - pressedLong < 400) feel('long');
+  const held = performance.now() - pressedLong < 400;   // opened by a long press: a menu for that row, not a button's
+  const from = held ? null : pressedBtn;
+  if (menuEl && from && menuEl._from === from) { closeMenu(); return; }
+  if (held) feel('long');
   closeMenu();
   const el = document.createElement('div');
   el.className = 'cmenu';
@@ -2076,6 +2082,7 @@ function openMenu(x, y, items, after, { sticky = false } = {}) {
   el.style.left = Math.min(x, innerWidth - w - 8) + 'px';
   el.style.top = (y + h > innerHeight - 8 ? Math.max(8, y - h) : y) + 'px';
   menuEl = el;
+  el._from = from;
   gsap.fromTo(el, { autoAlpha: 0, scale: 0.97, transformOrigin: '0 0' }, { autoAlpha: 1, scale: 1, duration: 0.2, ease: 'power2.out' });
   el.addEventListener('pointerdown', e => e.preventDefault());
   el.addEventListener('contextmenu', e => e.preventDefault());
@@ -2102,6 +2109,7 @@ function openMenu(x, y, items, after, { sticky = false } = {}) {
     const mine = el;
     const away = e => {
       if (menuEl !== mine) { removeEventListener('pointerdown', away, true); removeEventListener('wheel', away, true); return; }
+      if (mine._from?.contains(e.target)) return;   // its own button: the press that follows closes the menu
       if (!menuEl.contains(e.target)) { closeMenu(); removeEventListener('pointerdown', away, true); removeEventListener('wheel', away, true); }
     };
     addEventListener('pointerdown', away, true);
@@ -3359,8 +3367,8 @@ function swapPane({ travel = true } = {}) {
   stage.pane = pane;
   wireStage(!travel);
   if (!travel) {
-    gsap.to(old, { autoAlpha: 0, duration: 0.3, ease: 'power2.out', onComplete: () => old.remove() });
-    gsap.fromTo(pane, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.55, delay: 0.08, ease: 'power2.out' });
+    // the new song fades in over the old one, which stays as it is until covered: no moment of empty page
+    gsap.fromTo(pane, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.4, ease: 'power2.out', onComplete: () => old.remove() });
     return;
   }
   // "Lift": the artwork travels and resizes; what was there lifts up and away;
@@ -3549,6 +3557,21 @@ function refreshStageTrack() {
   stage.track = t;
   lyrFor(t);
   swapPane({ travel: false });
+  // phones in Lyrics: Now Playing waits underneath the sheet. It is brought up to the new song in a quiet
+  // moment after the change, so closing Lyrics shows the right song at once, with nothing left to build.
+  if (stage.under?.isConnected && stage.mode === 'lyrics') {
+    const under = stage.under, id = t.id;
+    const prime = () => {
+      if (!stage || stage.under !== under || stage.track.id !== id || under._track === id) return;
+      under.innerHTML = stageInner('now');
+      $$('.wave', under).forEach(w => { bindWave(w); fillWave(w, t, false); });
+      hydrateCovers(under);
+      under._track = id;
+      paintModes();
+      syncPP();
+    };
+    setTimeout(() => (window.requestIdleCallback ? requestIdleCallback(prime, { timeout: 1500 }) : prime()), 700);
+  }
 }
 
 // Lyrics sit one layer above Now Playing: closing them (button, Back, swipe) returns there.
@@ -4197,7 +4220,7 @@ const lyRO = typeof ResizeObserver === 'function' ? new ResizeObserver(es => {
 }) : null;
 const lv = vp => vp._ly || (lyRO?.observe(vp), vp._ly = { idx: -2, snap: true, free: false, y: 0, timer: 0 });
 function resetLyricViews(snap = true) { for (const vp of lyricViewports()) { const v = lv(vp); v.idx = -2; if (snap) v.snap = true; } }
-const RETURN_AFTER = 8000;     // a view let go by scrolling follows the song again after 8 s
+const RETURN_AFTER = 4000;     // a view let go by scrolling follows the song again 4 s after the last touch or wheel
 const lineMid = el => el.offsetTop + el.offsetHeight / 2;
 const centreOf = (vp, el) => Math.round(vp.clientHeight / 2 - lineMid(el));
 // how far the list may move: any line can be brought to the middle, no further
@@ -4309,7 +4332,8 @@ function letGo(vp) {
   const v = lv(vp);
   if (!v.free) { v.free = true; vp.classList.add('reading'); readStyle(vp); }
   clearTimeout(v.timer);
-  v.timer = setTimeout(() => { if (vp.isConnected && v.free && !v.held) follow(vp); }, RETURN_AFTER);
+  const back = () => { if (!vp.isConnected || !v.free) return; if (v.held) { v.timer = setTimeout(back, 1000); return; } follow(vp); };
+  v.timer = setTimeout(back, RETURN_AFTER);   // a finger still resting on the lines puts it off
 }
 function moveList(vp, to, dur) {
   const v = lv(vp), list = vp.firstElementChild;
@@ -4441,9 +4465,9 @@ window.addEventListener('resize', () => {
 });
 
 // ---------- phone gestures on the stage ----------
-// Now Playing: a swipe down anywhere closes it. For Up next, hold a finger anywhere for a quarter of a second,
-// then swipe up (a held swipe down closes too). Taps, the waveform's sideways seek and the buttons are left
-// alone, and Now Playing stays still under the finger: the swipe acts when it ends. Lyrics: the header drags the sheet down, as the hold-drag does.
+// Now Playing: a swipe down anywhere closes it, a swipe up opens Up next; both also work after a hold.
+// Taps, the waveform's sideways seek and the buttons are left alone, and Now Playing stays still under the
+// finger: the swipe acts when it ends. Lyrics: the header drags the sheet down, as the hold-drag does.
 function stageGestures(el) {
   let sheet = null;
   drag(el, {
@@ -4458,8 +4482,10 @@ function stageGestures(el) {
     onMove: (dx, dy) => { if (sheet) { sheet.classList.add('sheet'); sheetY(Math.max(0, dy)); } },
     onEnd: (dx, dy, axis, vx, vy) => {
       const p = sheet; sheet = null;
-      if (!p) {   // Now Playing: a plain swipe down closes it (a swipe up needs the hold, for Up next)
-        if (axis !== 'cancel' && stage?.mode === 'now' && (dy > 90 || vy > 700)) requestClose();
+      if (!p) {   // Now Playing: a swipe down closes it, a swipe up opens Up next (with or without a hold first)
+        if (axis === 'cancel' || stage?.mode !== 'now') return;
+        if (dy > 90 || vy > 700) requestClose();
+        else if (dy < -70 || vy < -600) { sfx('open'); openQueue(); }
         return;
       }
       if (axis !== 'cancel' && (dy > 110 || vy > 700)) requestClose();
@@ -4920,6 +4946,7 @@ if ('launchQueue' in window) {
 async function startApp() {
   if (appStarted) return;
   appStarted = true;
+  appTheme();   // the site wore the default theme; the app wears the one chosen in it
   if (landingClean) { window.removeEventListener('hashchange', landingClean); landingClean = null; }
   if (isStandalone()) localStorage.setItem('folio.installed', '1');
   const seen = localStorage.getItem('folio.seen');

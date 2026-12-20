@@ -171,7 +171,7 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
   border-radius: 50%; border: 4cqw solid #E6E6E31F; transition: transform .9s var(--ease);
 }
 .cover .no { position: absolute; left: 8cqw; top: 6cqw; font-size: 25cqw; line-height: 1.2; color: #E6E6E399; }
-.cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .8s var(--ease); }
+.cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .8s var(--ease); pointer-events: none; } /* the picture never takes the finger: swipes and taps go to its card */
 .cover img.ready { opacity: 1; }
 .cover img.now { transition: none; } /* artwork seen before appears at once */
 .flier { position: fixed; left: 0; top: 0; z-index: 50; margin: 0; pointer-events: none; transform-origin: 0 0; contain: layout paint; } /* stand-in during a flight; no will-change, so its picture is drawn sharp at every size, like the real one */
@@ -683,9 +683,10 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
   .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem 1rem; }
   /* a row you swipe: it snaps gently (proximity, not mandatory, which pulled the last album back half cut),
      and the last album rests against the right edge */
-  .resume { flex-wrap: nowrap; overflow-x: auto; gap: 1rem; margin: 0 -1.25rem; padding: 0 1.25rem 0.25rem; scroll-snap-type: x proximity; scroll-padding-inline: 1.25rem; overscroll-behavior-x: contain; scrollbar-width: thin; }
-  .resume .card { width: 10rem; flex: none; scroll-snap-align: start; }
-  .resume .card:last-child { scroll-snap-align: end; }
+  /* Home's started albums: a free sideways scroll from anywhere on a card (no snapping back to the same card
+     after a short swipe), and no stretch at either end */
+  .resume { flex-wrap: nowrap; overflow-x: auto; gap: 1rem; margin: 0 -1.25rem; padding: 0 1.25rem 0.25rem; overscroll-behavior-x: none; scrollbar-width: thin; touch-action: pan-x pan-y; }
+  .resume .card { width: 10rem; flex: none; }
   .settings .set { flex-wrap: wrap; }
   .settings .set .seg { width: 100%; }
   .settings .set .seg button { flex: 1; }
