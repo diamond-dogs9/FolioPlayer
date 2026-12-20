@@ -285,6 +285,7 @@ function sheetDrag(el) {
       if (!st.grab || dy < 0 || Math.abs(dx) > Math.abs(dy)) { st = null; return; }   // moved before the hold: a scroll
       st.on = true;
     }
+    if (p._glide) glideStop(p);
     e.preventDefault();
     const now = performance.now();
     st.v = (t.clientY - st.last) / Math.max(1, now - st.lt) * 1000; st.last = t.clientY; st.lt = now;
@@ -2275,6 +2276,8 @@ function ppHTML(attr, sizePx) {
 function syncPP() {
   const playing = player.playing();
   for (const b of $$('.pp')) {
+    if (b.classList.contains('is-playing') === playing && b._pp === playing) continue;   // called on every report from the player: no change, no work
+    b._pp = playing;
     b.classList.toggle('is-playing', playing);
     b.setAttribute('aria-label', playing ? 'Pause' : 'Play');
   }
@@ -2889,26 +2892,70 @@ function sceneFade(el) {
   if (!f) { f = document.createElement('div'); f.className = 'pullfade'; el.appendChild(f); }
   return f;
 }
-function sceneAt(el, p) {
-  scene.p = p = Math.max(0, Math.min(1, p));
+// where each piece is at p: the bar, the tab bar, the page and its fading lower edge
+function sceneVals(p) {
   const H = innerHeight, d = p * scene.span, k = Math.min(1, d / (H * BAR_GONE));
-  gsap.set('.dock', { y: -Math.min(d, H * BAR_GONE), autoAlpha: 1 - k });
-  gsap.set('.sidebar', { y: k * scene.tabsH, autoAlpha: 1 - k });
-  if (!el) return;
   const show = H * PAGE_SHOW, q = Math.max(0, (d - show) / Math.max(1, scene.span - show));
   const y = scene.span - d;
-  gsap.set(el, { y, autoAlpha: d < show ? 0 : Math.min(1, 0.3 + q * 1.4) });
-  gsap.set(sceneFade(el), { y: H - y - H * PAGE_FADE, autoAlpha: 1 - q });
+  return {
+    dock: [-Math.min(d, H * BAR_GONE), 1 - k],
+    tabs: [k * scene.tabsH, 1 - k],
+    page: [y, d < show ? 0 : Math.min(1, 0.3 + q * 1.4)],
+    fade: [H - y - H * PAGE_FADE, 1 - q],
+  };
 }
+const sceneEls = el => ({ dock: $('.dock'), tabs: $('.sidebar'), page: el, fade: el && sceneFade(el) });
+// The page under a settled Now Playing is not drawn at all (only one full screen for the phone to paint)
+function sceneCover(on) {
+  const b = $('.shell > .body');
+  if (b && (b.style.visibility === 'hidden') !== on) b.style.visibility = on ? 'hidden' : '';
+}
+function sceneAt(el, p) {
+  scene.p = p = Math.max(0, Math.min(1, p));
+  sceneCover(false);
+  const v = sceneVals(p), e = sceneEls(el);
+  for (const k of ['dock', 'tabs', 'page', 'fade']) if (e[k]) gsap.set(e[k], { y: v[k][0], autoAlpha: v[k][1] });
+}
+// A tap, Back or Close play the path on the compositor (Web Animations): the motion goes on smoothly even
+// while the page is still being built or the lyrics are being read. The path is sampled, so the bar, the
+// tab bar and the page keep exactly the shape they have under a finger.
+const SCENE_EASE = { open: gsap.parseEase('cozy'), close: gsap.parseEase('power2.inOut') };
 function sceneTo(el, to, done, quick) {
   scene.tw?.kill();
-  const o = { p: scene.p };
-  const far = Math.abs(to - o.p);
-  scene.tw = gsap.to(o, {
-    p: to, duration: (to ? 0.5 : 0.45) * Math.max(0.45, far) * (quick ? 0.7 : 1), ease: to ? 'cozy' : 'power2.inOut', overwrite: true,
-    onUpdate: () => sceneAt(el, o.p),
-    onComplete: () => { scene.tw = null; done?.(); },
-  });
+  const from = scene.p, far = Math.abs(to - from);
+  const dur = (to ? 0.5 : 0.45) * Math.max(0.45, far) * (quick ? 0.7 : 1);
+  const ease = to ? SCENE_EASE.open : SCENE_EASE.close;
+  const at = t => from + (to - from) * ease(Math.max(0, Math.min(1, t)));
+  const e = sceneEls(el);
+  if (!Element.prototype.animate || !dur) {
+    const o = { p: from };
+    scene.tw = gsap.to(o, { p: to, duration: dur, ease: 'none', onUpdate: () => sceneAt(el, at(o.p === to ? 1 : (o.p - from) / ((to - from) || 1))), onComplete: () => { scene.tw = null; done?.(); } });
+    return;
+  }
+  sceneCover(false);
+  const N = 20, frames = { dock: [], tabs: [], page: [], fade: [] };
+  for (let i = 0; i <= N; i++) {
+    const v = sceneVals(at(i / N));
+    for (const k in frames) frames[k].push({ transform: `translate(0px, ${v[k][0].toFixed(2)}px)`, opacity: v[k][1] });
+  }
+  const anims = [];
+  for (const k in frames) {
+    const n = e[k];
+    if (!n) continue;
+    gsap.set(n, { clearProps: 'transform', visibility: 'inherit', opacity: frames[k][0].opacity });
+    anims.push(n.animate(frames[k], { duration: dur * 1000, easing: 'linear', fill: 'forwards' }));
+  }
+  const t0 = performance.now();
+  let over = false;
+  const finish = p => { over = true; for (const a of anims) a.cancel(); sceneAt(el, p); };
+  scene.tw = { kill: () => { if (over) return; const t = anims[0]?.currentTime; finish(at((t ?? performance.now() - t0) / (dur * 1000))); scene.tw = null; } };
+  const tw = scene.tw;
+  (anims[0]?.finished || Promise.resolve()).then(() => {
+    if (over || scene.tw !== tw) return;
+    finish(to);
+    scene.tw = null;
+    done?.();
+  }, () => {});
 }
 // open and still: the page keeps no transform, the bar waits hidden, the tab bar sits under the page
 function sceneSettled(el) {
@@ -2916,10 +2963,12 @@ function sceneSettled(el) {
   el.querySelector(':scope > .pullfade')?.remove();
   gsap.set('.dock', { autoAlpha: 0, y: 0 });
   gsap.set('.sidebar', { clearProps: 'transform,opacity,visibility' });
+  if (el.isConnected && el.style.visibility !== 'hidden') sceneCover(true);
 }
 function sceneRest() {
   scene.tw?.kill(); scene.tw = null;
   scene.el = null; scene.p = 0;
+  sceneCover(false);
   gsap.set('.dock', { autoAlpha: 1, y: 0 });
   gsap.set('.sidebar', { clearProps: 'transform,opacity,visibility' });
 }
@@ -3172,7 +3221,12 @@ function steadyTime(audio) {
   return imClock.base;
 }
 const DIM = 0.45, LIFT = 0.1; // unsung words at 45%; a word rises by a tenth of its height
-const setWord = (w, b, l) => { w.style.opacity = (DIM + (1 - DIM) * b).toFixed(3); w.style.transform = `translateY(${l > 0.001 ? (-l * LIFT).toFixed(4) : 0}em)`; };
+// a word is written only when it changes: most words of the line are at rest on most frames
+const setWord = (w, b, l) => {
+  const o = (DIM + (1 - DIM) * b).toFixed(3), t = `translateY(${l > 0.001 ? (-l * LIFT).toFixed(4) : 0}em)`;
+  if (w._o !== o) { w._o = o; w.style.opacity = o; }
+  if (w._t !== t) { w._t = t; w.style.transform = t; }
+};
 function paintWords(audioTime) {
   const ly = lyr.lyrics, wt = imTimes();
   if (!ly || !wt) return;
@@ -3611,6 +3665,35 @@ function barGhost() {
   stage.ghost = g;
   return g;
 }
+// Slide elements up or down on the compositor (Web Animations), from wherever GSAP last put them. The
+// motion keeps going smoothly while the page is busy building what it shows. A finger, or another glide,
+// takes over from the exact spot.
+const CSS_EASE = { cozy: 'cubic-bezier(.215, .61, .355, 1)', drift: 'cubic-bezier(.25, .46, .45, .94)', 'power2.inOut': 'cubic-bezier(.455, .03, .515, .955)', 'power2.in': 'cubic-bezier(.55, .085, .68, .53)' };
+function glideStop(els) {
+  for (const n of [].concat(els)) {
+    const a = n?._glide;
+    if (!a) continue;
+    n._glide = null;
+    const m = new DOMMatrixReadOnly(getComputedStyle(n).transform === 'none' ? undefined : getComputedStyle(n).transform);
+    a.cancel();
+    gsap.set(n, { y: m.m42 });
+  }
+}
+function glideY(els, to, dur, ease = 'cozy', done) {
+  els = [].concat(els).filter(Boolean);
+  glideStop(els);
+  if (!Element.prototype.animate || !CSS_EASE[ease]) { gsap.to(els, { y: to, duration: dur, ease, overwrite: true, onComplete: done }); return; }
+  gsap.killTweensOf(els, 'y');
+  let left = els.length;
+  if (!left) { done?.(); return; }
+  for (const n of els) {
+    const from = +gsap.getProperty(n, 'y') || 0;
+    gsap.set(n, { y: to });
+    const a = n.animate([{ transform: `translate(0px, ${from}px)` }, { transform: `translate(0px, ${to}px)` }], { duration: dur * 1000, easing: CSS_EASE[ease] });
+    n._glide = a;
+    a.finished.then(() => { if (n._glide === a) n._glide = null; if (!--left) done?.(); }, () => {});
+  }
+}
 // Move the Lyrics sheet and its bar together; Now Playing (and its bar) show underneath while it is moved
 function sheetY(y, dur = 0, ease = 'cozy', done) {
   const p = stage?.pane, top = stage && $('.top', stage.el);
@@ -3619,8 +3702,8 @@ function sheetY(y, dur = 0, ease = 'cozy', done) {
   const moving = y > 0 || dur > 0;
   if (moving) { stage.ghost.style.visibility = ''; if (stage.under) stage.under.style.visibility = ''; }
   const rest = () => { if (stage?.mode === 'lyrics' && y === 0) { if (stage.ghost) stage.ghost.style.visibility = 'hidden'; if (stage.under) stage.under.style.visibility = 'hidden'; } done?.(); };
-  if (!dur) { gsap.set([p, top], { y }); if (!y) rest(); return; }
-  gsap.to([p, top], { y, duration: dur, ease, overwrite: true, onComplete: rest });
+  if (!dur) { glideStop([p, top]); gsap.set([p, top], { y }); if (!y) rest(); return; }
+  glideY([p, top], y, dur, ease, rest);
 }
 
 // Phones: Lyrics are a sheet over Now Playing. Opening slides it up; closing slides it down and shows the
@@ -3668,14 +3751,14 @@ function sheetTo(mode, done) {
   sheet.inert = true;
   const top = $('.top', stage.el), ghost = stage.ghost;
   if (ghost) ghost.style.visibility = '';
-  gsap.to([sheet, top], { y: stage.el.clientHeight, duration: 0.42, ease: 'power2.inOut', overwrite: true, onComplete: () => {
+  glideY([sheet, top], stage.el.clientHeight, 0.42, 'power2.inOut', () => {
     sheet.remove();
     // the bar becomes Now Playing's bar in place, exactly over its still copy, then the copy goes
     done?.();
     gsap.set(top, { clearProps: 'transform' });
     ghost?.remove();
     if (stage?.ghost === ghost) stage.ghost = null;
-  } });
+  });
   paint();
 }
 
@@ -4386,7 +4469,12 @@ function lyricIndex(lines, time) {
 // only the lines that can be seen in the lyrics window draw theirs (class "vis"); the rest skip the blur
 // completely. The window is measured in real pixels, so it holds at any screen density or text size.
 // Phones use a smaller blur, which costs less to draw.
-const SOFT_LYRICS = true;
+// Phones with little memory (the entry models) draw the lyrics without the soft-focus copy of each
+// line and change a line's colour at once instead of easing it: both are drawn by the phone's graphics
+// chip on every frame of a move, which those phones cannot keep up with
+const LITE = NATIVE && (navigator.deviceMemory || 8) <= 4;
+if (LITE) document.documentElement.classList.add('lite');
+const SOFT_LYRICS = !LITE;
 // Lines are set at the size of the line being sung and the others are drawn smaller. The sung line
 // therefore rests at its natural size, sharp, and nothing is re-drawn bigger when it settles.
 const REST_SCALE = () => (isMobile.matches ? 1 / 1.12 : 0.8);
@@ -4430,6 +4518,15 @@ function fadeEdges(vp, y = lv(vp).y) {
   const v = lv(vp);
   if (v.ft === top && v.fb === bottom) return;
   v.ft = top; v.fb = bottom;
+  // Now Playing on phones: two shades over the edges, faded in and out by the compositor (a mask
+  // with animated edges re-drew the whole lyrics window on every frame while the lines moved)
+  if (isMobile.matches && vp.closest('.stage')) {
+    vp.classList.add('shade');
+    vp.style.setProperty('--sh', `${Math.round(f)}px`);
+    vp.style.setProperty('--sht', (top / f).toFixed(2));
+    vp.style.setProperty('--shb', (bottom / f).toFixed(2));
+    return;
+  }
   vp.style.setProperty('--ft', `${top}px`);
   vp.style.setProperty('--fb', `${bottom}px`);
 }
@@ -4449,12 +4546,13 @@ function moveTo(list, y, dur, ease = LY_EASE) {
 }
 const SOFT_MAX = 3;   // the soft copy's blur, px; a line at blur b shows b/3 of it
 function lineTo(el, o, b, sc, c, dur) {
-  const t = dur ? `opacity ${dur}s ${LY_EASE}, transform ${dur}s ${LY_EASE}, color ${Math.min(dur, 0.6)}s ${LY_EASE}` : 'none';
+  const t = dur ? `opacity ${dur}s ${LY_EASE}, transform ${dur}s ${LY_EASE}${LITE ? '' : `, color ${Math.min(dur, 0.6)}s ${LY_EASE}`}` : 'none';
   if (el.style.transition !== t) el.style.transition = t;
   el.style.opacity = o;
   el.style.transform = sc === 1 ? 'none' : `scale(${sc})`;
   el.style.color = c;
   if (SOFT_LYRICS && el.lastElementChild?.classList.contains('bl')) {
+    if (el._lc !== c) { el._lc = c; el.style.setProperty('--lc', c); }   // the soft copy's shadow takes the line's colour
     const k = Math.min(1, b / SOFT_MAX), sh = el.firstElementChild, bl = el.lastElementChild;
     const ft = dur ? `opacity ${dur}s ${LY_EASE}` : 'none';
     if (sh.style.transition !== ft) { sh.style.transition = ft; bl.style.transition = ft; }
@@ -4847,13 +4945,26 @@ function panel(html, cls = '') {
   el.className = 'modal ' + cls;
   el.innerHTML = `<div class="panel wide" role="dialog">${html.includes('class="grab"') ? '' : '<div class="grab"></div>'}${html}</div>`;
   layer.appendChild(el);
-  const close = () => gsap.to(el, { autoAlpha: 0, duration: 0.35, ease: 'drift', onComplete: () => el.remove() });
+  const box = $('.panel', el);
+  // Phones: the panel is a sheet that comes up from the bottom edge and goes back down, like Lyrics
+  const sheet = isMobile.matches && !!Element.prototype.animate;
+  const close = sheet
+    ? () => {
+      el.style.pointerEvents = 'none';
+      el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 320, easing: CSS_EASE.drift, fill: 'forwards' });
+      glideY(box, box.offsetHeight + 24, 0.34, 'power2.in', () => el.remove());
+    }
+    : () => gsap.to(el, { autoAlpha: 0, duration: 0.35, ease: 'drift', onComplete: () => el.remove() });
   pushLayer(close);
   // a tap beside the panel closes it (not the tap or swipe that opened it, whose click can land a moment later)
   const opened = performance.now();
   el.addEventListener('click', e => { if ((e.target === el && performance.now() - opened > 350) || e.target.closest('[data-close]')) { sfx('close'); requestClose(); } });
   sheetDrag(el);
-  gsap.timeline().fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.45 }).from($('.panel', el), { y: 18, duration: 0.8 }, 0);
+  if (sheet) {
+    el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: 'linear' });
+    gsap.set(box, { y: box.offsetHeight + 24 });
+    glideY(box, 0, 0.5, 'cozy', () => gsap.set(box, { clearProps: 'transform' }));
+  } else gsap.timeline().fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.45 }).from(box, { y: 18, duration: 0.8 }, 0);
   sfx('open');
   return { el, close: () => requestClose() };
 }

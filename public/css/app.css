@@ -175,10 +175,10 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .cover img.ready { opacity: 1; }
 .cover img.now { transition: none; } /* artwork seen before appears at once */
 .flier { position: fixed; left: 0; top: 0; z-index: 50; margin: 0; pointer-events: none; transform-origin: 0 0; contain: layout paint; } /* stand-in during a flight; no will-change, so its picture is drawn sharp at every size, like the real one */
-/* Text is drawn the same way in motion and at rest. On Windows, text on its own layer is smoothed in grey
-   and text at rest in colour (ClearType), so a fade looked lighter until it ended. Keeping these parts on a
-   clear layer of their own gives grey smoothing all the time, with nothing that changes at the end. */
-.shell, .stage .top, .stage .content { will-change: transform; }
+/* Phones keep these parts on layers of their own, ready to move. Computers no longer do: on Windows a
+   permanent layer drew all text with grey smoothing, which looked soft and jagged on 1080p screens. Text
+   at rest is now smoothed in colour (ClearType) and sharp; during a fade it is grey for a moment. */
+@media (max-width: 760px) { .shell, .stage .top, .stage .content { will-change: transform; } }
 .cover::after { content: ''; position: absolute; inset: 0; background: #fff; opacity: 0; transition: opacity .4s var(--ease); pointer-events: none; }
 
 /* ---------- download page ---------- */
@@ -340,7 +340,7 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .vhead { display: block; }
 .empty { max-width: 30rem; font-size: 0.9375rem; line-height: 1.6; color: var(--muted); }
 .empty a { color: var(--sage); }
-.view { will-change: opacity; }
+@media (max-width: 760px) { .view { will-change: opacity; } }
 
 /* search */
 .search { display: flex; align-items: center; gap: 0.5rem; height: var(--ctl-s); padding: 0 0.75rem; border: 1px solid var(--line-hi); border-radius: var(--r-s); color: var(--muted); cursor: text; transition: border-color .3s var(--ease), background-color .3s var(--ease); }
@@ -527,6 +527,11 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
   -webkit-mask-image: linear-gradient(transparent 0, #000 var(--ft), #000 calc(100% - var(--fb)), transparent 100%);
           mask-image: linear-gradient(transparent 0, #000 var(--ft), #000 calc(100% - var(--fb)), transparent 100%); }
 @media (min-width: 761px) and (orientation: portrait) and (min-height: 900px) { .lyrics .viewport { height: min(46rem, 62vh); } }
+/* phones, Now Playing: the edges fade under two shades of the page colour instead of a mask */
+.lyrics .viewport.shade { -webkit-mask-image: none; mask-image: none; transition: none; }
+.lyrics .viewport.shade::before, .lyrics .viewport.shade::after { content: ''; position: absolute; left: 0; right: 0; z-index: 1; height: var(--sh, 4rem); pointer-events: none; transition: opacity .7s var(--ease); will-change: opacity; }
+.lyrics .viewport.shade::before { top: 0; opacity: var(--sht, 0); background: linear-gradient(var(--ground), color-mix(in srgb, var(--ground) 0%, transparent)); }
+.lyrics .viewport.shade::after { bottom: 0; opacity: var(--shb, 0); background: linear-gradient(color-mix(in srgb, var(--ground) 0%, transparent), var(--ground)); }
 .lyrics .lback { position: absolute; left: 0; right: 0; bottom: 0.75rem; width: max-content; margin: 0 auto; display: inline-flex; align-items: center; gap: 0.375rem; height: 2rem; padding: 0 0.875rem 0 0.75rem; border: 1px solid var(--line); border-radius: var(--r-s); background: var(--raised); color: var(--text); font-size: 0.8125rem; z-index: 2; }
 .lyrics .lback:hover { background: var(--panel); }
 .lyrics .lback svg { transition: transform .35s var(--ease); }
@@ -536,7 +541,9 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .lyrics .viewport .ln { max-width: 100%; } /* set at the sung size; other lines are drawn at 80% */
 .lyrics .viewport .ln { position: relative; }
 .lyrics .viewport .ln > .sh { display: block; opacity: 0; }   /* soft focus on desktops: the sharp line and its soft copy */
-.lyrics .viewport .ln > .bl { position: absolute; inset: 0; padding: inherit; filter: blur(var(--soft, 3px)); pointer-events: none; display: none; }
+/* the soft copy is drawn blurred once, as a shadow of see-through letters, instead of a blur filter that
+   the graphics chip re-applies on every frame while the line fades or moves (filter blur(s) ≈ shadow 2s) */
+.lyrics .viewport .ln > .bl { position: absolute; inset: 0; padding: inherit; color: transparent; text-shadow: 0 0 calc(2 * var(--soft, 3px)) var(--lc, var(--text)); pointer-events: none; display: none; }
 .lyrics .viewport .ln.vis > .bl { display: block; }
 .lyrics .viewport .ln > .bl { text-wrap: balance; }   /* the sharp copy (.sh) is balanced too; both must break the same way or the line shows twice */   /* only lines inside the lyrics window draw their blur */
 @media (max-width: 760px) { .lyrics .viewport { --soft: 2px; } }   /* phones: a lighter blur, cheaper to draw */
@@ -560,6 +567,7 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 
 .textlink.danger:hover { color: var(--danger, #e5484d); }
 .lyrics .ln .tl { margin-top: 0.25rem; font-size: .5em; font-weight: 400; letter-spacing: 0; line-height: 1.4; color: var(--muted); } /* the translation, below the romanised line */
+.lyrics .viewport .ln > .bl .tl { color: transparent; text-shadow: 0 0 calc(2 * var(--soft, 3px)) var(--muted); }   /* its soft copy keeps its own colour */
 .lyrics .ln .rm { margin-top: 0.25rem; font-size: .5em; font-weight: 400; letter-spacing: 0; line-height: 1.4; opacity: .7; }
 .lyrics .none h2 { max-width: 37.5rem; font-size: clamp(2rem, 3.4vw, 2.5rem); line-height: 1.2; }
 .lyrics .none p { margin-top: 1rem; font-size: 0.8125rem; color: var(--muted); }

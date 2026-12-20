@@ -10,6 +10,7 @@ self.FOLIO_RELEASES = [
     fixed: [
       'Lyrics you scroll by hand go back to the sung line 2 seconds after you let go (it was 4)',
       'Translate turns off at once when you unpick the last language and there is nothing else to show',
+      'Computers: text is sharper on 1080p screens (it was drawn with grey smoothing all the time)',
     ],
   },
   {
@@ -491,6 +492,19 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '3.1.0-nightly.3',
+    date: '2026-12-20',
+    new: [
+      'Info, Up next and the other panels come up from the bottom of the screen and go back down, like Lyrics',
+    ],
+    fixed: [
+      'Smoother on every phone: opening and closing Now Playing, ImConcert, Lyrics and the panels now run on the phone\'s graphics chip, so they keep moving evenly while the page is still being built',
+      'Lyrics cost the phone about half as much to draw: the soft focus is drawn once instead of on every frame, and the faded edges no longer redraw the whole window as the lines move',
+      'Phones with 4 GB of memory or less show the lyrics without soft focus and change a line\'s colour at once, so they keep up',
+      'The page under Now Playing is not drawn while Now Playing covers it',
+    ],
+  },
   {
     build: '3.1.0-nightly.2',
     date: '2026-12-20',
