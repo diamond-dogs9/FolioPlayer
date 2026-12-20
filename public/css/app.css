@@ -1409,3 +1409,7 @@ p, li, .lede, .note, .rnote, .snote, .beta { text-wrap: pretty; }
   .np h1.squeezed { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .np .sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; }
 }
+
+/* Settings › Other › Frame meter: the last measurements, small and copyable */
+.fmeter .fmlist { margin-top: 0.5rem; display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.6875rem; line-height: 1.4; color: var(--muted); user-select: text; -webkit-user-select: text; }
+.fmeter .fmbtns { display: flex; align-items: center; gap: 1rem; margin-top: 0.5rem; }

@@ -1,0 +1,30 @@
+name: Tests
+
+# Runs FolioPlayer in Chromium (as a phone inside the Android app, and as a computer) and checks the
+# gestures, motions, lyrics, menus, translation and player. See tests/README.md.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Playwright and Chromium
+        run: |
+          python3 -m pip install --user -r tests/requirements.txt
+          python3 -m playwright install --with-deps chromium
+      - name: Run the tests
+        run: python3 tests/run.py
