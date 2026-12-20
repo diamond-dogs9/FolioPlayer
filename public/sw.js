@@ -12,6 +12,7 @@ const SHELL = [
   '/js/FolioEngine/peaks.js', '/js/FolioEngine/lyrics.js', '/js/FolioEngine/romaji.js', '/js/FolioEngine/kuromoji-worker.js', '/js/FolioEngine/translit.js', '/js/FolioEngine/online.js', '/js/FolioEngine/translate.js', '/js/FolioEngine/karaoke.js', '/js/FolioEngine/history.js', '/js/FolioEngine/audio.js', '/js/FolioEngine/eqfile.js', '/js/FolioEngine/concert.js', '/js/theme.js', '/js/FolioEngine/playlists.js', '/js/FolioEngineM/music.js', '/js/FolioEngineM/playback.js', '/js/FolioEngineM/translate.js',
   '/vendor/gsap.min.js',
   '/fonts/dm-sans-var.woff2', '/fonts/dm-mono-400.woff2',
+  '/fonts/dm-sans-100-hinted.woff2', '/fonts/dm-sans-400-hinted.woff2', '/fonts/dm-sans-500-hinted.woff2', '/fonts/dm-sans-600-hinted.woff2', '/fonts/dm-sans-700-hinted.woff2',
   '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png', '/icons/favicon-48.png', '/icons/monochrome-512.png',
 ];
 
