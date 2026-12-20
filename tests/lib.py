@@ -168,7 +168,10 @@ async def phone(browser, report, w=412, h=915, dpr=2.6, lite=False, translate=Fa
     await pg.route('https://lrclib.net/**', lambda r: r.fulfill(status=404, body='[]'))
     p = Page(pg, await ctx.new_cdp_session(pg), report)
     await pg.goto(URL + '/'); await p.wait(1500)
-    await pg.click('[data-act="pick"]'); await p.wait(2500)
+    await pg.click('[data-act="pick"]'); await p.wait(900)
+    if await pg.query_selector('[data-setupgo]'):   # first run on Android: the folder setup
+        await pg.click('[data-setupgo]')
+    await p.wait(1800)
     await p.js("document.querySelectorAll('.modal').forEach(m=>m.remove())")
     await p.js("(async()=>{const {playAlbum}=await import('/js/FolioEngine/player.js');const a=window.__folio.lib.albumMap.get([...window.__folio.lib.albumMap.keys()].find(k=>k.startsWith('album a')));await playAlbum(a,0)})()")
     await p.wait(1800)
