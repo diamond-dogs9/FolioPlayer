@@ -16,6 +16,8 @@ import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview,
 import { LIMITS, PlaylistError, playlists, createPlaylist, renamePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistItem, deletePlaylist, setPlaylistImage, clearPlaylistImage, playlistImageUrl, playlistImageNow } from './FolioEngine/playlists.js';
 import { audio, ensure as ensureAudio, BANDS, BAND_LABELS, MAX_DB, PRESETS, GROUPS, setEq, usePreset, setBand, savePreset, deletePreset, presetName, setMode, setPeqBand, addPeqBand, removePeqBand, importEq, exportEq, curveNow, FREQS, PEQ_MAX, PEQ_TYPES, hasGain, setConcert, exportState, importState, VENUES, rates, eqNow } from './FolioEngine/audio.js';
 import { NATIVE, setGround, touchFeedback, appInfo, watchPhoneMusic, phoneMusicSignature, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
+import { installTranslator } from './FolioEngineM/translate.js';
+installTranslator();   // Android: the phone's translator, before anything asks whether there is one
 
 // ---------- motion: two named curves, no plugins ----------
 const gsap = window.gsap;
@@ -2064,8 +2066,15 @@ function closeMenu() {
   gsap.to(el, { autoAlpha: 0, scale: 0.97, duration: 0.15, ease: 'drift', onComplete: () => el.remove() });
 }
 // The button pressed last: a second press on the button that opened a menu closes that menu, as More does
-let pressedBtn = null;
-addEventListener('pointerdown', e => { pressedBtn = e.target.closest?.('button, [role="button"]') || null; }, true);
+let pressedBtn = null, pressedEl = null;
+addEventListener('pointerdown', e => { pressedBtn = e.target.closest?.('button, [role="button"]') || null; pressedEl = e.target.closest?.('.sr-row, .trk, .card, .row, button, [role="button"], [data-sr], [data-mf]') || null; }, true);
+// the safe edges of the screen (status bar, gesture bar), measured once from the CSS that knows them
+let safeProbe = null;
+const safeEdges = () => {
+  if (!safeProbe) { safeProbe = document.createElement('div'); safeProbe.style.cssText = 'position:fixed;left:0;top:0;width:0;visibility:hidden;pointer-events:none;height:var(--st);border-bottom:solid 0 transparent;padding-bottom:var(--sb)'; document.body.appendChild(safeProbe); }
+  const cs = getComputedStyle(safeProbe);
+  return { top: parseFloat(cs.height) || 0, bottom: parseFloat(cs.paddingBottom) || 0 };
+};
 function openMenu(x, y, items, after, { sticky = false } = {}) {
   const held = performance.now() - pressedLong < 400;   // opened by a long press: a menu for that row, not a button's
   const from = held ? null : pressedBtn;
@@ -2078,9 +2087,29 @@ function openMenu(x, y, items, after, { sticky = false } = {}) {
   el.innerHTML = items.map((it, i) => it === '-' ? '<div class="cm-sep" role="separator"></div>'
     : `<button class="cm-row" role="menuitem" data-cm="${i}">${it.icon || '<span class="cm-i"></span>'}<span>${esc(it.label)}</span></button>`).join('');
   document.body.appendChild(el);
-  const w = el.offsetWidth, h = el.offsetHeight;
-  el.style.left = Math.min(x, innerWidth - w - 8) + 'px';
-  el.style.top = (y + h > innerHeight - 8 ? Math.max(8, y - h) : y) + 'px';
+  // Where it goes: next to what was pressed (below it, else above it), never over the status bar, the
+  // gesture bar or a search box at the top, and placed again if the screen changes size (the keyboard
+  // closing after a hold in search used to leave it pinned to the top of the screen)
+  const anchor = held || isMobile.matches ? pressedEl : null;
+  const place = () => {
+    const edge = safeEdges(), H = window.visualViewport?.height || innerHeight;
+    const head = $('.msheet .mtop');
+    const topMin = Math.max(edge.top + 8, head ? head.getBoundingClientRect().bottom + 8 : 0);
+    const botMax = H - edge.bottom - 8;
+    el.style.maxHeight = Math.max(160, botMax - topMin) + 'px';
+    el.style.overflowY = 'auto';
+    const w = el.offsetWidth, h = el.offsetHeight;
+    let top;
+    const r = anchor?.isConnected ? anchor.getBoundingClientRect() : null;
+    if (r && r.bottom > topMin && r.top < botMax) {
+      top = r.bottom + 4 + h <= botMax ? r.bottom + 4 : r.top - 4 - h >= topMin ? r.top - 4 - h : y - h / 2;
+    } else top = y + h > botMax ? y - h : y;
+    el.style.top = Math.round(Math.min(Math.max(top, topMin), botMax - h)) + 'px';
+    el.style.left = Math.round(Math.min(Math.max(8, x), innerWidth - w - 8)) + 'px';
+  };
+  place();
+  const replace = () => { if (menuEl === el) place(); else window.visualViewport?.removeEventListener('resize', replace); };
+  window.visualViewport?.addEventListener('resize', replace);
   menuEl = el;
   el._from = from;
   gsap.fromTo(el, { autoAlpha: 0, scale: 0.97, transformOrigin: '0 0' }, { autoAlpha: 1, scale: 1, duration: 0.2, ease: 'power2.out' });
@@ -2249,13 +2278,16 @@ function bindDock() {
     if (e.target.closest('.now') && player.current()) { if (audio.state.concert) openConcert(); else openStage('now'); }
   });
   bindSeek($('.dock .seek'));
-  // phones: swipe the mini player up to open Now Playing
+  // Phones: pull the mini player up and Now Playing comes out from under the finger. The bar follows the
+  // finger and fades; a little way up it is gone and Now Playing appears where the finger is, its lower
+  // edge fading into the page, and rises with it. Let go past a third of the screen, or flick, and it
+  // settles full screen. Let go before it appears, or while pulling back down, and the bar comes back.
+  let y0 = 0;
   drag($('.dock .now'), {
-    filter: () => isMobile.matches && !!player.current(),
+    filter: e => { y0 = e.clientY; return isMobile.matches && !!player.current(); },
     onStart: axis => axis === 'y',
-    // a short pull: the bar gives a little under the finger, never more than a few pixels
-    onMove: (dx, dy) => gsap.set(dock, { y: Math.max(-12, Math.min(0, dy) * 0.2) }),
-    onEnd: (dx, dy, axis, vx, vy) => { if (dy < -40 || vy < -500) openStage('now'); else gsap.to(dock, { y: 0, duration: 0.35 }); },
+    onMove: (dx, dy) => pullStage(Math.max(0, -dy), y0 + dy),
+    onEnd: (dx, dy, axis, vx, vy) => pullEnd(Math.max(0, -dy), vy, axis === 'cancel'),
   });
 }
 
@@ -2761,7 +2793,7 @@ function stageInner(mode) {
 
 const artSel = mode => (mode === 'lyrics' ? '.lyrics .art .cover' : '.np .art .cover');
 
-function openStage(mode = 'now') {
+function openStage(mode = 'now', { pull = false } = {}) {
   const t = player.current();
   if (!t) return;
   if (stage) { if (stage.mode !== mode) toggleLyrics(); return; }
@@ -2805,8 +2837,18 @@ function openStage(mode = 'now') {
   wireStage();
   pushLayer(closeStage);
   if (mode === 'lyrics') pushLayer(() => switchStage('now'));
-  sfx('open');
   refreshLyrics();
+  // Opened by pulling the bar up: the finger moves it from here on (pullStage), so there is no intro
+  if (pull) {
+    stage.pulling = true;
+    const fade = document.createElement('div');
+    fade.className = 'pullfade';
+    el.appendChild(fade);
+    stage.fade = fade;
+    gsap.set(el, { autoAlpha: 0, y: innerHeight });
+    return;
+  }
+  sfx('open');
 
   // the stage fades in as one piece; the artwork grows out of the dock on top of it
   landFlights();
@@ -2819,6 +2861,47 @@ function openStage(mode = 'now') {
   flight($('.dock .now .cover'), $(artSel(mode), pane), { duration: 1 });
   // phones: the bar is gone at once, before Now Playing has appeared (it never slides back over the controls)
   if (isMobile.matches) { const d = $('.dock'); gsap.killTweensOf(d); gsap.to(d, { autoAlpha: 0, duration: 0.1, ease: 'none', onComplete: () => gsap.set(d, { y: 0 }) }); }
+}
+
+// ---------- pulling the bar up into Now Playing (phones) ----------
+const PULL_BAR = 0.25, PULL_SHOW = 0.12, PULL_FADE = 0.3;   // shares of the screen: bar gone, stage appears, its fading edge
+let pullTrail = [];   // the last moments of the pull, to tell whether the finger is going back down
+function pullStage(d, fingerY) {
+  const H = innerHeight, dock = $('.dock'), now = performance.now();
+  pullTrail.push([now, d]);
+  while (pullTrail.length > 2 && now - pullTrail[0][0] > 120) pullTrail.shift();
+  gsap.set(dock, { y: -Math.min(d, H * PULL_BAR), opacity: 1 - Math.min(1, d / (H * PULL_BAR)) });
+  if (audio.state.concert) return;            // ImConcert opens on release, as a tap does
+  if (d < H * PULL_SHOW) { if (stage?.pulling) gsap.set(stage.el, { autoAlpha: 0, y: H }); return; }
+  if (!stage) openStage('now', { pull: true });
+  if (!stage?.pulling) return;
+  const q = Math.min(1, (d - H * PULL_SHOW) / (H * (1 - PULL_SHOW)));
+  const y = Math.max(0, Math.min(H, fingerY - 24));
+  gsap.set(stage.el, { y, autoAlpha: Math.min(1, 0.3 + q * 1.4) });
+  gsap.set(stage.fade, { y: H - y - H * PULL_FADE, autoAlpha: 1 - q });   // the lower edge, where the screen ends, fades
+}
+function pullEnd(d, vy, cancelled) {
+  const H = innerHeight, dock = $('.dock');
+  // Once Now Playing has come out, letting go opens it, unless the finger was moving back down
+  const back = pullTrail.length > 1 && pullTrail[0][1] - d > 24;
+  pullTrail = [];
+  const go = !cancelled && (stage?.pulling ? !back : d > H / 3 || vy < -600);
+  if (audio.state.concert) { if (go || d > 40) openConcert(); gsap.to(dock, { y: 0, opacity: 1, duration: 0.35 }); return; }
+  if (!stage?.pulling) {
+    if (go || (!cancelled && d > 40)) openStage('now');   // a short flick
+    else gsap.to(dock, { y: 0, opacity: 1, duration: 0.35 });
+    return;
+  }
+  const st = stage;
+  if (go) {
+    sfx('open');
+    gsap.to(st.el, { y: 0, autoAlpha: 1, duration: 0.42, ease: 'cozy', overwrite: true, onComplete: () => { st.pulling = false; gsap.set(st.el, { clearProps: 'transform' }); st.fade?.remove(); } });
+    gsap.to(st.fade, { autoAlpha: 0, duration: 0.3 });
+    gsap.to(dock, { opacity: 0, duration: 0.1, onComplete: () => gsap.set(dock, { autoAlpha: 0, y: 0, opacity: 0 }) });
+  } else {
+    gsap.to(st.el, { y: H, autoAlpha: 0, duration: 0.3, ease: 'power2.in', overwrite: true, onComplete: () => { if (stage === st) { st.quiet = true; requestClose(); } } });
+    gsap.to(dock, { y: 0, opacity: 1, duration: 0.3 });
+  }
 }
 
 // "Go to artist", once for each artist of the song (the first few)
@@ -3585,8 +3668,9 @@ function toggleLyrics() {
 // while the artwork flies back into the dock and becomes the dock's cover in the same frame.
 function closeStage() {
   if (!stage) return;
-  const { el, mode, dragClose, pane, intro } = stage;
+  const { el, mode, dragClose, pane, intro, quiet } = stage;
   stage = null;
+  if (quiet) { el.remove(); const d = $('.dock'); gsap.killTweensOf(d); gsap.set(d, { autoAlpha: 1, y: 0 }); return; }   // a pull let go too early: it was never open
   intro?.progress(1);
   landFlights();
   el.style.pointerEvents = 'none';
@@ -4220,7 +4304,7 @@ const lyRO = typeof ResizeObserver === 'function' ? new ResizeObserver(es => {
 }) : null;
 const lv = vp => vp._ly || (lyRO?.observe(vp), vp._ly = { idx: -2, snap: true, free: false, y: 0, timer: 0 });
 function resetLyricViews(snap = true) { for (const vp of lyricViewports()) { const v = lv(vp); v.idx = -2; if (snap) v.snap = true; } }
-const RETURN_AFTER = 4000;     // a view let go by scrolling follows the song again 4 s after the last touch or wheel
+const RETURN_AFTER = 2000;     // a view let go by scrolling follows the song again 2 s after the last touch or wheel
 const lineMid = el => el.offsetTop + el.offsetHeight / 2;
 const centreOf = (vp, el) => Math.round(vp.clientHeight / 2 - lineMid(el));
 // how far the list may move: any line can be brought to the middle, no further
