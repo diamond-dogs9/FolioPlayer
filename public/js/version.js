@@ -493,6 +493,18 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
   {
+    build: '3.1.0-nightly.6',
+    date: '2026-12-20',
+    new: [
+      'Storage in Settings › Other: what FolioPlayer keeps on the phone, folder by folder, with Copy. Your music is not counted',
+    ],
+    fixed: [
+      'Smoother openings on phones with fast screens: Now Playing, Lyrics, Up next and Info are built first and start moving once they are drawn (about 15–35 ms later), instead of moving while the phone is still building them',
+      'Closing Now Playing no longer has to redraw the whole page underneath in its first frames',
+      'The frame meter counts one frame per screen refresh and shows the wait before a motion separately from the motion itself',
+    ],
+  },
+  {
     build: '3.1.0-nightly.5',
     date: '2026-12-20',
     new: [

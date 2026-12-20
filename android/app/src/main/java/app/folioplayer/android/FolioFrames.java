@@ -51,25 +51,33 @@ public class FolioFrames extends Plugin {
             synchronized (frames) { f = new ArrayList<>(frames); frames.clear(); }
             JSObject out = new JSObject();
             out.put("hz", Math.round(hz));
-            out.put("frames", f.size());
-            if (f.size() > 1) {
+            // WebView can report more than one frame for one refresh: keep one per refresh, its slowest
+            List<long[]> u = new ArrayList<>();
+            for (long[] x : f) {
+                if (!u.isEmpty() && u.get(u.size() - 1)[0] == x[0]) { long[] last = u.get(u.size() - 1); last[1] = Math.max(last[1], x[1]); }
+                else u.add(new long[] { x[0], x[1] });
+            }
+            out.put("frames", u.size());
+            if (u.size() > 2) {
                 double period = 1e9 / hz;
-                long first = f.get(0)[0], last = f.get(f.size() - 1)[0];
+                // the first gap is the wait before the motion starts (the page being built), reported on its own
+                long first = u.get(1)[0], last = u.get(u.size() - 1)[0];
                 long missed = 0, slow = 0, worstGap = 0, worstWork = 0;
-                for (int i = 0; i < f.size(); i++) {
-                    if (i > 0) {
-                        long gap = f.get(i)[0] - f.get(i - 1)[0];
+                for (int i = 1; i < u.size(); i++) {
+                    if (i > 1) {
+                        long gap = u.get(i)[0] - u.get(i - 1)[0];
                         worstGap = Math.max(worstGap, gap);
                         missed += Math.max(0, Math.round(gap / period) - 1);
                     }
-                    worstWork = Math.max(worstWork, f.get(i)[1]);
-                    if (f.get(i)[1] > period) slow++;
+                    worstWork = Math.max(worstWork, u.get(i)[1]);
+                    if (u.get(i)[1] > period * 2) slow++;
                 }
                 double span = (last - first) / 1e6;
+                out.put("start", Math.round((u.get(1)[0] - u.get(0)[0]) / 1e5) / 10.0);   // ms before the motion's first frame
                 out.put("ms", Math.round(span));
-                out.put("fps", Math.round((f.size() - 1) / (span / 1000.0)));
-                out.put("missed", missed);              // screen refreshes with no new frame
-                out.put("slow", slow);                  // frames that took longer than one refresh to make
+                out.put("fps", span > 0 ? Math.round((u.size() - 2) / (span / 1000.0)) : 0);
+                out.put("missed", missed);              // screen refreshes with no new frame, during the motion
+                out.put("slow", slow);                  // frames that took more than two refreshes to make
                 out.put("worstGap", Math.round(worstGap / 1e5) / 10.0);    // ms between two frames, at most
                 out.put("worstWork", Math.round(worstWork / 1e5) / 10.0);  // ms to make one frame, at most
             }

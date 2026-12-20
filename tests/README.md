@@ -32,9 +32,13 @@ They also run on GitHub for every pull request and every push to main (the **Tes
 | `test_translate.py` | Translate on the first press, and turning off when the last language is unpicked |
 | `test_concert.py` | ImConcert venues reaching the player |
 | `test_player.py` | Play, seek, pause, the phone's own Next, reopening the app mid-song |
-| `test_meter.py` | The frame meter in Settings: measuring each motion and copying the report |
+| `test_meter.py` | The frame meter and the storage list in Settings |
 | `test_desktop.py` | Now Playing on computers, hinted DM Sans on ordinary screens, shuffle and repeat, the website |
 
 ## Adding a test
 
 Add an `async def test_something(t)` to a `test_*.py` file. Its first line of documentation is the name shown in the report. `await t.phone()` or `await t.desktop()` gives a page with helpers (`tap`, `swipe`, `tapsel`, `js`, `check`). Use `p.check(condition, 'what should be true', detail)` for each expectation.
+
+## Large library benchmark
+
+`python3 tests/bench_library.py /path/to/songs` turns every FLAC, AAC, MP3 and Ogg file in a folder into a song on the fake phone. It prints the scan time, how many megabytes were read, what is stored afterwards, memory, and how smoothly Home, Library, Albums and Artists scroll on a CPU 4× slower. It is not part of the test run.

@@ -26,12 +26,14 @@ async function finish() {
   await c.android;
   let a = null;
   try { a = await P()?.stop?.(); } catch { a = null; }
+  // the first gap is the wait before the motion starts; the rest is the motion itself
+  const start = c.raf.length ? c.raf[0] - c.t0 : 0;
   const gaps = c.raf.slice(1).map((t, i) => t - c.raf[i]);
   const span = c.raf.length > 1 ? c.raf[c.raf.length - 1] - c.raf[0] : 0;
   const r = {
     name: c.name,
     screen: a && a.frames > 1 ? a : null,
-    page: gaps.length ? { fps: Math.round(gaps.length / (span / 1000)), worst: Math.round(Math.max(...gaps) * 10) / 10, ms: Math.round(span) } : null,
+    page: gaps.length ? { fps: Math.round(gaps.length / (span / 1000)), worst: Math.round(Math.max(...gaps) * 10) / 10, ms: Math.round(span), start: Math.round(start) } : null,
   };
   results.unshift(r);
   if (results.length > 60) results.length = 60;
@@ -40,7 +42,7 @@ async function finish() {
 
 export const line = r => {
   const s = r.screen, p = r.page;
-  return `${r.name}: ` + (s ? `screen ${s.fps} fps at ${s.hz} Hz over ${s.ms} ms, ${s.missed} missed, ${s.slow} slow, worst gap ${s.worstGap} ms, worst frame ${s.worstWork} ms` : 'screen: no frames reported')
+  return `${r.name}: ` + (s ? `start ${s.start} ms, then ${s.fps} fps at ${s.hz} Hz over ${s.ms} ms, ${s.missed} missed, worst gap ${s.worstGap} ms, worst frame ${s.worstWork} ms, ${s.slow} slow` : 'screen: no frames reported')
     + (p ? ` | page ${p.fps} fps, worst ${p.worst} ms` : '');
 };
 

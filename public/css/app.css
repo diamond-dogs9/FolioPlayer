@@ -1411,5 +1411,5 @@ p, li, .lede, .note, .rnote, .snote, .beta { text-wrap: pretty; }
 }
 
 /* Settings › Other › Frame meter: the last measurements, small and copyable */
-.fmeter .fmlist { margin-top: 0.5rem; display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.6875rem; line-height: 1.4; color: var(--muted); user-select: text; -webkit-user-select: text; }
-.fmeter .fmbtns { display: flex; align-items: center; gap: 1rem; margin-top: 0.5rem; }
+.fmeter .fmlist, .fstore .fmlist { margin-top: 0.5rem; display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.6875rem; line-height: 1.4; color: var(--muted); user-select: text; -webkit-user-select: text; }
+.fmeter .fmbtns, .fstore .fmbtns { display: flex; align-items: center; gap: 1rem; margin-top: 0.5rem; }
