@@ -2,6 +2,16 @@
 // To release: add an entry at the top, deploy. Installed apps update themselves and show it once.
 self.FOLIO_RELEASES = [
   {
+    version: '3.1.0',
+    date: '2026-12-20',
+    new: [
+      'Menus open next to what you pressed, below it or above it, and never over the search box',
+    ],
+    fixed: [
+      'Lyrics you scroll by hand go back to the sung line 2 seconds after you let go (it was 4)',
+    ],
+  },
+  {
     version: '3.0.1',
     date: '2026-12-19',
     note: 'A patch: small fixes after 3.0.0.',
@@ -480,6 +490,19 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '3.1.0-nightly.1',
+    date: '2026-12-20',
+    new: [
+      'Translate on the phone: lyrics in English or Indonesian, made on this device with Google ML Kit. A language downloads once (about 30 MB), then works offline, and your lyrics never leave the phone',
+      'Pull the bar up into Now Playing: the bar fades under your finger, Now Playing comes out where your finger is and rises with it. Once it shows, let go and it opens full screen; pull back down and the bar returns',
+      'Menus open next to what you pressed, never over the status bar or the search box',
+    ],
+    fixed: [
+      'Holding a song in Search no longer throws its menu to the top of the screen when the keyboard closes',
+      'Lyrics you scroll by hand go back to the sung line 2 seconds after you let go',
+    ],
+  },
   {
     build: '3.0.1-nightly.3',
     date: '2026-12-20',

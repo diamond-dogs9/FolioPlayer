@@ -476,6 +476,7 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .stage .content { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .stage .pane { flex: 1; min-height: 0; display: flex; flex-direction: column; contain: layout style; } /* a change inside one page does not re-lay the other */
 .stage .pane.out { position: absolute; inset: 0; pointer-events: none; }
+.stage .pullfade { position: absolute; left: 0; right: 0; top: 0; height: 30vh; z-index: 3; pointer-events: none; background: linear-gradient(to bottom, transparent, var(--ground) 85%); will-change: transform, opacity; }
 .stage .top.topghost { position: absolute; left: 0; right: 0; top: 0; z-index: 1; pointer-events: none; } /* phones: Now Playing's bar, still, under the Lyrics sheet and its bar */
 .stage .pane.sheet { position: absolute; inset: 0; z-index: 1; background: var(--ground); will-change: transform; contain: strict; } /* phones: Lyrics slide over Now Playing as one layer */ /* the layout being left keeps its exact place while it fades */
 .stage .top { display: flex; align-items: center; justify-content: space-between; height: 5rem; flex: none; padding: 0 var(--inline); }
