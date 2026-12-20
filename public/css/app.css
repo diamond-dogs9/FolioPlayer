@@ -1423,5 +1423,6 @@ p, li, .lede, .note, .rnote, .snote, .beta { text-wrap: pretty; }
 .lyrics .none h2, .lyrics .none p { margin-inline: auto; }
 /* Android, first run: choosing folders before the library is read */
 .onboard.fsetup { justify-content: flex-start; padding-top: calc(var(--st, 0px) + 3rem); overflow-y: auto; }
-.onboard.fsetup .flist { width: min(100%, 32rem); margin: 1rem 0 1.5rem; text-align: left; }
+.onboard.fsetup .flist { width: min(100%, 32rem); margin: 1.5rem 0 2rem; text-align: left; }
+.onboard.fsetup .sub { margin-bottom: 1.25rem; }
 .onboard.fsetup .sub { max-width: 32rem; }

@@ -13,6 +13,8 @@ self.FOLIO_RELEASES = [
       'Computers: text is sharper on 1080p screens: DM Sans now comes with hinting on ordinary screens, so letters line up with the pixels, and text is no longer drawn with grey smoothing all the time',
       'A song without lyrics shows its message in the middle of the lyrics area',
       'The first press of Translate says what to expect and what to do if nothing shows, and a song that cannot be translated says so',
+      'Lyrics no longer blink out for a moment when Latin letters or a translation arrive: the lines change in place',
+      'Notes stay up longer when they are long, and several in a row are shown one after another instead of replacing each other',
     ],
   },
   {
@@ -494,6 +496,16 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '3.1.0-nightly.8',
+    date: '2026-12-20',
+    fixed: [
+      'Lyrics no longer blink dark for a moment a few seconds after opening: when Latin letters or a translation arrive, the lines change in place',
+      'Translate: downloading a language shows a note when it starts and when it is done, and the button shows the megabytes arriving instead of a 0% that never moved. A language already on the phone says nothing',
+      'First run: Continue sits right under the description, above the folder list, so a long list cannot push it away or under a finger',
+      'Long notes stay up long enough to read, and notes in a row wait their turn',
+    ],
+  },
   {
     build: '3.1.0-nightly.7',
     date: '2026-12-20',

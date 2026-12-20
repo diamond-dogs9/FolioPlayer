@@ -122,4 +122,23 @@ public class FolioTranslate extends Plugin {
         open.clear();
         if (identifier != null) identifier.close();
     }
+
+    // How much the translator's model folder (and the cache, where downloads may wait) holds now, so the
+    // page can show a download growing. ML Kit itself reports no progress.
+    @PluginMethod
+    public void downloadedBytes(PluginCall call) {
+        java.io.File models = new java.io.File(getContext().getNoBackupFilesDir(), "com.google.mlkit.translate.models");
+        JSObject out = new JSObject();
+        out.put("bytes", size(models) + size(getContext().getCacheDir()));
+        call.resolve(out);
+    }
+
+    private static long size(java.io.File f) {
+        if (f == null || !f.exists()) return 0;
+        if (f.isFile()) return f.length();
+        long s = 0;
+        java.io.File[] kids = f.listFiles();
+        if (kids != null) for (java.io.File k : kids) s += size(k);
+        return s;
+    }
 }

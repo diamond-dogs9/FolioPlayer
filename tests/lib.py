@@ -85,6 +85,7 @@ P.FolioTranslate={
  availability:async({source,target})=>(__trcalls.push(['av',source,target]),{state: ready.has(source+'>'+target)?'available':'downloadable'}),
  prepare:async({source,target})=>{__trcalls.push(['prepare',source,target]);await new Promise(r=>setTimeout(r,800));ready.add(source+'>'+target)},
  translate:async({source,target,text})=>{__trcalls.push(['tr',source,target]);return {text:text.split('\\n').map(l=>l?('['+target+'] '+l):l).join('\\n')}},
+ downloadedBytes:async()=>({bytes: Math.round(performance.now()*20000)}),
  identify:async({text})=>({languages:[{lang:/[\\u3040-\\u30ff\\u4e00-\\u9fff]/.test(text)?'ja':'en',confidence:0.9}]}),
 };})();
 """
