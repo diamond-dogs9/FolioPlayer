@@ -709,6 +709,8 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
   .dock.idle { display: none; }
 
   /* Now Playing: one column, the whole block centred in the space between the top bar and the bottom edge */
+  .concert .top, .concert .cbody { touch-action: none; } /* pulled down to close, like Now Playing */
+  .concert .clyr { touch-action: pan-y; }
   .stage .top { height: calc(3.5rem + var(--st)); padding: var(--st) 1.25rem 0; touch-action: none; position: relative; background: var(--ground); } /* solid: it slides with the Lyrics sheet over Now Playing */
   .stage .top .lbl { display: none; }
   .stage .top .ib { width: var(--ctl-s); padding: 0; }

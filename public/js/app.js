@@ -74,6 +74,25 @@ let pressedLong = 0;
 document.addEventListener('scroll', e => { const m = e.target; if (m?.classList?.contains('main')) m.classList.toggle('scrolled', m.scrollTop > 4); }, true);
 document.addEventListener('contextmenu', () => { pressedLong = performance.now(); }, true);
 const isMobile = matchMedia('(max-width: 760px)');
+
+// Touch screens: a tap leaves the browser's :hover on whatever was touched until the next tap somewhere
+// else, so a button that had just been turned off still looked lit. Where there is no real pointer, the
+// :hover rules are taken out of the style sheets once; everything else in those rules stays.
+function dropTouchHover() {
+  if (!matchMedia('(hover: none)').matches) return;
+  const split = sel => { const out = []; let depth = 0, cur = ''; for (const ch of sel) { if (ch === '(') depth++; if (ch === ')') depth--; if (ch === ',' && !depth) { out.push(cur); cur = ''; } else cur += ch; } out.push(cur); return out.map(x => x.trim()).filter(Boolean); };
+  const walk = list => {
+    for (let i = list.cssRules.length - 1; i >= 0; i--) {
+      const r = list.cssRules[i];
+      if (r.cssRules && !(r instanceof CSSStyleRule)) { walk(r); continue; }
+      if (!(r instanceof CSSStyleRule) || !r.selectorText.includes(':hover')) continue;
+      const keep = split(r.selectorText).filter(x => !x.includes(':hover'));
+      if (keep.length) r.selectorText = keep.join(', '); else list.deleteRule(i);
+    }
+  };
+  for (const sheet of document.styleSheets) { try { walk(sheet); } catch { /* another origin's sheet */ } }
+}
+dropTouchHover();
 const saveSettings = () => db.set('kv', 'settings', { ...settings });
 
 // Preview the installed app in a normal tab: open with ?app (and ?web to go back)
@@ -2282,11 +2301,10 @@ function bindDock() {
   // finger and fades; a little way up it is gone and Now Playing appears where the finger is, its lower
   // edge fading into the page, and rises with it. Let go past a third of the screen, or flick, and it
   // settles full screen. Let go before it appears, or while pulling back down, and the bar comes back.
-  let y0 = 0;
   drag($('.dock .now'), {
-    filter: e => { y0 = e.clientY; return isMobile.matches && !!player.current(); },
+    filter: () => isMobile.matches && !!player.current() && !stage && !concertUI,
     onStart: axis => axis === 'y',
-    onMove: (dx, dy) => pullStage(Math.max(0, -dy), y0 + dy),
+    onMove: (dx, dy) => pullStage(Math.max(0, -dy)),
     onEnd: (dx, dy, axis, vx, vy) => pullEnd(Math.max(0, -dy), vy, axis === 'cancel'),
   });
 }
@@ -2838,16 +2856,8 @@ function openStage(mode = 'now', { pull = false } = {}) {
   pushLayer(closeStage);
   if (mode === 'lyrics') pushLayer(() => switchStage('now'));
   refreshLyrics();
-  // Opened by pulling the bar up: the finger moves it from here on (pullStage), so there is no intro
-  if (pull) {
-    stage.pulling = true;
-    const fade = document.createElement('div');
-    fade.className = 'pullfade';
-    el.appendChild(fade);
-    stage.fade = fade;
-    gsap.set(el, { autoAlpha: 0, y: innerHeight });
-    return;
-  }
+  // Phones: Now Playing rises out of the bar (sceneOpen); a pull moves it with the finger from here on
+  if (isMobile.matches) { sceneOpen(el, pull); return; }
   sfx('open');
 
   // the stage fades in as one piece; the artwork grows out of the dock on top of it
@@ -2859,49 +2869,107 @@ function openStage(mode = 'now', { pull = false } = {}) {
   if (isMobile.matches) stage.intro.fromTo([$('.top', el), pane], { y: 14 }, { y: 0, duration: 0.7, stagger: 0.06, ease: 'cozy', clearProps: 'transform' }, 0.05);
   else stage.intro.from($$('.info > *, .col, .lyrics-foot > *, .top > *', el), { autoAlpha: 0, y: 14, stagger: 0.04, duration: 0.9 }, 0.12);
   flight($('.dock .now .cover'), $(artSel(mode), pane), { duration: 1 });
-  // phones: the bar is gone at once, before Now Playing has appeared (it never slides back over the controls)
-  if (isMobile.matches) { const d = $('.dock'); gsap.killTweensOf(d); gsap.to(d, { autoAlpha: 0, duration: 0.1, ease: 'none', onComplete: () => gsap.set(d, { y: 0 }) }); }
 }
 
-// ---------- pulling the bar up into Now Playing (phones) ----------
-const PULL_BAR = 0.25, PULL_SHOW = 0.12, PULL_FADE = 0.3;   // shares of the screen: bar gone, stage appears, its fading edge
+// ---------- phones: the bar and a full page (Now Playing, ImConcert) move as one scene ----------
+// p runs from 0 (the bar in place) to 1 (the page full screen). The bar rises and fades and the tab
+// bar sinks and fades over the first part, so both are gone before the page is fully there; the page
+// comes up from the bar with its lower edge fading into the screen. A finger sets p directly (pulling
+// the bar up, pulling the page down); a tap, Back or Close play the same path with a tween, so every
+// way in and out looks the same. Only transforms and opacity change.
+const BAR_GONE = 0.22, PAGE_SHOW = 0.1, PAGE_FADE = 0.3;   // shares of the screen height
+const scene = { el: null, p: 0, tw: null, span: 0, tabsH: 0 };
+function sceneMeasure() {
+  const tabs = $('.sidebar'), dock = $('.dock');
+  scene.tabsH = tabs?.offsetHeight || 64;
+  scene.span = Math.max(240, innerHeight - scene.tabsH - (dock?.offsetHeight || 64) - 8);   // where the bar's top sits at rest
+}
+function sceneFade(el) {
+  let f = el.querySelector(':scope > .pullfade');
+  if (!f) { f = document.createElement('div'); f.className = 'pullfade'; el.appendChild(f); }
+  return f;
+}
+function sceneAt(el, p) {
+  scene.p = p = Math.max(0, Math.min(1, p));
+  const H = innerHeight, d = p * scene.span, k = Math.min(1, d / (H * BAR_GONE));
+  gsap.set('.dock', { y: -Math.min(d, H * BAR_GONE), autoAlpha: 1 - k });
+  gsap.set('.sidebar', { y: k * scene.tabsH, autoAlpha: 1 - k });
+  if (!el) return;
+  const show = H * PAGE_SHOW, q = Math.max(0, (d - show) / Math.max(1, scene.span - show));
+  const y = scene.span - d;
+  gsap.set(el, { y, autoAlpha: d < show ? 0 : Math.min(1, 0.3 + q * 1.4) });
+  gsap.set(sceneFade(el), { y: H - y - H * PAGE_FADE, autoAlpha: 1 - q });
+}
+function sceneTo(el, to, done, quick) {
+  scene.tw?.kill();
+  const o = { p: scene.p };
+  const far = Math.abs(to - o.p);
+  scene.tw = gsap.to(o, {
+    p: to, duration: (to ? 0.5 : 0.45) * Math.max(0.45, far) * (quick ? 0.7 : 1), ease: to ? 'cozy' : 'power2.inOut', overwrite: true,
+    onUpdate: () => sceneAt(el, o.p),
+    onComplete: () => { scene.tw = null; done?.(); },
+  });
+}
+// open and still: the page keeps no transform, the bar waits hidden, the tab bar sits under the page
+function sceneSettled(el) {
+  gsap.set(el, { clearProps: 'transform' });
+  el.querySelector(':scope > .pullfade')?.remove();
+  gsap.set('.dock', { autoAlpha: 0, y: 0 });
+  gsap.set('.sidebar', { clearProps: 'transform,opacity,visibility' });
+}
+function sceneRest() {
+  scene.tw?.kill(); scene.tw = null;
+  scene.el = null; scene.p = 0;
+  gsap.set('.dock', { autoAlpha: 1, y: 0 });
+  gsap.set('.sidebar', { clearProps: 'transform,opacity,visibility' });
+}
+function sceneOpen(el, pull) {
+  sceneMeasure();
+  scene.el = el;
+  if (scene.tw) scene.tw.kill();
+  sceneAt(el, scene.p);
+  if (pull) { el.dataset.pulling = '1'; return; }
+  sfx('open');
+  sceneTo(el, 1, () => sceneSettled(el));
+}
+// closing: the page sinks and fades from wherever it is, then the bar comes down into place
+function sceneClose(el, quiet) {
+  el.style.pointerEvents = 'none';
+  if (!quiet && !el.dataset.quiet) sfx('close');
+  if (scene.el !== el) { sceneMeasure(); scene.el = el; scene.p = 1; }
+  sceneTo(el, 0, () => { el.remove(); if (scene.el === el) sceneRest(); });
+}
+// the page followed a finger and was let go
+function sceneLet(el, open) {
+  if (open) { delete el.dataset.pulling; sfx('open'); sceneTo(el, 1, () => sceneSettled(el), true); }
+  else { el.dataset.quiet = '1'; requestClose(); }
+}
+
+// ---------- pulling the bar up (phones) ----------
 let pullTrail = [];   // the last moments of the pull, to tell whether the finger is going back down
-function pullStage(d, fingerY) {
-  const H = innerHeight, dock = $('.dock'), now = performance.now();
+const pullTarget = () => (audio.state.concert ? concertUI?.el : stage?.el);
+function pullStage(d) {
+  const now = performance.now();
   pullTrail.push([now, d]);
   while (pullTrail.length > 2 && now - pullTrail[0][0] > 120) pullTrail.shift();
-  gsap.set(dock, { y: -Math.min(d, H * PULL_BAR), opacity: 1 - Math.min(1, d / (H * PULL_BAR)) });
-  if (audio.state.concert) return;            // ImConcert opens on release, as a tap does
-  if (d < H * PULL_SHOW) { if (stage?.pulling) gsap.set(stage.el, { autoAlpha: 0, y: H }); return; }
-  if (!stage) openStage('now', { pull: true });
-  if (!stage?.pulling) return;
-  const q = Math.min(1, (d - H * PULL_SHOW) / (H * (1 - PULL_SHOW)));
-  const y = Math.max(0, Math.min(H, fingerY - 24));
-  gsap.set(stage.el, { y, autoAlpha: Math.min(1, 0.3 + q * 1.4) });
-  gsap.set(stage.fade, { y: H - y - H * PULL_FADE, autoAlpha: 1 - q });   // the lower edge, where the screen ends, fades
+  if (!scene.el && !scene.span) sceneMeasure();
+  let el = pullTarget();
+  if (!el && d >= innerHeight * PAGE_SHOW) {
+    if (audio.state.concert) openConcert({ pull: true }); else openStage('now', { pull: true });
+    el = pullTarget();
+  }
+  if (el && !el.dataset.pulling) return;      // opened some other way meanwhile
+  sceneAt(el || null, d / scene.span);
 }
 function pullEnd(d, vy, cancelled) {
-  const H = innerHeight, dock = $('.dock');
-  // Once Now Playing has come out, letting go opens it, unless the finger was moving back down
+  // Once the page has come out, letting go opens it, unless the finger was moving back down
   const back = pullTrail.length > 1 && pullTrail[0][1] - d > 24;
   pullTrail = [];
-  const go = !cancelled && (stage?.pulling ? !back : d > H / 3 || vy < -600);
-  if (audio.state.concert) { if (go || d > 40) openConcert(); gsap.to(dock, { y: 0, opacity: 1, duration: 0.35 }); return; }
-  if (!stage?.pulling) {
-    if (go || (!cancelled && d > 40)) openStage('now');   // a short flick
-    else gsap.to(dock, { y: 0, opacity: 1, duration: 0.35 });
-    return;
-  }
-  const st = stage;
-  if (go) {
-    sfx('open');
-    gsap.to(st.el, { y: 0, autoAlpha: 1, duration: 0.42, ease: 'cozy', overwrite: true, onComplete: () => { st.pulling = false; gsap.set(st.el, { clearProps: 'transform' }); st.fade?.remove(); } });
-    gsap.to(st.fade, { autoAlpha: 0, duration: 0.3 });
-    gsap.to(dock, { opacity: 0, duration: 0.1, onComplete: () => gsap.set(dock, { autoAlpha: 0, y: 0, opacity: 0 }) });
-  } else {
-    gsap.to(st.el, { y: H, autoAlpha: 0, duration: 0.3, ease: 'power2.in', overwrite: true, onComplete: () => { if (stage === st) { st.quiet = true; requestClose(); } } });
-    gsap.to(dock, { y: 0, opacity: 1, duration: 0.3 });
-  }
+  const el = pullTarget();
+  if (el?.dataset.pulling) { sceneLet(el, !cancelled && !back); return; }
+  if (el) return;
+  if (!cancelled && (d > 40 || vy < -600)) { if (audio.state.concert) openConcert(); else openStage('now'); }   // a short flick
+  else sceneTo(null, 0, () => { scene.span = 0; sceneRest(); });
 }
 
 // "Go to artist", once for each artist of the song (the first few)
@@ -3091,16 +3159,20 @@ function imTimes() {
 }
 // The audio clock moves in uneven steps (it is read when the sound card asks for more), which made the
 // words stutter. ImLyrics follows a steady clock instead, gently pulled back to the audio if they drift.
+// It only ever goes forward while playing: when the audio is a little behind (a late report from the
+// phone's player), the clock slows down until they meet instead of stepping back, which made a word
+// that had just been sung light and rise again for a moment. A real jump (a seek) is followed at once.
 const imClock = { base: 0, at: 0 };
 function steadyTime(audio) {
-  const now = performance.now();
-  const est = imClock.base + (now - imClock.at) / 1000;
-  if (!player.playing() || Math.abs(audio - est) > 0.12) { imClock.base = audio; imClock.at = now; return audio; }
-  imClock.base = est + (audio - est) * 0.06; imClock.at = now; // a small pull each frame, never a jump
+  const now = performance.now(), dt = Math.min(0.1, (now - imClock.at) / 1000);
+  const est = imClock.base + dt, diff = audio - est;
+  if (!player.playing() || diff > 0.6 || diff < -1.2) { imClock.base = audio; imClock.at = now; return audio; }
+  imClock.base = Math.max(imClock.base + dt * 0.25, est + diff * (diff > 0 ? 0.12 : 0.06));
+  imClock.at = now;
   return imClock.base;
 }
 const DIM = 0.45, LIFT = 0.1; // unsung words at 45%; a word rises by a tenth of its height
-const setWord = (w, b, l) => { w.style.opacity = (DIM + (1 - DIM) * b).toFixed(3); w.style.transform = l > 0.001 ? `translateY(${(-l * LIFT).toFixed(4)}em)` : ''; };
+const setWord = (w, b, l) => { w.style.opacity = (DIM + (1 - DIM) * b).toFixed(3); w.style.transform = `translateY(${l > 0.001 ? (-l * LIFT).toFixed(4) : 0}em)`; };
 function paintWords(audioTime) {
   const ly = lyr.lyrics, wt = imTimes();
   if (!ly || !wt) return;
@@ -3273,7 +3345,14 @@ async function openArtistPhoto(name) {
 const trCache = new Map();                                  // `${target}|${lyrics}` -> translated lines
 const otherTo = k => (k === 'id' ? 'en' : 'id');
 const setTr = (status, msg = '') => { lyr.tr = { ...lyr.tr, status, msg }; lyricButtons(); };
-const onTrProgress = loaded => { lyr.tr = { ...lyr.tr, status: 'progress', pct: loaded }; lyricButtons(); };
+// when a language has finished downloading, the song is translated with it right away (on the phone the
+// first press used to stop at the download, and Translate had to be turned off and on again)
+let trAgain = 0;
+const onTrProgress = loaded => {
+  lyr.tr = { ...lyr.tr, status: 'progress', pct: loaded };
+  lyricButtons();
+  if (loaded >= 1) { clearTimeout(trAgain); trAgain = setTimeout(() => { if (settings.translate && effTarget() && !trCache.has(trKey())) runTranslation(true); }, 120); }
+};
 // the language the words go into: the one chosen below Translate, or the other one if the song is already in it
 const effTarget = () => { const to = settings.translateTo; return to && lyr.src && base(lyr.src) === to ? otherTo(to) : to; };
 const trKey = () => `${effTarget()}|${romanKey()}`;
@@ -3333,7 +3412,9 @@ async function runTranslation(fromClick) {
   if (lyr.track !== t) return;
   if (state === 'same') { setTr('done'); return; }
   if (state === 'unsupported') { setTr('error', `${TARGETS[to]} is not available for this song's language in this browser`); return; }
-  if (state === 'download' && !fromClick) { setTr('download'); return; }   // the browser only downloads from a press
+  // a browser only downloads from a press; the phone's translator can download at any time
+  if (state === 'download' && !fromClick && !NATIVE) { setTr('download'); return; }
+  if (state === 'download' && NATIVE) prepareSong(lyr.lyrics.lines.map(l => l.text), lyr.src, to, onTrProgress);
   setTr('busy');
   try {
     const out = await translate(lyr.lyrics.lines.map(l => l.text), lyr.src, to);
@@ -3346,7 +3427,7 @@ async function runTranslation(fromClick) {
     // came back unchanged: the song is already in that language; it goes into the other one, once
     if (err.code === 'same' && !lyr.flipped && (to === 'en' || to === 'id')) { lyr.flipped = true; lyr.src = to; return runTranslation(fromClick); }
     if (err.code === 'same') { setTr('done'); return; }
-    if (err.code === 'download') { setTr('download'); return; }
+    if (err.code === 'download') { setTr('download'); if (NATIVE) prepareSong(lyr.lyrics.lines.map(l => l.text), lyr.src, to, onTrProgress); return; }
     setTr('error', err.message);
     console.warn('[translate]', err);
   }
@@ -3378,12 +3459,17 @@ function stopTranslate(quiet = false) {
 // the choices hanging below Translate
 function chooseTarget(k) {
   if (lyr.src && base(lyr.src) === k) { toast(`This song is already in ${TARGETS[k]}`); return; }
-  settings.translateTo = effTarget() === k ? '' : k;            // pressing the chosen one again: no translation
+  // pressing the chosen one again: no translation. With nothing else to show (no Latin letters for
+  // this song), Translate turns off at once; the language is kept for the next press
+  if (effTarget() === k && !(needLatin() && settings.latin !== false)) { stopTranslate(); return; }
+  settings.translateTo = effTarget() === k ? '' : k;
   saveSettings();
   sfx('toggle');
   startTranslate(true);
 }
 function toggleLatin() {
+  // Latin off with no language chosen leaves nothing to show: Translate turns off
+  if (settings.latin !== false && !effTarget()) { settings.latin = false; stopTranslate(); return; }
   settings.latin = settings.latin === false;
   saveSettings();
   sfx('toggle');
@@ -3670,7 +3756,8 @@ function closeStage() {
   if (!stage) return;
   const { el, mode, dragClose, pane, intro, quiet } = stage;
   stage = null;
-  if (quiet) { el.remove(); const d = $('.dock'); gsap.killTweensOf(d); gsap.set(d, { autoAlpha: 1, y: 0 }); return; }   // a pull let go too early: it was never open
+  if (isMobile.matches && !concertUI) { sceneClose(el, quiet); return; }
+  if (quiet) { el.remove(); sceneRest(); return; }
   intro?.progress(1);
   landFlights();
   el.style.pointerEvents = 'none';
@@ -3786,7 +3873,7 @@ function fillConcertBar() {
   $('.cbar .fmt', el).textContent = `${t.format}${res(t) ? ' ' + res(t) : ''}`;
 }
 
-function openConcert() {
+function openConcert({ pull = false } = {}) {
   const t = player.current();
   if (!t) { toast('Play a song first, then open ImConcert'); return; }
   if (concertUI) return;
@@ -3827,13 +3914,16 @@ function openConcert() {
     if (a === 'shuffle' || a === 'repeat') toggleMode(a);
   });
   pushLayer(closeConcert);
-  sfx('open');
+  concertGestures(el);
   showVenue(audio.state.concert, true);
   if (settings.concertLyrics) setConcertLyrics(true, true);
   refreshLyrics();
   lastSec = -1;
   paint();
   kick();
+  // Phones, from the bar: the same motion as Now Playing (sceneOpen)
+  if (isMobile.matches && !stage) { addEventListener('resize', placeVenuePill); sceneOpen(el, pull); return; }
+  sfx('open');
   // the same entrance as Now Playing: the page fades in as one piece, its parts settle into place
   landFlights();
   concertUI.intro = gsap.timeline()
@@ -3851,13 +3941,30 @@ function closeConcert() {
   concertUI = null;
   removeEventListener('resize', placeVenuePill);
   if (stage) { stage.el.style.visibility = ''; resetLyricViews(); lastSec = -1; paint(); }
+  const later = () => { if (!exiting && audio.state.concert) setTimeout(() => toast(`ImConcert on · ${venueName(audio.state.concert)}`, 'Turn off', () => setConcert(null)), 350); };
+  if (isMobile.matches && !stage) { sceneClose(el); later(); return; }
   intro?.progress(1);
   landFlights();
   el.style.pointerEvents = 'none';
   sfx('close');
   if (!stage) flight($('.cbar .now .cover', el), $('.dock .now .cover'), { duration: 0.8 });
   gsap.to(el, { autoAlpha: 0, duration: 0.42, ease: 'power2.out', overwrite: true, onComplete: () => el.remove() });
-  if (!exiting && audio.state.concert) setTimeout(() => toast(`ImConcert on · ${venueName(audio.state.concert)}`, 'Turn off', () => setConcert(null)), 350);
+  later();
+}
+
+// Phones: pull ImConcert down by its top bar or the venue to close it, the same way as Now Playing
+function concertGestures(el) {
+  drag(el, {
+    slop: t => (t.closest('button') ? 24 : 12),
+    filter: e => isMobile.matches && !stage && !e.target.closest('input, .cbar, .clyr, .vseg, [data-venue]') && !!e.target.closest('.top, .cbody'),
+    onStart: axis => axis === 'y',
+    onMove: (dx, dy) => { if (scene.el === el && (dy > 0 || scene.p < 1)) { scene.tw?.kill(); sceneAt(el, 1 - Math.max(0, dy) / scene.span); } },
+    onEnd: (dx, dy, axis, vx, vy) => {
+      if (scene.el !== el) return;
+      if (axis !== 'cancel' && (dy > 90 || vy > 700)) requestClose();
+      else if (scene.p < 1) sceneTo(el, 1, () => sceneSettled(el), true);
+    },
+  });
 }
 
 // Lyrics in ImConcert: the words take the venue's place in the middle, and the venue folds into one line
@@ -4563,13 +4670,19 @@ function stageGestures(el) {
       sheet = stage?.mode === 'lyrics' ? stage.pane : null;
       return true;
     },
-    onMove: (dx, dy) => { if (sheet) { sheet.classList.add('sheet'); sheetY(Math.max(0, dy)); } },
+    onMove: (dx, dy) => {
+      if (sheet) { sheet.classList.add('sheet'); sheetY(Math.max(0, dy)); return; }
+      // Now Playing follows the finger down, and the bar and the tab bar come back as it goes
+      if (stage?.mode === 'now' && scene.el === stage.el && (dy > 0 || scene.p < 1)) { scene.tw?.kill(); sceneAt(stage.el, 1 - Math.max(0, dy) / scene.span); }
+    },
     onEnd: (dx, dy, axis, vx, vy) => {
       const p = sheet; sheet = null;
       if (!p) {   // Now Playing: a swipe down closes it, a swipe up opens Up next (with or without a hold first)
-        if (axis === 'cancel' || stage?.mode !== 'now') return;
-        if (dy > 90 || vy > 700) requestClose();
-        else if (dy < -70 || vy < -600) { sfx('open'); openQueue(); }
+        if (stage?.mode !== 'now') return;
+        const moved = scene.el === stage.el && scene.p < 1;
+        if (axis !== 'cancel' && (dy > 90 || vy > 700)) { requestClose(); return; }
+        if (moved) { const el = stage.el; sceneTo(el, 1, () => sceneSettled(el), true); }
+        if (axis !== 'cancel' && (dy < -70 || vy < -600)) { sfx('open'); openQueue(); }
         return;
       }
       if (axis !== 'cancel' && (dy > 110 || vy > 700)) requestClose();
@@ -4736,8 +4849,9 @@ function panel(html, cls = '') {
   layer.appendChild(el);
   const close = () => gsap.to(el, { autoAlpha: 0, duration: 0.35, ease: 'drift', onComplete: () => el.remove() });
   pushLayer(close);
-  // a tap beside the panel closes it, except Up next on phones, which closes only by its handle, a hold-pull or Close
-  el.addEventListener('click', e => { if ((e.target === el && !(isMobile.matches && el.classList.contains('queue'))) || e.target.closest('[data-close]')) { sfx('close'); requestClose(); } });
+  // a tap beside the panel closes it (not the tap or swipe that opened it, whose click can land a moment later)
+  const opened = performance.now();
+  el.addEventListener('click', e => { if ((e.target === el && performance.now() - opened > 350) || e.target.closest('[data-close]')) { sfx('close'); requestClose(); } });
   sheetDrag(el);
   gsap.timeline().fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.45 }).from($('.panel', el), { y: 18, duration: 0.8 }, 0);
   sfx('open');
