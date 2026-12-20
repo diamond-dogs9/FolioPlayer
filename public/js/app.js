@@ -23,6 +23,8 @@ installTranslator();   // Android: the phone's translator, before anything asks 
 const gsap = window.gsap;
 gsap.registerEase('cozy', gsap.parseEase('power3.out'));     // long, unhurried settle
 gsap.registerEase('drift', gsap.parseEase('power2.out'));    // things leaving go at once, then settle
+// the same curves for the browser's own animations (Web Animations), which run on the compositor
+const CSS_EASE = { cozy: 'cubic-bezier(.215, .61, .355, 1)', drift: 'cubic-bezier(.25, .46, .45, .94)', 'power2.inOut': 'cubic-bezier(.455, .03, .515, .955)', 'power2.in': 'cubic-bezier(.55, .085, .68, .53)' };
 gsap.defaults({ ease: 'cozy', duration: 0.8 });
 gsap.config({ nullTargetWarn: false, force3D: false });
 // force3D off: GSAP's default moves an element on its own GPU layer during a tween and drops the layer
@@ -2555,10 +2557,15 @@ async function fillWave(w, t, grow = true) {
     for (let i = 0; i < count; i++) html += `<i style="height:${Math.max(4, Math.round(peaks[Math.floor((i / count) * peaks.length)] * h))}px${anim ? `;--i:${i}` : ''}"></i>`;
     // the bars grow in by CSS (transform and opacity), which the browser runs off the main thread;
     // a script tween per bar re-styled every bar on every frame while the page was also moving
-    w.classList.toggle('grow', !!anim);
+    w.classList.remove('grow');
     w.innerHTML = html;
     w.dataset.p = '-1';
-    if (anim) setTimeout(() => w.classList.remove('grow'), 1100 + count * 8 + 100);
+    const grow = () => { w.classList.remove('wait'); w.classList.add('grow'); setTimeout(() => w.classList.remove('grow'), 1100 + count * 8 + 100); };
+    // Phones: while Now Playing is still coming up, the bars wait and grow once it has landed. Each
+    // growing bar is a moving layer of its own; dozens of them starting while the whole page moved
+    // made the phone stall for a few frames in the middle of the motion
+    if (anim && isMobile.matches && scene.tw) { w.classList.add('wait'); const later = () => { if (!w.isConnected) return; if (scene.tw) setTimeout(later, 40); else grow(); }; later(); }
+    else if (anim) grow();
     paintWave(w, player.time() / (player.duration() || 1));
   };
   const cached = await cachedLoudness(t);
@@ -2892,7 +2899,11 @@ function sceneFade(el) {
   if (!f) { f = document.createElement('div'); f.className = 'pullfade'; el.appendChild(f); }
   return f;
 }
-// where each piece is at p: the bar, the tab bar, the page and its fading lower edge
+// where each piece is at p: the bar, the tab bar, the page and its fading lower edge.
+// The page itself is opaque for almost all of the way (only its first few pixels fade in): a whole page
+// at part opacity must be drawn off screen and blended on every frame, which was the cost that made
+// Now Playing less smooth than Lyrics. The fading lower edge carries the soft look instead.
+const PAGE_IN = 0.06;   // share of the screen over which the page goes from faint to solid
 function sceneVals(p) {
   const H = innerHeight, d = p * scene.span, k = Math.min(1, d / (H * BAR_GONE));
   const show = H * PAGE_SHOW, q = Math.max(0, (d - show) / Math.max(1, scene.span - show));
@@ -2900,9 +2911,15 @@ function sceneVals(p) {
   return {
     dock: [-Math.min(d, H * BAR_GONE), 1 - k],
     tabs: [k * scene.tabsH, 1 - k],
-    page: [y, d < show ? 0 : Math.min(1, 0.3 + q * 1.4)],
+    page: [y, d < show ? 0 : Math.min(1, 0.3 + 0.7 * (d - show) / (H * PAGE_IN))],
     fade: [H - y - H * PAGE_FADE, 1 - q],
   };
+}
+// the values of p where some piece starts or stops changing: between them every piece moves in a
+// straight line, so a handful of keyframes describe the path exactly
+function sceneBreaks() {
+  const H = innerHeight, s = scene.span || 1, show = H * PAGE_SHOW;
+  return [H * BAR_GONE / s, show / s, (show + H * PAGE_IN) / s].filter(x => x > 0 && x < 1);
 }
 const sceneEls = el => ({ dock: $('.dock'), tabs: $('.sidebar'), page: el, fade: el && sceneFade(el) });
 // The page under a settled Now Playing is not drawn at all (only one full screen for the phone to paint)
@@ -2916,34 +2933,44 @@ function sceneAt(el, p) {
   const v = sceneVals(p), e = sceneEls(el);
   for (const k of ['dock', 'tabs', 'page', 'fade']) if (e[k]) gsap.set(e[k], { y: v[k][0], autoAlpha: v[k][1] });
 }
-// A tap, Back or Close play the path on the compositor (Web Animations): the motion goes on smoothly even
-// while the page is still being built or the lyrics are being read. The path is sampled, so the bar, the
-// tab bar and the page keep exactly the shape they have under a finger.
-const SCENE_EASE = { open: gsap.parseEase('cozy'), close: gsap.parseEase('power2.inOut') };
+// A tap, Back or Close play the path on the compositor (Web Animations), the way the Lyrics sheet moves:
+// one easing curve for the whole motion, run by the browser at the screen's own rate, and keyframes
+// only where a piece changes direction, so the speed changes smoothly with no steps.
+const SCENE_CURVE = { open: [CSS_EASE.cozy, gsap.parseEase('cozy')], close: [CSS_EASE['power2.inOut'], gsap.parseEase('power2.inOut')] };
 function sceneTo(el, to, done, quick) {
   scene.tw?.kill();
   const from = scene.p, far = Math.abs(to - from);
   const dur = (to ? 0.5 : 0.45) * Math.max(0.45, far) * (quick ? 0.7 : 1);
-  const ease = to ? SCENE_EASE.open : SCENE_EASE.close;
+  const [cssEase, ease] = to ? SCENE_CURVE.open : SCENE_CURVE.close;
   const at = t => from + (to - from) * ease(Math.max(0, Math.min(1, t)));
   const e = sceneEls(el);
-  if (!Element.prototype.animate || !dur) {
-    const o = { p: from };
-    scene.tw = gsap.to(o, { p: to, duration: dur, ease: 'none', onUpdate: () => sceneAt(el, at(o.p === to ? 1 : (o.p - from) / ((to - from) || 1))), onComplete: () => { scene.tw = null; done?.(); } });
+  if (!Element.prototype.animate || from === to) {
+    const o = { t: 0 };
+    scene.tw = gsap.to(o, { t: 1, duration: dur, ease: 'none', onUpdate: () => sceneAt(el, at(o.t)), onComplete: () => { scene.tw = null; done?.(); } });
     return;
   }
   sceneCover(false);
-  const N = 20, frames = { dock: [], tabs: [], page: [], fade: [] };
-  for (let i = 0; i <= N; i++) {
-    const v = sceneVals(at(i / N));
-    for (const k in frames) frames[k].push({ transform: `translate(0px, ${v[k][0].toFixed(2)}px)`, opacity: v[k][1] });
+  // keyframes sit at the break points, placed along the eased progress (offset 0..1 from 'from' to 'to')
+  const ps = [from, ...sceneBreaks().filter(b => (b - from) * (to - from) > 0 && (to - b) * (to - from) > 0), to].sort((a, b) => (a - b) * Math.sign(to - from));
+  const frames = { dock: [], tabs: [], page: [], fade: [] };
+  for (const pp of ps) {
+    const v = sceneVals(pp), offset = (pp - from) / (to - from);
+    for (const k in frames) frames[k].push({ offset, transform: `translate(0px, ${v[k][0].toFixed(2)}px)`, opacity: v[k][1] });
+  }
+  // the page shows at PAGE_SHOW from nothing to 0.3: a step, written as two frames at the same place
+  const sv = scene.span ? innerHeight * PAGE_SHOW / scene.span : -1;
+  const si = ps.indexOf(sv);
+  if (si > 0) {
+    const f = frames.page[si];
+    const before = { ...f, opacity: to > from ? 0 : f.opacity }, after = { ...f, opacity: to > from ? f.opacity : 0 };
+    frames.page.splice(si, 1, before, after);
   }
   const anims = [];
   for (const k in frames) {
     const n = e[k];
     if (!n) continue;
     gsap.set(n, { clearProps: 'transform', visibility: 'inherit', opacity: frames[k][0].opacity });
-    anims.push(n.animate(frames[k], { duration: dur * 1000, easing: 'linear', fill: 'forwards' }));
+    anims.push(n.animate(frames[k], { duration: dur * 1000, easing: cssEase, fill: 'forwards' }));
   }
   const t0 = performance.now();
   let over = false;
@@ -3668,7 +3695,6 @@ function barGhost() {
 // Slide elements up or down on the compositor (Web Animations), from wherever GSAP last put them. The
 // motion keeps going smoothly while the page is busy building what it shows. A finger, or another glide,
 // takes over from the exact spot.
-const CSS_EASE = { cozy: 'cubic-bezier(.215, .61, .355, 1)', drift: 'cubic-bezier(.25, .46, .45, .94)', 'power2.inOut': 'cubic-bezier(.455, .03, .515, .955)', 'power2.in': 'cubic-bezier(.55, .085, .68, .53)' };
 function glideStop(els) {
   for (const n of [].concat(els)) {
     const a = n?._glide;
@@ -4948,20 +4974,24 @@ function panel(html, cls = '') {
   const box = $('.panel', el);
   // Phones: the panel is a sheet that comes up from the bottom edge and goes back down, like Lyrics
   const sheet = isMobile.matches && !!Element.prototype.animate;
+  // the dimming behind it is a layer of its own, so only that fades: the panel itself stays solid and
+  // just slides, the way the Lyrics sheet does (fading the whole panel made the phone blend it every frame)
+  let scrim = null;
+  if (sheet) { el.classList.add('sheeted'); scrim = document.createElement('div'); scrim.className = 'scrim'; el.prepend(scrim); }
   const close = sheet
     ? () => {
       el.style.pointerEvents = 'none';
-      el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 320, easing: CSS_EASE.drift, fill: 'forwards' });
+      scrim.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 340, easing: CSS_EASE.drift, fill: 'forwards' });
       glideY(box, box.offsetHeight + 24, 0.34, 'power2.in', () => el.remove());
     }
     : () => gsap.to(el, { autoAlpha: 0, duration: 0.35, ease: 'drift', onComplete: () => el.remove() });
   pushLayer(close);
   // a tap beside the panel closes it (not the tap or swipe that opened it, whose click can land a moment later)
   const opened = performance.now();
-  el.addEventListener('click', e => { if ((e.target === el && performance.now() - opened > 350) || e.target.closest('[data-close]')) { sfx('close'); requestClose(); } });
+  el.addEventListener('click', e => { if (((e.target === el || e.target === scrim) && performance.now() - opened > 350) || e.target.closest('[data-close]')) { sfx('close'); requestClose(); } });
   sheetDrag(el);
   if (sheet) {
-    el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: 'linear' });
+    scrim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 400, easing: CSS_EASE.cozy });
     gsap.set(box, { y: box.offsetHeight + 24 });
     glideY(box, 0, 0.5, 'cozy', () => gsap.set(box, { clearProps: 'transform' }));
   } else gsap.timeline().fromTo(el, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.45 }).from(box, { y: 18, duration: 0.8 }, 0);

@@ -10,7 +10,7 @@ self.FOLIO_RELEASES = [
     fixed: [
       'Lyrics you scroll by hand go back to the sung line 2 seconds after you let go (it was 4)',
       'Translate turns off at once when you unpick the last language and there is nothing else to show',
-      'Computers: text is sharper on 1080p screens (it was drawn with grey smoothing all the time)',
+      'Computers: text is sharper on 1080p screens: DM Sans now comes with hinting on ordinary screens, so letters line up with the pixels, and text is no longer drawn with grey smoothing all the time',
     ],
   },
   {
@@ -492,6 +492,15 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '3.1.0-nightly.4',
+    date: '2026-12-20',
+    fixed: [
+      'Now Playing and ImConcert open and close as smoothly as Lyrics: the page slides as one solid piece, with one easing curve the whole way, and its lower edge still fades',
+      'No more stall in the middle of opening Now Playing: the waveform grows once the page has landed instead of while it moves',
+      'Info, Up next and the other panels slide as one solid piece too; only the dimming behind them fades',
+    ],
+  },
   {
     build: '3.1.0-nightly.3',
     date: '2026-12-20',
