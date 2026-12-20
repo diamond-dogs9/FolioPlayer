@@ -22,3 +22,6 @@ firebase-debug.log
 # Release output
 *.apk
 *.aab
+
+# test runs
+__pycache__/

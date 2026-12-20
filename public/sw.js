@@ -9,7 +9,7 @@ const SHELL = [
   '/js/version.js', '/js/build.js', '/js/app.js', '/js/sounds.js', '/js/icons.js',
   // Folio Engine (shared) and Folio Engine M (Android only)
   '/js/FolioEngine/db.js', '/js/FolioEngine/meta.js', '/js/FolioEngine/library.js', '/js/FolioEngine/player.js',
-  '/js/FolioEngine/peaks.js', '/js/FolioEngine/lyrics.js', '/js/FolioEngine/romaji.js', '/js/FolioEngine/kuromoji-worker.js', '/js/FolioEngine/translit.js', '/js/FolioEngine/online.js', '/js/FolioEngine/translate.js', '/js/FolioEngine/karaoke.js', '/js/FolioEngine/history.js', '/js/FolioEngine/audio.js', '/js/FolioEngine/eqfile.js', '/js/FolioEngine/concert.js', '/js/theme.js', '/js/FolioEngine/playlists.js', '/js/FolioEngineM/music.js', '/js/FolioEngineM/playback.js', '/js/FolioEngineM/translate.js',
+  '/js/FolioEngine/peaks.js', '/js/FolioEngine/lyrics.js', '/js/FolioEngine/romaji.js', '/js/FolioEngine/kuromoji-worker.js', '/js/FolioEngine/translit.js', '/js/FolioEngine/online.js', '/js/FolioEngine/translate.js', '/js/FolioEngine/karaoke.js', '/js/FolioEngine/history.js', '/js/FolioEngine/audio.js', '/js/FolioEngine/eqfile.js', '/js/FolioEngine/concert.js', '/js/theme.js', '/js/FolioEngine/playlists.js', '/js/FolioEngineM/music.js', '/js/FolioEngineM/playback.js', '/js/FolioEngineM/translate.js', '/js/FolioEngineM/frames.js',
   '/vendor/gsap.min.js',
   '/fonts/dm-sans-var.woff2', '/fonts/dm-mono-400.woff2',
   '/fonts/dm-sans-100-hinted.woff2', '/fonts/dm-sans-400-hinted.woff2', '/fonts/dm-sans-500-hinted.woff2', '/fonts/dm-sans-600-hinted.woff2', '/fonts/dm-sans-700-hinted.woff2',

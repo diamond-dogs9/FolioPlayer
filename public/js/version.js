@@ -493,6 +493,13 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
   {
+    build: '3.1.0-nightly.5',
+    date: '2026-12-20',
+    new: [
+      'Frame meter in Settings › Other, for testing: while it is on, every opening and closing of Now Playing, ImConcert, Lyrics, Up next and Info is measured as the screen shows it (frames per second, missed refreshes, the slowest frame). Copy puts the list on the clipboard. It is off by default and turns off when FolioPlayer restarts; nothing it measures leaves the phone',
+    ],
+  },
+  {
     build: '3.1.0-nightly.4',
     date: '2026-12-20',
     fixed: [

@@ -17,6 +17,7 @@ import { LIMITS, PlaylistError, playlists, createPlaylist, renamePlaylist, addTo
 import { audio, ensure as ensureAudio, BANDS, BAND_LABELS, MAX_DB, PRESETS, GROUPS, setEq, usePreset, setBand, savePreset, deletePreset, presetName, setMode, setPeqBand, addPeqBand, removePeqBand, importEq, exportEq, curveNow, FREQS, PEQ_MAX, PEQ_TYPES, hasGain, setConcert, exportState, importState, VENUES, rates, eqNow } from './FolioEngine/audio.js';
 import { NATIVE, setGround, touchFeedback, appInfo, watchPhoneMusic, phoneMusicSignature, nativeRoot, musicAccess, excludedFolders, setExcluded, phoneFolders, phoneFolderTree, refreshPhoneFolders } from './FolioEngineM/music.js';
 import { installTranslator } from './FolioEngineM/translate.js';
+import { meter, measure, results as frameResults, line as frameLine, report as frameReport } from './FolioEngineM/frames.js';
 installTranslator();   // Android: the phone's translator, before anything asks whether there is one
 
 // ---------- motion: two named curves, no plugins ----------
@@ -59,6 +60,7 @@ const uiSize = () => (UI_SIZES[localStorage.getItem('folio.size')] ? localStorag
 // Very wide windows (2560 px across and the like) grow a little too, so the page does not turn into small
 // islands in a sea of empty space; up to 1920 px nothing changes
 const wideScale = () => (matchMedia('(pointer: fine)').matches ? Math.min(1.2, Math.max(1, innerWidth / 2133)) : 1);
+addEventListener('folio-frames', () => { const row = document.querySelector('.fmeter'); if (row) row.outerHTML = frameMeterRow(); });
 function applyUiSize(key = uiSize()) { const f = UI_SIZES[key] * wideScale(); document.documentElement.style.fontSize = Math.abs(f - 1) < 0.001 ? '' : `${(16 * f).toFixed(2)}px`; }
 applyUiSize();
 { let t = 0; addEventListener('resize', () => { clearTimeout(t); t = setTimeout(() => { const before = document.documentElement.style.fontSize; applyUiSize(); if (document.documentElement.style.fontSize !== before) dispatchEvent(new Event('resize')); }, 150); }); }
@@ -1516,6 +1518,10 @@ function folderRows() {
 
 // Settings: one card per subject. Language opens a page of its own.
 const sgroup = (title, rows, note = '') => `<section class="sgroup" data-in><h2 class="sh">${title}</h2>${note ? `<p class="snote">${note}</p>` : ''}<div class="sbody">${rows}</div></section>`;
+// Settings › Other › Frame meter: for testing how smooth the motions are on this phone
+const frameMeterRow = () => `<div class="set fmeter"><div class="grow"><div class="t">Frame meter</div><div class="m">Measures every opening and closing of Now Playing, ImConcert, Lyrics, Up next and Info, as the screen shows it. For testing; it stays off when FolioPlayer restarts</div>
+  ${meter.on ? `<div class="fmlist mo">${frameResults.length ? frameResults.slice(0, 12).map(r => `<div>${esc(frameLine(r))}</div>`).join('') : '<div>Open and close things, then come back here</div>'}</div>
+  <div class="fmbtns"><button class="btn ghost sm" data-fm="copy"${frameResults.length ? '' : ' disabled'}>Copy</button><button class="textlink" data-fm="clear">Clear</button></div>` : ''}</div>${`<button class="btn ghost sm" data-fm="toggle">${meter.on ? 'On' : 'Off'}</button>`}</div>`;
 const toggleBtn = (k, on) => `<button class="btn ghost sm" data-toggle="${k}">${on ? 'On' : 'Off'}</button>`;
 
 function viewSettings(sub) {
@@ -1559,7 +1565,8 @@ function viewSettings(sub) {
     ${sgroup('Other', `
       ${NATIVE ? `<div class="set"><div class="grow"><div class="t">Vibration</div><div class="m">A light tap when you press, a firmer one when you hold</div></div>${toggleBtn('haptics', settings.haptics !== false)}</div>` : ''}
       ${navBarRow()}
-      <div class="set"><div class="grow"><div class="t">Interface sounds</div><div class="m">Soft taps and chimes</div></div>${toggleBtn('sounds', settings.sounds)}</div>`,
+      <div class="set"><div class="grow"><div class="t">Interface sounds</div><div class="m">Soft taps and chimes</div></div>${toggleBtn('sounds', settings.sounds)}</div>
+      ${NATIVE ? frameMeterRow() : ''}`,
       `${NATIVE ? 'Vibration, ' : ''}the menu bar at the bottom${NATIVE ? '' : ' of small windows'}, and interface sounds`)}
     ${sgroup('Folio Engine', engineModules(), 'Everything here stays on this device. Your music files are never changed.')}
     ${sgroup('About', `
@@ -1842,6 +1849,20 @@ document.addEventListener('click', async e => {
     await backgroundScan();
     folderState = 'granted';
     refreshView();
+    return;
+  }
+  const fm = t.closest('[data-fm]');
+  if (fm) {
+    const a = fm.dataset.fm;
+    if (a === 'toggle') { meter.on = !meter.on; sfx('toggle'); if (meter.on) toast('Frame meter is on. Open and close things, then come back here'); }
+    if (a === 'clear') { frameResults.length = 0; sfx('tap'); }
+    if (a === 'copy') {
+      const model = (navigator.userAgent.match(/Android [\d.]+; ([^;)]+)/) || [])[1] || 'Android';
+      const text = frameReport(`FolioPlayer ${VERSION} (${self.FOLIO_BUILD || 'dev'}) · ${model} · ${navigator.deviceMemory || '?'} GB${document.documentElement.classList.contains('lite') ? ' · light mode' : ''}`);
+      navigator.clipboard.writeText(text).then(() => toast('Copied. Paste it in a message'), () => toast('Could not copy'));
+      return;
+    }
+    const row = $('.fmeter'); if (row) row.outerHTML = frameMeterRow();
     return;
   }
   const tg = t.closest('[data-toggle]');
@@ -2942,6 +2963,7 @@ function sceneTo(el, to, done, quick) {
   const from = scene.p, far = Math.abs(to - from);
   const dur = (to ? 0.5 : 0.45) * Math.max(0.45, far) * (quick ? 0.7 : 1);
   const [cssEase, ease] = to ? SCENE_CURVE.open : SCENE_CURVE.close;
+  measure(`${el && el === concertUI?.el ? 'ImConcert' : el ? 'Now Playing' : 'Bar'} ${to > from ? 'open' : 'close'}`, dur * 1000);
   const at = t => from + (to - from) * ease(Math.max(0, Math.min(1, t)));
   const e = sceneEls(el);
   if (!Element.prototype.animate || from === to) {
@@ -3752,6 +3774,7 @@ function sheetTo(mode, done) {
     wireStage(false);
     // the sheet and its bar rise together from below the screen; once they cover it, Now Playing is not drawn
     gsap.set([sheet, $('.top', stage.el)], { y: stage.el.clientHeight });
+    measure('Lyrics open', 500);
     sheetY(0, 0.5, 'cozy');
     return;
   }
@@ -3777,6 +3800,7 @@ function sheetTo(mode, done) {
   sheet.inert = true;
   const top = $('.top', stage.el), ghost = stage.ghost;
   if (ghost) ghost.style.visibility = '';
+  measure('Lyrics close', 420);
   glideY([sheet, top], stage.el.clientHeight, 0.42, 'power2.inOut', () => {
     sheet.remove();
     // the bar becomes Now Playing's bar in place, exactly over its still copy, then the copy goes
@@ -4978,8 +5002,10 @@ function panel(html, cls = '') {
   // just slides, the way the Lyrics sheet does (fading the whole panel made the phone blend it every frame)
   let scrim = null;
   if (sheet) { el.classList.add('sheeted'); scrim = document.createElement('div'); scrim.className = 'scrim'; el.prepend(scrim); }
+  const what = cls === 'queue' ? 'Up next' : cls === 'info' ? 'Info' : 'Panel';
   const close = sheet
     ? () => {
+      measure(`${what} close`, 340);
       el.style.pointerEvents = 'none';
       scrim.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 340, easing: CSS_EASE.drift, fill: 'forwards' });
       glideY(box, box.offsetHeight + 24, 0.34, 'power2.in', () => el.remove());
@@ -4991,6 +5017,7 @@ function panel(html, cls = '') {
   el.addEventListener('click', e => { if (((e.target === el || e.target === scrim) && performance.now() - opened > 350) || e.target.closest('[data-close]')) { sfx('close'); requestClose(); } });
   sheetDrag(el);
   if (sheet) {
+    measure(`${what} open`, 500);
     scrim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 400, easing: CSS_EASE.cozy });
     gsap.set(box, { y: box.offsetHeight + 24 });
     glideY(box, 0, 0.5, 'cozy', () => gsap.set(box, { clearProps: 'transform' }));
