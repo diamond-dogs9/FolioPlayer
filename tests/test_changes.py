@@ -76,10 +76,18 @@ async def test_queue(t):
 async def test_duration(t):
     """Settings › Theme › Duration: a plain bar in place of the waveform, which seeks"""
     p = await t.phone()
+    where = "['.art','h1','.sub','.tags','.wave,.np .sbar','.np-times','.ctrls','.np-actions'].map(s=>{const r=document.querySelector('.stage .np '+s).getBoundingClientRect();return [s,Math.round(r.top),Math.round(r.bottom)]})"
+    await p.js("document.querySelector('.dock .now').click()"); await p.wait(1000)
+    wave = await p.js(where)
+    await p.js("history.back()"); await p.wait(900)
     await p.js("location.hash='#/settings'"); await p.wait(700)
     await p.js("document.querySelector('[data-dur=bar]').click()"); await p.wait(200)
     await p.js("document.querySelector('.dock .now').click()"); await p.wait(1000)
     p.check(await p.has('.np .sbar') and not await p.has('.stage .wave'), 'Now Playing shows the bar, not the waveform')
+    bar = await p.js(where)
+    p.check(bar == wave, 'nothing else moves by a pixel', (wave, bar))
+    y = await p.js("(()=>{const r=s=>document.querySelector('.stage .np '+s).getBoundingClientRect(),b=r('.sbar .bar');return [b.top-r('.tags').bottom,r('.np-times').top-b.bottom,b.height,b.width]})()")
+    p.check(abs(y[0] - y[1]) <= 1 and y[2] >= 3 and y[3] > 300, 'and the bar is midway between the tags and the times', y)
     r = await p.js("(()=>{const r=document.querySelector('.np .sbar').getBoundingClientRect();return [r.left,r.top+r.height/2,r.width]})()")
     await p.swipe(r[0] + r[2] * .2, r[1], r[0] + r[2] * .75, r[1], wait=500)
     now = await p.js("window.__folio.player.time()")
@@ -177,3 +185,40 @@ async def test_same_name(t):
     await p.pg.route('https://musicbrainz.org/**', mb); await p.pg.route('https://www.theaudiodb.com/**', adb)
     r = await p.js("(async()=>{const m=await import('/js/FolioEngine/online.js');const i=await m.artistInfo('Tulus',{albums:['Monokrom']});return [i.mbid,i.photoUrl]})()")
     p.check(r[0] == 'singer' and asked == ['singer'] and r[1].endswith('x.jpg'), 'the singer with that album, not the band', (r, asked))
+
+
+async def test_tag_editor_page(t):
+    """Phones: the tag editor fills the screen and slides like Lyrics; computers keep the panel. Buttons stay on one line"""
+    p = await t.phone()
+    await p.js("location.hash='#/library'"); await p.wait(900)
+    await p.js("(()=>{const r=document.querySelector('.main .trk'),b=r.getBoundingClientRect();r.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:100,clientY:b.top+10}))})()"); await p.wait(400)
+    await p.pg.click('.cm-row:has-text("Edit tags")'); await p.wait(900)
+    box = "(()=>{const r=document.querySelector('.tagpanel .panel').getBoundingClientRect();return [r.left,r.top,r.width,r.height,innerWidth,innerHeight]})()"
+    b = await p.js(box)
+    p.check(b[:2] == [0, 0] and b[2:4] == b[4:], 'it covers the whole screen', b)
+    f = await p.js("(()=>{const r=document.querySelector('.tagpanel [data-tsave]').getBoundingClientRect();return r.bottom<=innerHeight&&r.top>innerHeight*.8})()")
+    p.check(f, 'Save is at the bottom, on the screen')
+    x, y = await p.centre("document.querySelector('.tagpanel .thead h2')")
+    await p.swipe(x, y, x, y + 300, wait=900)
+    p.check(not await p.has('.tagpanel'), 'pulling its title down closes it')
+    await p.js("document.querySelector('.dock .now').click()"); await p.wait(900)
+    await p.js("document.querySelector('.stage .pane [data-s=mode]').click()"); await p.wait(900)
+    await p.js("(document.querySelector('.stage .pane.sheet [data-s=find]')||{click(){}}).click()"); await p.wait(900)
+    if await p.has('.modal.find .foot'):
+        h = await p.js("[...document.querySelectorAll('.modal.find .foot button')].map(b=>b.getBoundingClientRect().height)")
+        w = await p.js("(()=>{const f=document.querySelector('.modal.find .foot');return f.scrollWidth<=f.clientWidth+1})()")
+        p.check(w and max(h) < 60 and max(h) - min(h) < 2, 'the buttons under Find lyrics fit on one line', (h, w))
+
+
+async def test_short_texts(t):
+    """Notes and guides stay short enough to read at a glance"""
+    p = await t.phone()
+    src = await p.js("fetch('/js/app.js').then(r=>r.text())")
+    import re
+    notes = [re.sub(r'\$\{.*?\}', '', m[1]) for m in re.finditer(r"toast\((?:[^'`,;]*? )?['`]([^'`]+)['`]", src)]
+    long = [n for n in notes if len(n) > 60]
+    p.check(len(notes) > 40 and not long, 'no note is longer than 60 characters', long)
+    await p.js("location.hash='#/settings'"); await p.wait(900)
+    await p.js("document.querySelectorAll('[data-emodt][aria-expanded=false]').forEach(b=>b.click())"); await p.wait(700)
+    long = await p.js("[...document.querySelectorAll('.settings .set .m')].map(m=>m.textContent.trim()).filter(x=>x.length>90)")
+    p.check(not long, 'and no explanation in Settings longer than 90', long)

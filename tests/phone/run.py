@@ -141,7 +141,7 @@ def main(apk):
     save(2, {'album': 'And once more, with a longer name than before'})      # right away: sizes in the phone's list may be behind
     time.sleep(8)
     save(3, {'album': 'Third'})
-    print(adb('logcat', '-d', '-v', 'brief').decode(errors='replace') and '\n'.join(l for l in adb('logcat', '-d', '-v', 'brief').decode(errors='replace').splitlines() if re.search(r'FolioFiles|folio-files|E/Capacitor|Unable to|MediaProvider.*(Exception|denied)', l))[-5000:])
+    print(adb('logcat', '-d', '-v', 'brief').decode(errors='replace') and '\n'.join(l for l in adb('logcat', '-d', '-v', 'brief').decode(errors='replace').splitlines() if re.search(r'^E/Capacitor|^[WE]/.*(folio-files|Unable to)|MediaProvider.*(Exception|denied)', l))[-5000:])
     print(f"\n{'all passed' if not bad else f'{len(bad)} failed'}")
     return 1 if bad else 0
 

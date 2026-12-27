@@ -21,7 +21,9 @@ self.FOLIO_RELEASES = [
       'Translate turns off at once when you unpick the last language and there is nothing else to show',
       'Computers: text is sharper on 1080p screens: DM Sans now comes with hinting on ordinary screens, so letters line up with the pixels, and text is no longer drawn with grey smoothing all the time',
       'A song without lyrics shows its message in the middle of the lyrics area',
-      'The first press of Translate says what to expect and what to do if nothing shows, and a song that cannot be translated says so',
+      'Translate answers the first press at once, and says so when a song cannot be translated',
+      'Notes stay in the middle, are short, and leave after about a second',
+      'Sorting and scanning a large library take less time',
       'Lyrics no longer blink out for a moment when Latin letters or a translation arrive: the lines change in place',
       'Notes answer at once: press Repeat or Shuffle quickly and the note always says what is on now. News from the background waits its turn',
       'After a change in the tag editor, the bar shows the new title at once instead of after a restart',
@@ -508,6 +510,21 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '3.1.0-nightly.10',
+    date: '2026-12-27',
+    new: [
+      'The tag editor fills the screen and moves like Lyrics',
+      'Notes stay in the middle and leave after about a second',
+      'Shorter notes and explanations everywhere',
+    ],
+    fixed: [
+      'Tags and lyrics really go into your files now. FolioPlayer could only read the start of a song, so almost every change stopped before it was written',
+      'Songs are read once more after this update, because of the same fault. The first scan takes longer',
+      'Duration, Normal: only the bar changes. Everything else stays where it is',
+      'Lighter: saving no longer starts a scan, and a scan that finds nothing new no longer redraws the library',
+    ],
+  },
   {
     build: '3.1.0-nightly.9',
     date: '2026-12-27',
