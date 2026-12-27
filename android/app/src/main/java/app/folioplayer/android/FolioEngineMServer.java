@@ -27,8 +27,8 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Serves music files to the web view at /_folio_media_/<MediaStore id>, with real byte ranges,
- * so the player can seek and the tag reader can read only the parts it needs.
+ * Serves music files to the web view at /_folio_media_/<MediaStore id>, whole or in pieces
+ * (?r=first-last), so the tag reader can read only the parts it needs.
  * Only numeric MediaStore audio ids are accepted, only for the app's own origin,
  * and never as a page.
  */
@@ -38,7 +38,8 @@ public class FolioEngineMServer extends BridgeWebViewClient {
     static final String ART_PREFIX = "/_folio_art_/";
     private static final Pattern ID = Pattern.compile("^/_folio_media_/(\\d{1,19})$");
     private static final Pattern ART_ID = Pattern.compile("^/_folio_art_/(\\d{1,19})$");
-    private static final Pattern RANGE = Pattern.compile("^bytes=(\\d*)-(\\d*)$");
+    private static final Pattern PIECE = Pattern.compile("^(\\d{1,15})-(\\d{1,15})$");
+    private static final String SIZE = "X-Folio-Size";     // the whole file, as it is now
 
     private final Bridge bridge;
 
@@ -65,7 +66,7 @@ public class FolioEngineMServer extends BridgeWebViewClient {
         Matcher m = ID.matcher(path);
         if (!m.matches()) return deny(404, "Not Found");
         try {
-            return serve(Long.parseLong(m.group(1)), header(request, "Range"));
+            return serve(Long.parseLong(m.group(1)), url.getQueryParameter("r"));
         } catch (Exception e) {
             return deny(404, "Not Found");
         }
@@ -77,54 +78,38 @@ public class FolioEngineMServer extends BridgeWebViewClient {
             && app.getHost() != null && app.getHost().equals(url.getHost());
     }
 
-    private static String header(WebResourceRequest r, String name) {
-        for (Map.Entry<String, String> e : r.getRequestHeaders().entrySet()) {
-            if (e.getKey().equalsIgnoreCase(name)) return e.getValue();
-        }
-        return null;
-    }
-
-    private WebResourceResponse serve(long id, String range) throws IOException {
+    // A piece of a song is asked for in the address, ?r=first-last, and answered with exactly those bytes.
+    // Never with a Range header: the web view applies that header itself, by skipping into whatever stream it
+    // is given. When the stream already started at the first byte asked for, it was moved twice, and every read
+    // that did not begin at 0 failed or came back wrong: end tags, large covers, and with them every change to a file.
+    private WebResourceResponse serve(long id, String piece) throws IOException {
         Uri media = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id);
-        // A plain stream on the file descriptor. The stream an AssetFileDescriptor makes keeps its own read
-        // position on newer Android (14 and up), so moving the channel did nothing there and every range came
-        // back from the start of the file: tags and pictures after the first read were garbage.
-        ParcelFileDescriptor afd = bridge.getContext().getContentResolver().openFileDescriptor(media, "r");
-        if (afd == null) return deny(404, "Not Found");
-        FileInputStream in = new FileInputStream(afd.getFileDescriptor());
-        long total = afd.getStatSize();
-        if (total < 0) total = in.getChannel().size();
-        String mime = bridge.getContext().getContentResolver().getType(media);
-        if (mime == null) mime = "application/octet-stream";
-
-        Map<String, String> h = baseHeaders();
-        h.put("Accept-Ranges", "bytes");
-        Matcher m = range == null ? null : RANGE.matcher(range.trim());
-        if (m == null || !m.matches() || (m.group(1).isEmpty() && m.group(2).isEmpty())) {
-            h.put("Content-Length", String.valueOf(total));
-            return new WebResourceResponse(mime, null, 200, "OK", h, new Bounded(in, total, afd));
+        // A plain stream on the file descriptor: the one an AssetFileDescriptor makes keeps its own read position
+        // on Android 14 and up, so moving the channel would do nothing there
+        ParcelFileDescriptor pfd = bridge.getContext().getContentResolver().openFileDescriptor(media, "r");
+        if (pfd == null) return deny(404, "Not Found");
+        try {
+            FileInputStream in = new FileInputStream(pfd.getFileDescriptor());
+            long total = pfd.getStatSize();
+            if (total < 0) total = in.getChannel().size();
+            String mime = bridge.getContext().getContentResolver().getType(media);
+            if (mime == null) mime = "application/octet-stream";
+            Map<String, String> h = baseHeaders();
+            h.put(SIZE, String.valueOf(total));
+            long start = 0, length = total;
+            if (piece != null) {
+                Matcher m = PIECE.matcher(piece);
+                if (!m.matches()) { pfd.close(); return deny(400, "Bad piece"); }
+                start = Long.parseLong(m.group(1));
+                length = Math.max(0, Math.min(Long.parseLong(m.group(2)), total - 1) - start + 1);
+                if (length > 0) in.getChannel().position(start);
+            }
+            h.put("Content-Length", String.valueOf(length));
+            return new WebResourceResponse(mime, null, 200, "OK", h, new Bounded(in, length, pfd));
+        } catch (IOException | RuntimeException e) {
+            pfd.close();
+            throw e;
         }
-        long start, end;
-        if (m.group(1).isEmpty()) { // suffix range: last N bytes
-            long n = Long.parseLong(m.group(2));
-            start = Math.max(0, total - n);
-            end = total - 1;
-        } else {
-            start = Long.parseLong(m.group(1));
-            end = m.group(2).isEmpty() ? total - 1 : Math.min(Long.parseLong(m.group(2)), total - 1);
-        }
-        if (start >= total || start > end) {
-            in.close();
-            afd.close();
-            h.put("Content-Range", "bytes */" + total);
-            return new WebResourceResponse(mime, null, 416, "Range Not Satisfiable", h, new ByteArrayInputStream(new byte[0]));
-        }
-        in.getChannel().position(start);
-        if (in.getChannel().position() != start) { in.close(); afd.close(); return deny(500, "Seek failed"); }
-        long length = end - start + 1;
-        h.put("Content-Range", "bytes " + start + "-" + end + "/" + total);
-        h.put("Content-Length", String.valueOf(length));
-        return new WebResourceResponse(mime, null, 206, "Partial Content", h, new Bounded(in, length, afd));
     }
 
     /**

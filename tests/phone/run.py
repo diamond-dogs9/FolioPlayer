@@ -6,7 +6,7 @@ The browser tests replace the Android plugins with a fake, so they cannot tell w
 This one can. It needs a running emulator (or a phone you do not mind) with adb, and an APK built with
 webContentsDebuggingEnabled on. The Phone workflow does all of that.
 """
-import base64, io, json, pathlib, re, subprocess, sys, tempfile, time, urllib.request
+import hashlib, io, json, pathlib, re, subprocess, sys, tempfile, time, urllib.request
 import mutagen
 import websocket
 
@@ -61,7 +61,7 @@ class Page:
         return None
 
 
-def allow(sec=25):
+def allow(sec=60):
     """Presses Allow in Android's own dialog"""
     end = time.time() + sec
     while time.time() < end:
@@ -72,19 +72,21 @@ def allow(sec=25):
             a = list(map(int, m.groups()))
             adb('shell', 'input', 'tap', str((a[0] + a[2]) // 2), str((a[1] + a[3]) // 2)); return True
         time.sleep(.5)
+    print('    on the screen:', re.findall(r'(?:text|package)="([^"]+)"', x)[:40], adb('shell', 'dumpsys window | grep mCurrentFocus', check=False).decode().strip())
     return False
 
 
 def songs():
     big = (MEDIA / 'none.mp3').read_bytes()
-    out = {'plain.flac': 'Armour Zone (english ver.).flac', 'cover.flac': 'With cover.flac', 'none.mp3': 'No tags.mp3', 'v24.mp3': 'Tagged.mp3', 'fast.m4a': 'Item list.m4a', 'a.opus': 'Opus.opus', 'a.wav': 'Wave.wav'}
+    out = {'plain.flac': 'Armour Zone (english ver.).flac', 'cover.flac': 'With cover.flac', 'none.mp3': 'No tags.mp3', 'v24.mp3': 'Tagged.mp3', 'fast.m4a': 'Item list.m4a', 'last.m4a': 'Index at the end.m4a', 'a.opus': 'Opus.opus', 'a.wav': 'Wave.wav'}
     files = {n: (MEDIA / k).read_bytes() for k, n in out.items()}
     files['Long one.mp3'] = big * 1400      # about 12 MB
     return files
 
 
 def pull(name):
-    return adb('exec-out', 'cat', f"'/sdcard/Music/Test/{name}'")
+    with tempfile.TemporaryDirectory() as d:
+        adb('pull', f'/sdcard/Music/Test/{name}', d + '/f'); return pathlib.Path(d, 'f').read_bytes()
 
 
 def main(apk):
@@ -105,8 +107,14 @@ def main(apk):
     p.until("!!document.querySelector('[data-setupgo]')"); p.js("document.querySelector('[data-setupgo]').click()")
     n = p.until(f"window.__L||import('/js/FolioEngine/library.js').then(m=>{{window.__L=m}}),window.__L&&__L.lib.tracks.size>={len(files)}&&__L.lib.tracks.size", 60)
     check(n == len(files), 'every song is in the library', p.js("[...(window.__L?.lib.tracks.values()||[])].map(t=>t.name)"))
-    time.sleep(6)
+    left = p.until("[...__L.lib.tracks.values()].some(t=>t.quick)?null:'read'", 60)
+    check(left == 'read', 'and FolioPlayer has read every one of them itself', p.js("[...__L.lib.tracks.values()].filter(t=>t.quick).map(t=>t.name)"))
     p.js("import('/js/FolioEngine/files.js').then(m=>{window.__F=m});import('/js/FolioEngineM/music.js').then(m=>{window.__M=m})"); time.sleep(1)
+    # pieces from anywhere in a file, byte for byte
+    big = files['Long one.mp3']
+    for a, z in ((0, 9), (10, 19), (300000, 300999), (len(big) - 128, len(big) - 1), (len(big) // 2, len(big) // 2 + 700000)):
+        got = p.js(f"(async()=>{{const t=[...__L.lib.tracks.values()].find(t=>t.name==='Long one.mp3');const f=await __L.getFile(t);const b=new Uint8Array(await f.slice({a},{z + 1}).arrayBuffer());const h=await crypto.subtle.digest('SHA-256',b);return [...new Uint8Array(h)].map(x=>x.toString(16).padStart(2,'0')).join('')}})().catch(e=>'error '+e.message)")
+        check(got == hashlib.sha256(big[a:z + 1]).hexdigest(), f'bytes {a} to {z} arrive as they are', got)
     # what went wrong, word for word
     p.js("window.__warn=[];{const w=console.warn;console.warn=(...a)=>{__warn.push(a.map(x=>x instanceof Error||x?.message?`${x.name||''} ${x.message} [${x.code||''}] ${(x.stack||'').slice(0,300)}`:String(x)).join(' '));w(...a)}}")
 

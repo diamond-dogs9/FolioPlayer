@@ -186,10 +186,10 @@ async def test_android(t):
         if m == 'remove': del store[int(a['id'])]; return dict(removed=True)
 
     async def media(r):
-        b = store.get(int(r.request.url.split('/')[-1]))
+        b = store.get(int(re.search(r'_folio_media_/(\d+)', r.request.url)[1]))
         if b is None: await r.fulfill(status=404, body=''); return
-        g = re.match(r'bytes=(\d+)-(\d+)', r.request.headers.get('range', ''))
-        await (r.fulfill(status=206, headers={'Content-Range': f'bytes {g[1]}-{min(int(g[2]), len(b) - 1)}/{len(b)}'}, body=b[int(g[1]):int(g[2]) + 1]) if g else r.fulfill(status=200, body=b))
+        g = re.search(r'\?r=(\d+)-(\d+)$', r.request.url)
+        await r.fulfill(status=200, headers={'X-Folio-Size': str(len(b))}, body=b[int(g[1]):int(g[2]) + 1] if g else b)
 
     ctx = await t.browser.new_context(viewport={'width': 412, 'height': 915}, device_scale_factor=2, is_mobile=True, has_touch=True)
     pg = await ctx.new_page()

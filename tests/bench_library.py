@@ -30,15 +30,10 @@ async def main(folder, rate=4):
 
     async def media(r):
         mid = int(re.search(r'/_folio_media_/(\d+)', r.request.url).group(1))
-        data = open(files[mid], 'rb').read(); rng = r.request.headers.get('range')
-        served['requests'] += 1
-        if rng:
-            a, b = rng.split('=')[1].split('-'); a = int(a); b = min(int(b) if b else len(data) - 1, len(data) - 1)
-            served['bytes'] += b + 1 - a
-            await r.fulfill(status=206, body=data[a:b + 1], headers={'content-type': 'audio/flac', 'content-range': f'bytes {a}-{b}/{len(data)}'})
-        else:
-            served['bytes'] += len(data)
-            await r.fulfill(status=200, body=data, headers={'content-type': 'audio/flac'})
+        data = open(files[mid], 'rb').read(); g = re.search(r'\?r=(\d+)-(\d+)$', r.request.url)
+        part = data[int(g[1]):int(g[2]) + 1] if g else data
+        served['requests'] += 1; served['bytes'] += len(part)
+        await r.fulfill(status=200, body=part, headers={'content-type': 'audio/flac', 'X-Folio-Size': str(len(data))})
 
     async def art(r):
         served['art'] += 1

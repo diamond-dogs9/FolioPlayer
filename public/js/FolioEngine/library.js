@@ -25,6 +25,8 @@ export const lib = {
   dedupe: true,
 };
 
+// On phones up to 3.1.0-nightly.9 only the start of a file could be read (see FolioEngineMServer): read once more
+const READ_V = META_V + (NATIVE ? 1 : 0);
 const SCHEMA = 2; // bump when the cached track shape changes, forces a re-read
 
 const dirCache = new Map();
@@ -185,7 +187,7 @@ async function buildTrack(file, id, src, segs, extra = {}) {
     date: m.date || undefined, genre: m.genre || undefined, composer: m.composer || undefined, label: m.label || undefined,
     copyright: m.copyright || undefined, bpm: m.bpm || undefined, isrc: m.isrc || undefined,
     sampleRate: m.sampleRate, bitDepth: m.bitDepth, channels: m.channels,
-    lyrics: m.lyrics || '', lyricsSrc: m.lyrics ? 'tags' : '', md5: m.md5, addedAt: Date.now(), v: SCHEMA, mv: META_V,
+    lyrics: m.lyrics || '', lyricsSrc: m.lyrics ? 'tags' : '', md5: m.md5, addedAt: Date.now(), v: SCHEMA, mv: READ_V,
   };
   if (file.mediaId != null) t.mediaId = String(file.mediaId);
   fillFromPhone(t, file);
@@ -211,7 +213,7 @@ function quickTrack(file, id, segs) {
     format: (file.name.match(/\.([^.]+)$/)?.[1] || '').toUpperCase(),
     title: q.title, artist: q.artist, albumArtist: q.albumArtist, album: q.album,
     year: q.year ? String(q.year) : undefined, track: n % 1000 || undefined, disc: Math.floor(n / 1000) || undefined,
-    duration: (q.duration || 0) / 1000, lyrics: '', lyricsSrc: '', addedAt: Date.now(), v: SCHEMA, mv: META_V,
+    duration: (q.duration || 0) / 1000, lyrics: '', lyricsSrc: '', addedAt: Date.now(), v: SCHEMA, mv: READ_V,
     quick: true, mediaId: String(file.mediaId),
   };
   fallbackFromPath(t, segs);
@@ -287,7 +289,7 @@ export async function scanRoot(onProgress) {
         // On Android, folder images are hidden from apps; the system thumbnail covers both embedded art and cover.jpg
         const phoneArt = file.artUrl ? { getFile: () => fetch(file.artUrl).then(r => (r.ok ? r.blob() : Promise.reject(new Error('no art')))) } : null;
         // files of a format Folio now reads better are read again once (MP3 and M4A tags and covers)
-        const stale = REREAD.test(item.path[item.path.length - 1]) && cached?.mv !== META_V;
+        const stale = REREAD.test(item.path[item.path.length - 1]) && cached?.mv !== READ_V;
         if (cached && !cached.quick && !stale && cached.v === SCHEMA && cached.size === file.size && cached.mtime === file.lastModified) {
           const art = item.cover || phoneArt;
           if (!haveCovers.has(cached.albumKey) && art && !covers.has(cached.albumKey)) covers.set(cached.albumKey, art);

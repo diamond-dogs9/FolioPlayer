@@ -17,7 +17,7 @@ Two parts, as in the app:
   - `android/.../FolioPlaybackService.java`: Media3 ExoPlayer in a media session service: plays with the screen off, notification and lock screen controls, headset/Bluetooth buttons, audio focus. Other apps can only play, pause, skip and seek; they cannot choose what plays.
   - `android/.../FolioPlayback.java`: Capacitor plugin that sends Folio's queue to the service and reports the position back.
   - `android/.../FolioFiles.java`: the only class that changes or deletes songs, after Android's own dialog, with a journal so a cut-off write can be finished.
-  - `android/.../FolioEngineMServer.java`: serves files at `/_folio_media_/<id>` (with byte ranges) and covers at `/_folio_art_/<id>`.
+  - `android/.../FolioEngineMServer.java`: serves files at `/_folio_media_/<id>` (whole, or a piece with `?r=first-last`) and covers at `/_folio_art_/<id>`.
 - `public/js/app.js`, `icons.js`, `sounds.js`, `css/app.css` — the interface, shared by both.
 - `.github/workflows/` — CI, web deploy to Firebase, APK release, CodeQL.
 - GitHub, Firebase and APK key setup: see [`docs/SETUP-GITHUB.md`](docs/SETUP-GITHUB.md).

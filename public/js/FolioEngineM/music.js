@@ -1,6 +1,6 @@
 // Folio Engine M (Android): the phone's music, shaped like a folder from the
 // File System Access API so the scanner, dedupe and player work unchanged.
-// File bytes come from /_folio_media_/<id>, served by the app with real byte ranges.
+// File bytes come from /_folio_media_/<id>, whole or a piece of it (?r=first-last).
 
 export const NATIVE = !!window.Capacitor?.isNativePlatform?.();
 const plugin = () => window.Capacitor?.Plugins?.FolioEngineM;
@@ -29,10 +29,10 @@ class MediaFile {
   // The size as the file is right now. The phone's list can be behind it (just after a change, say), and
   // nothing may be written from a size that is out of date: the end of the song would be cut off.
   async measure() {
-    const r = await fetch(this.url, { headers: { Range: 'bytes=0-0' } });
-    const total = +(/\/(\d+)$/.exec(r.headers.get('Content-Range') || '') || [])[1];
+    const r = await fetch(`${this.url}?r=0-0`);
+    const total = +r.headers.get('X-Folio-Size');
     r.body?.cancel().catch(() => {});
-    if (!r.ok || !total) throw new Error('size unknown');
+    if (!r.ok || !total) throw Object.assign(new Error('size unknown'), { code: 'READ' });
     this.size = total;
     return this;
   }
@@ -51,11 +51,12 @@ class MediaSlice {
   constructor(file, start, end) { this.file = file; this.start = start; this.end = end; this.size = Math.max(0, end - start); }
   async arrayBuffer() {
     if (!this.size) return new ArrayBuffer(0);
-    const r = await fetch(this.file.url, { headers: { Range: `bytes=${this.start}-${this.end - 1}` } });
-    if (!r.ok) throw new Error('read failed');
-    const b = await r.arrayBuffer();
-    // A server that ignores Range sends the whole file
-    return r.status === 206 ? b : b.slice(this.start, this.end);
+    const r = await fetch(`${this.file.url}?r=${this.start}-${this.end - 1}`);
+    if (!r.ok) throw Object.assign(new Error('read failed'), { code: 'READ' });
+    const b = await r.arrayBuffer(), total = +r.headers.get('X-Folio-Size');
+    // fewer bytes than asked for are right only when the file ends there
+    if (b.byteLength !== this.size && b.byteLength !== Math.max(0, total - this.start)) throw Object.assign(new Error('short read'), { code: 'READ' });
+    return b;
   }
   async text() { return new TextDecoder().decode(await this.arrayBuffer()); }
 }
