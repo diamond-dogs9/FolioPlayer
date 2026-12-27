@@ -247,8 +247,8 @@ export async function scanRoot(onProgress) {
       for (const k of pending.keys()) haveCovers.add(k);
       const saved = await saveCovers(pending);
       for (const k of pending.keys()) if (!saved.has(k)) haveCovers.delete(k);
-      rebuild();
-      onProgress?.({ phase: 'batch', done, total: found.length });
+      if (batch.length) rebuild();
+      if (batch.length || saved.size) onProgress?.({ phase: 'batch', done, total: found.length });
     })();
     await flushing;
     flushing = null;
@@ -317,9 +317,8 @@ export async function scanRoot(onProgress) {
   const removed = [...lib.tracks.values()].filter(t => t.src === 'root' && !seen.has(t.id)).map(t => t.id);
   removed.forEach(id => lib.tracks.delete(id));
   await flush();
-  if (removed.length) await db.delMany('tracks', removed);
-  rebuild();
-  onProgress?.({ phase: 'done', done: found.length, total: found.length, changed: changed.length });
+  if (removed.length) { await db.delMany('tracks', removed); rebuild(); }   // nothing new and nothing gone: the library stands as it is
+  onProgress?.({ phase: 'done', done: found.length, total: found.length, changed: changed.length, removed: removed.length });
 }
 
 async function saveCovers(covers) {
@@ -536,6 +535,11 @@ export async function settleTrack(t, file, meta, written) {
   if (meta.date) t.date = meta.date;
   await db.set('tracks', t.id, t);
 }
+// The file holds these tags already (an earlier write that went through): the overlay has nothing left to say
+export async function dropEdits(ts) {
+  for (const t of ts) { lib.edits.delete(t.id); delete t.__edited; delete t.__file; await db.del('kv', COVER_KEY(t.id)); }
+  await saveEdits();
+}
 export async function forgetBefore(id) { lib.before.delete(id); await saveBefore(); }
 
 // ---------- one song's file ----------
@@ -555,6 +559,7 @@ export async function forgetTrack(t) {
 // Letters first, A to Z, then other scripts, then names that start with a number. Quotes, brackets and
 // other marks in front do not count, and neither does upper case or an accent.
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+const fileOrder = new Intl.Collator(undefined, { numeric: true });   // made once: making one per comparison is slow
 const sortKeys = new Map();
 const sortKey = name => {
   let k = sortKeys.get(name);
@@ -591,7 +596,7 @@ export function rebuild() {
   }
   const albums = [...map.values()];
   for (const a of albums) {
-    a.tracks.sort((x, y) => (x.disc || 0) - (y.disc || 0) || (x.track || 999) - (y.track || 999) || x.name.localeCompare(y.name, undefined, { numeric: true }));
+    a.tracks.sort((x, y) => (x.disc || 0) - (y.disc || 0) || (x.track || 999) - (y.track || 999) || fileOrder.compare(x.name, y.name));
     const ranked = [...a.artists.entries()].sort((x, y) => y[1] - x[1]);
     a.artist = a.albumArtist || (ranked.length > 2 && ranked[0][1] < a.tracks.length / 2 ? 'Various artists' : ranked[0]?.[0] || 'Unknown artist');
     delete a.artists;
@@ -631,9 +636,9 @@ export function rebuild() {
     const parts = dir.split('/');
     return {
       dir, name: parts.pop() || dir, parent: parts.join(' / '),
-      tracks: tracks.sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true })),
+      tracks: tracks.sort((x, y) => fileOrder.compare(x.name, y.name)),
     };
-  }).sort((x, y) => x.dir.localeCompare(y.dir, undefined, { numeric: true }));
+  }).sort((x, y) => fileOrder.compare(x.dir, y.dir));
   searchIndex = null;
 }
 

@@ -15,8 +15,10 @@ async def test_notes(t):
     p.check(all(want[r] == n and c == 1 for r, n, c in seen), 'five quick presses: the note always says the mode that is on now', seen)
     await p.js("document.querySelector('.stage .pane:not(.out) [data-s=shuffle]').click()"); await p.wait(30)
     p.check(await p.js(NOTE) == 'Shuffle on', 'another button takes the note over at once', await p.js(NOTE))
-    await p.wait(2700)
-    p.check(not await p.has('.toast'), 'and it leaves soon after')
+    mid = await p.js("(async()=>{const out=[];const at=()=>{const r=document.querySelector('.toast').getBoundingClientRect();out.push([document.querySelector('.toast').textContent,Math.round(r.left+r.width/2-innerWidth/2),Math.round(r.bottom)])};at();for(let i=0;i<3;i++){document.querySelector('.stage .pane:not(.out) [data-s=repeat]').click();await new Promise(r=>requestAnimationFrame(r));at()}return out})()")
+    p.check(all(m[1] == 0 and m[2] == mid[0][2] for m in mid), 'a new text never moves the note: centred, at the same height', mid)
+    await p.wait(1700)
+    p.check(not await p.has('.toast'), 'and it leaves after about a second')
 
 
 async def test_concert_note(t):

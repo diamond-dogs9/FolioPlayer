@@ -34,14 +34,14 @@ async def test_unpick_turns_off(t):
 
 
 async def test_first_time_tip(t):
-    """The first press of Translate says what to expect and what to do if nothing shows"""
+    """The first press of Translate answers with a short note"""
     p = await t.phone(translate=True)
     await p.lyrics()
     await p.tapsel("document.querySelector('.dock .now')", 1300)
     await p.tapsel(p.visible('.stage [data-s=mode]'), 1500)
     await p.js(BTN + ".click()"); await p.wait(500)
     toasts = await p.js("[...document.querySelectorAll('.toast')].map(t=>t.textContent)")
-    p.check(any('hold Translate to turn it off, then press it again' in x for x in toasts), 'a note explains what to do if nothing shows', toasts)
+    p.check(any(x.startswith('Translating') for x in toasts), 'a short note says it is working', toasts)
 
 
 async def test_download_notes(t):
@@ -57,8 +57,8 @@ async def test_download_notes(t):
     await p.js(CHIP.format('Indonesian') + "?.click()")
     await p.wait(13000)   # later notes wait until the first has been up long enough to read
     toasts = await p.js('__toasts'); labels = await p.js('[...new Set(__lbl)]')
-    p.check(any(x.startswith('Downloading') and 'for translation' in x for x in toasts), 'a note says the language is downloading', toasts)
-    p.check(any('downloaded. Translating now' in x for x in toasts), 'a note says when it is done', toasts)
+    p.check(any(x.startswith('Downloading') and 'about 30 MB' in x for x in toasts), 'a note says the language is downloading', toasts)
+    p.check(any(x.endswith(' downloaded') for x in toasts), 'a note says when it is done', toasts)
     p.check(not any('0%' in l for l in labels) and any('MB' in l or 'downloading' in l for l in labels), 'the button shows the download, not a stuck 0%', labels)
     before = len(toasts)
     await p.js(CHIP.format('Indonesian') + "?.click()"); await p.wait(300)

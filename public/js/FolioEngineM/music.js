@@ -26,6 +26,16 @@ class MediaFile {
     // The phone's own reading of the tags (MediaStore): shown at once, refined by Folio's own read
     this.quick = { title: item.title || '', artist: item.artist || '', albumArtist: item.albumArtist || '', album: item.album || '', track: item.track || 0, year: item.year || 0, duration: item.duration || 0 };
   }
+  // The size as the file is right now. The phone's list can be behind it (just after a change, say), and
+  // nothing may be written from a size that is out of date: the end of the song would be cut off.
+  async measure() {
+    const r = await fetch(this.url, { headers: { Range: 'bytes=0-0' } });
+    const total = +(/\/(\d+)$/.exec(r.headers.get('Content-Range') || '') || [])[1];
+    r.body?.cancel().catch(() => {});
+    if (!r.ok || !total) throw new Error('size unknown');
+    this.size = total;
+    return this;
+  }
   slice(start = 0, end = this.size) {
     return new MediaSlice(this, Math.max(0, start), Math.min(end, this.size));
   }
@@ -85,6 +95,14 @@ export function setExcluded(list) { localStorage.setItem(EXCLUDE_KEY, JSON.strin
 const isExcluded = (folder, ex) => ex.some(p => folder === p || folder.startsWith(p));
 
 let lastItems = [];
+// One object per song, kept across every reading of the list: the folder tree holds these same objects, so
+// a new size or date reaches everything that knows the song.
+const known = new Map();
+function setItems(items) {
+  lastItems = (items || []).map(it => { const k = String(it.id), o = known.get(k); if (!o) { known.set(k, it); return it; } return Object.assign(o, it); });
+  if (known.size > lastItems.length) { const now = new Set(lastItems.map(it => String(it.id))); for (const k of known.keys()) if (!now.has(k)) known.delete(k); }
+  return lastItems;
+}
 // Every folder that holds music, as a tree: each node knows its full path, its song count and its subfolders
 export function phoneFolderTree() {
   const root = { name: '', path: '', n: 0, kids: new Map() };
@@ -107,7 +125,7 @@ export const phoneFolders = () => [...phoneFolderTree().kids.values()];
 export async function refreshPhoneFolders() {
   if (!plugin()) return [];
   const { items } = await plugin().list();
-  lastItems = items || [];
+  setItems(items);
   return phoneFolderTree();
 }
 
@@ -115,7 +133,7 @@ export function nativeRoot() {
   let tree = null;
   const load = async () => {
     const { items } = await plugin().list();
-    lastItems = items || [];
+    setItems(items);
     const ex = excludedFolders();
     tree = buildTree(lastItems.filter(it => !isExcluded(String(it.folder || ''), ex)));
     return tree;
@@ -177,7 +195,7 @@ export const NATIVE_ROOT_MARK = { native: true, name: ROOT_NAME };
 const files = () => window.Capacitor?.Plugins?.FolioFiles;
 const PIECE = 384 * 1024;
 const b64 = b => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); };
-const noteItem = (id, r) => { const it = lastItems.find(x => String(x.id) === String(id)); if (it && r?.size) { it.size = r.size; it.mtime = r.mtime || it.mtime; } };
+const noteItem = (id, r) => { const it = known.get(String(id)); if (it && r?.size) { it.size = r.size; it.mtime = r.mtime || it.mtime; } };
 export const phoneFiles = {
   async allow(ids, request) {
     if (!files()) return false;
@@ -186,7 +204,7 @@ export const phoneFiles = {
   },
   async write(id, lay) {
     const parts = lay.inPlace ? lay.parts.filter(p => p.bytes) : lay.parts;
-    await files().begin({ id, size: lay.size });
+    await files().begin({ id, size: lay.size, from: lay.file.size });
     for (const p of parts) {
       if (!p.bytes) { await files().copy({ at: p.at, from: p.from, len: p.len }); continue; }
       for (let o = 0; o < p.len; o += PIECE) await files().bytes({ at: p.at + o, data: b64(p.bytes.subarray(o, o + PIECE)) });
