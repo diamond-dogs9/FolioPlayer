@@ -30,8 +30,8 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
 /**
- * Folio Engine M: the Android side of Folio Engine. Lists the music on the phone through MediaStore. Read-only: the app never writes,
- * moves or deletes anything. File bytes are served by FolioEngineMServer.
+ * Folio Engine M: the Android side of Folio Engine. Lists the music on the phone through MediaStore. Read-only: changing and
+ * deleting songs is FolioFiles' job alone. File bytes are served by FolioEngineMServer.
  */
 @CapacitorPlugin(
     name = "FolioEngineM",

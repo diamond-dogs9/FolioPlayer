@@ -1,9 +1,11 @@
 // Folio Engine, online look-ups. Used only when asked for (artist pages, the tag editor).
 //   MusicBrainz   which artist or recording a name means (free for non-commercial use; at most 1 request a second)
 //   Wikidata      from a MusicBrainz artist to its Wikipedia article
-//   Wikipedia     the artist's short description, introduction and photo (CC BY-SA, credited on the page)
-//   Cover Art Archive   album covers for the tag editor
-// Results are kept in Folio Engine, so each artist is looked up once and works offline afterwards.
+//   Wikipedia     the artist's short description and introduction (CC BY-SA, credited on the page)
+//   TheAudioDB    the artist's photo, asked for by MusicBrainz id so it is the same artist; Wikimedia Commons is the fallback
+//   iTunes Search, MusicBrainz, LRCLIB   tags for the tag editor, compared with the song and merged
+//   iTunes, Cover Art Archive   album covers for the tag editor
+// Results are kept in Folio Engine, so each artist is looked up once.
 import { db } from './db.js';
 
 const MB = 'https://musicbrainz.org/ws/2';
@@ -12,24 +14,43 @@ const DAY = 864e5;
 const fold = s => String(s || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 
 // ---------- polite fetching ----------
-let mbNext = 0;
-async function mb(path) {
-  const wait = mbNext - Date.now();
-  mbNext = Math.max(Date.now(), mbNext) + 1100;              // one request a second, as MusicBrainz asks
-  if (wait > 0) await new Promise(r => setTimeout(r, wait));
-  const r = await fetch(`${MB}/${path}${path.includes('?') ? '&' : '?'}fmt=json`, { headers: { Accept: 'application/json' }, referrerPolicy: 'no-referrer' });
-  if (!r.ok) throw new Error('musicbrainz ' + r.status);
-  return r.json();
+const get = (url, opts = {}) => fetch(url, { referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(9000), ...opts });
+// MusicBrainz takes one request a second. Requests wait in line here; one a person is waiting for (the tag
+// editor) goes to the front, ahead of artist pages. When the server says it is busy, which it does often,
+// the request is tried twice more instead of failing at once.
+const line = [];
+let running = false;
+async function runLine() {
+  if (running) return;
+  running = true;
+  while (line.length) {
+    const job = line.shift();
+    try {
+      let r;
+      for (let k = 0; ; k++) {
+        r = await get(`${MB}/${job.path}${job.path.includes('?') ? '&' : '?'}fmt=json`, { headers: { Accept: 'application/json' } });
+        if (r.status !== 503 || k === 2) break;
+        await new Promise(res => setTimeout(res, 1300 + k * 900));
+      }
+      if (!r.ok) throw new Error('musicbrainz ' + r.status);
+      job.ok(await r.json());
+    } catch (err) { job.no(err); }
+    await new Promise(res => setTimeout(res, 1100));
+  }
+  running = false;
+}
+function mb(path, urgent = false) {
+  return new Promise((ok, no) => { line[urgent ? 'unshift' : 'push']({ path, ok, no }); runLine(); });
 }
 async function json(url) {
   // Wikipedia's REST API takes an Api-User-Agent to know who is asking; Wikidata's anonymous CORS takes no extra headers
   const headers = url.includes('/api/rest_v1/') ? { Accept: 'application/json', 'Api-User-Agent': UA_NOTE } : { Accept: 'application/json' };
-  const r = await fetch(url, { headers, referrerPolicy: 'no-referrer' });
+  const r = await get(url, { headers });
   if (!r.ok) throw new Error(r.status + ' ' + url);
   return r.json();
 }
 async function imageBlob(url, side = 640) {
-  const r = await fetch(url, { referrerPolicy: 'no-referrer' });
+  const r = await get(url, { signal: AbortSignal.timeout(20000) });
   if (!r.ok || !/^image\//.test(r.headers.get('content-type') || '')) throw new Error('no image');
   return square(await r.blob(), side, false);
 }
@@ -52,7 +73,7 @@ export async function square(blob, side = 640, crop = true) {
 
 // ---------- artists ----------
 const MUSIC = /\b(singer|band|musician|rapper|composer|songwriter|producer|dj|disc jockey|duo|trio|group|vocalist|guitarist|pianist|orchestra|ensemble|idol|music|penyanyi|grup musik|musisi|rapper)\b/i;
-const VERSION = 3; // 3: photos chosen more carefully
+const VERSION = 4; // 4: photos from TheAudioDB first
 
 async function wikiSummary(lang, title) {
   const d = await json(`https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, '_'))}`);
@@ -72,6 +93,17 @@ async function wikiFromQid(qid) {
 }
 
 // ---------- the artist's photo ----------
+// TheAudioDB keeps one chosen, square photo per artist. It is found by MusicBrainz id, the same id the text
+// was found with; by name only when that name is exactly the artist's. The picture itself is shown from
+// there (its server does not let pages save it), so it needs the internet once in a while.
+const ADB = 'https://www.theaudiodb.com/api/v1/json/123';
+async function audioDbPhoto(name, mbid) {
+  const pick = d => { const a = d?.artists?.[0], u = a?.strArtistThumb; return a && /^https:\/\/r2\.theaudiodb\.com\/images\//.test(u || '') ? { url: u, name: a.strArtist, alt: a.strArtistAlternate, mbid: a.strMusicBrainzID } : null; };
+  if (mbid) { const a = pick(await json(`${ADB}/artist-mb.php?i=${encodeURIComponent(mbid)}`).catch(() => null)); if (a) return a.url; }
+  const a = pick(await json(`${ADB}/search.php?s=${encodeURIComponent(name)}`).catch(() => null));
+  if (!a || (mbid && a.mbid && a.mbid !== mbid)) return '';            // the same name, but someone else
+  return [a.name, ...String(a.alt || '').split(/[,;/]/)].some(x => fold(x) === fold(name)) ? a.url : '';
+}
 // The picture at the top of an article is often not a photo of the artist: a band's logo, a collage of
 // its members, an album cover, a signature. Folio takes the artist's own image from Wikidata first, then
 // the article's, and turns down anything that looks like one of those. No photo is better than a wrong one;
@@ -139,7 +171,7 @@ async function findArticle(name) {
   return null;
 }
 
-// Cached artist info: { found, name, description, extract, url, lang, photo (Blob), credit, at }
+// Cached artist info: { found, name, description, extract, url, lang, photoUrl or photo (Blob), credit, at }
 export async function cachedArtist(name) {
   const c = await db.get('kv', 'artist:' + fold(name)).catch(() => null);
   return c && c.v === VERSION ? c : null;
@@ -156,10 +188,12 @@ export async function artistInfo(name, { force = false } = {}) {
     const d = hit.summary || await wikiSummary(lang, title).catch(() => null);
     if (d) {
       info = { ...info, found: true, lang, description: d.description || '', extract: d.extract, url: d.content_urls?.desktop?.page || `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(title)}`, mbid: hit.mbid || '', mbType: hit.mbType || '', country: hit.country || '' };
-      info.photo = await pickPhoto(hit.qid || d.wikibase_item || '', d).catch(() => null);
-      info.credit = info.photo ? 'Photo from Wikimedia Commons, text from Wikipedia, CC BY-SA' : 'Text from Wikipedia, CC BY-SA';
+      info.photoUrl = await audioDbPhoto(name, hit.mbid);
+      if (!info.photoUrl) info.photo = await pickPhoto(hit.qid || d.wikibase_item || '', d).catch(() => null);
+      info.credit = info.photoUrl ? 'Photo from TheAudioDB, text from Wikipedia, CC BY-SA' : info.photo ? 'Photo from Wikimedia Commons, text from Wikipedia, CC BY-SA' : 'Text from Wikipedia, CC BY-SA';
     }
   } else if (hit) info = { ...info, mbid: hit.mbid, mbType: hit.mbType, country: hit.country };
+  if (!info.found) info.photoUrl = await audioDbPhoto(name, info.mbid);
   if (old?.ownPhoto) info.ownPhoto = old.ownPhoto;                 // a photo the person chose always stays
   await db.set('kv', key, info);
   return info;
@@ -173,35 +207,111 @@ export async function setArtistPhoto(name, blob) {
 }
 
 // ---------- tags: find a recording, and its cover ----------
-// Candidates for a song, best first: title, artist, album, year, track, length difference
-export async function findRecordings({ title, artist, duration }) {
-  const parts = [`recording:"${String(title).replace(/"/g, '')}"`];
-  if (artist) parts.push(`artist:"${String(artist).replace(/"/g, '')}"`);
-  const res = await mb(`recording/?query=${encodeURIComponent(parts.join(' AND '))}&limit=15`);
-  const out = [];
-  for (const r of res.recordings || []) {
-    const len = r.length ? r.length / 1000 : 0;
-    const diff = duration && len ? Math.abs(len - duration) : null;
-    for (const rel of (r.releases || []).slice(0, 3)) {
-      const medium = rel.media?.[0];
-      out.push({
-        score: r.score, title: r.title, artist: (r['artist-credit'] || []).map(a => a.name + (a.joinphrase || '')).join('') || artist,
-        album: rel.title, albumArtist: (rel['artist-credit'] || []).map(a => a.name + (a.joinphrase || '')).join('') || '',
-        year: (rel.date || r['first-release-date'] || '').slice(0, 4), track: parseInt(medium?.track?.[0]?.number) || 0,
-        disc: medium?.position || 0, releaseId: rel.id, groupId: rel['release-group']?.id || '', diff,
-      });
-    }
-  }
-  // closest length first, then MusicBrainz's own score; one entry per album
-  const seen = new Set();
-  return out.sort((a, b) => (a.diff ?? 99) - (b.diff ?? 99) || b.score - a.score)
-    .filter(x => { const k = fold(x.album + '|' + x.year); if (seen.has(k)) return false; seen.add(k); return true; })
-    .slice(0, 8);
+// Several catalogues are asked at the same time and compared with the song: how alike the title and the artist
+// are, how close the length is, and whether the album is the one it has now. Only answers that fit are shown,
+// best first, at most five. The same album from two places becomes one answer.
+const STORY = /\s*[([（［【][^)\]）］】]*\b(feat|ft|featuring|with|remaster(ed)?|deluxe|bonus|explicit|album version|single version|original mix|prod)\b[^)\]）］】]*[)\]）］】]/gi;
+const plain = s => String(s || '').replace(STORY, '').replace(/\s+-\s+(\d{4}\s+)?(remaster(ed)?|single version|album version|radio edit)\b.*$/i, '').replace(/\s+(feat\.?|ft\.?|featuring)\s.*$/i, '').trim();
+const OTHER = /\b(live|karaoke|instrumental|remix|cover|acoustic|tribute|sped up|slowed|nightcore|music box|orgel|off vocal|demo|8-?bit|piano version)\b/i;
+const grams = s => { const t = ` ${s} `, m = new Map(); for (let i = 0; i < t.length - 1; i++) { const g = t.slice(i, i + 2); m.set(g, (m.get(g) || 0) + 1); } return m; };
+// 0 (nothing alike) to 1 (the same), by the pairs of letters two names share
+export function alike(a, b) {
+  a = fold(a); b = fold(b);
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  const x = grams(a), y = grams(b);
+  let hit = 0, n = 0;
+  for (const [g, c] of x) { n += c; hit += Math.min(c, y.get(g) || 0); }
+  for (const c of y.values()) n += c;
+  return (2 * hit) / n;
 }
-export async function releaseCover(releaseId, groupId) {
-  for (const u of [`https://coverartarchive.org/release/${releaseId}/front-500`, groupId && `https://coverartarchive.org/release-group/${groupId}/front-500`]) {
+const people = s => String(s || '').split(/\s*[,;、，&＆×]\s*|\s+(?:feat\.?|ft\.?|featuring|x)\s+/i).filter(Boolean);
+const artistAlike = (a, b) => Math.max(alike(a, b), ...people(a).flatMap(x => people(b).map(y => alike(x, y) * 0.97)));
+const FOREIGN = /[^\u0000-\u024f\u2000-\u206f]/;
+export function rate(r, song) {
+  const title = Math.max(alike(r.title, song.title), alike(plain(r.title), plain(song.title)) * 0.98);
+  const artist = song.artist ? artistAlike(r.artist, song.artist) : 0.5;
+  const diff = song.duration && r.length ? Math.abs(r.length - song.duration) : null;
+  // the same artist and the same length is the same song even when the title is in another script
+  const mixed = (x, y) => FOREIGN.test(x) !== FOREIGN.test(y);
+  const script = title < 0.55 && artist > 0.9 && diff != null && diff <= 1.5 && mixed(r.title, song.title);
+  const who = artist >= 0.5 || (title > 0.9 && diff != null && diff <= 2 && mixed(r.artist, song.artist));
+  if (!who || (!script && title < 0.55)) return -1;
+  if (diff != null && diff > 25) return -1;
+  let n = (script ? 0.7 : title) * 45 + artist * 30;
+  n += diff == null ? 5 : diff <= 2 ? 20 : diff <= 5 ? 12 : diff <= 10 ? 2 : -15;
+  if (song.album && alike(r.album, song.album) > 0.8) n += 6;
+  if (OTHER.test(`${r.title} ${r.album}`) && !OTHER.test(`${song.title} ${song.album || ''}`)) n -= 18;
+  if (/various artists/i.test(r.albumArtist || '')) n -= 6;
+  return n;
+}
+
+async function fromItunes(song) {
+  const text = `${song.title} ${song.artist}`;
+  // the store where the song is most likely sold under this very name
+  const region = (navigator.language || '').split('-')[1]?.toUpperCase();
+  const stores = [...new Set([/[\u3040-\u30ff]/.test(text) ? 'JP' : /[\uac00-\ud7af]/.test(text) ? 'KR' : /[\u4e00-\u9fff]/.test(text) ? 'JP' : 'US', /^[A-Z]{2}$/.test(region || '') ? region : /^id/i.test(navigator.language || '') ? 'ID' : 'JP'])];
+  const term = `${plain(song.title)} ${people(song.artist)[0] || ''}`.trim();
+  const lists = await Promise.allSettled(stores.map(c => json(`https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&limit=15&country=${c}`)));
+  if (lists.every(l => l.status === 'rejected')) throw lists[0].reason;
+  return lists.flatMap(l => l.value?.results || []).filter(x => x.kind === 'song').map(x => ({
+    from: 'iTunes', title: x.trackName, artist: x.artistName, album: String(x.collectionName || '').replace(/ - (Single|EP)$/, ''), albumArtist: x.collectionArtistName || x.artistName,
+    year: (x.releaseDate || '').slice(0, 4), track: x.trackNumber || 0, disc: x.discCount > 1 ? x.discNumber : 0, length: (x.trackTimeMillis || 0) / 1000,
+    art: /^https:\/\/[a-z0-9-]+\.mzstatic\.com\//.test(x.artworkUrl100 || '') ? x.artworkUrl100.replace(/\/\d+x\d+bb\./, '/1000x1000bb.') : '',
+  }));
+}
+async function fromMusicBrainz(song) {
+  const q = s => String(s).replace(/["\\]/g, ' ').trim();
+  const t = q(plain(song.title)), a = q(people(song.artist)[0] || '');
+  let list = (await mb(`recording/?query=${encodeURIComponent(`recording:"${t}"${a ? ` AND artist:"${a}"` : ''}`)}&limit=20`, true)).recordings || [];
+  // nothing under those exact words: ask again loosely, the comparison sorts out what fits
+  if (!list.length) list = (await mb(`recording/?query=${encodeURIComponent(`recording:(${t.replace(/[^\p{L}\p{N}\s]/gu, ' ')})${a ? ` AND artist:(${a.replace(/[^\p{L}\p{N}\s]/gu, ' ')})` : ''}`)}&limit=20`, true)).recordings || [];
+  const names = c => (c || []).map(x => x.name + (x.joinphrase || '')).join('');
+  return list.flatMap(r => (r.releases || []).slice(0, 4).map(rel => ({
+    from: 'MusicBrainz', title: r.title, artist: names(r['artist-credit']), album: rel.title, albumArtist: names(rel['artist-credit']) || names(r['artist-credit']),
+    year: (rel.date || r['first-release-date'] || '').slice(0, 4), track: parseInt(rel.media?.[0]?.track?.[0]?.number) || 0,
+    disc: rel.media?.[0]?.position > 1 ? rel.media[0].position : 0, length: (r.length || 0) / 1000, releaseId: rel.id, groupId: rel['release-group']?.id || '',
+  })));
+}
+async function fromLrclib(song) {
+  const list = await json(`https://lrclib.net/api/search?track_name=${encodeURIComponent(plain(song.title))}&artist_name=${encodeURIComponent(people(song.artist)[0] || '')}`);
+  return (Array.isArray(list) ? list : []).filter(x => x.albumName && x.albumName !== 'null').slice(0, 15).map(x => ({ from: 'LRCLIB', title: x.trackName, artist: x.artistName, album: x.albumName, albumArtist: '', year: '', track: 0, disc: 0, length: x.duration || 0 }));
+}
+const RICH = { iTunes: 3, MusicBrainz: 2, LRCLIB: 0 };
+// LRCLIB's album names are typed in by listeners (playlists, misspellings): they back up an answer from
+// elsewhere, and stand alone only when nobody else knows the song.
+export function narrow(all, song, asking = 0) {
+  const by = new Map();
+  for (const r of all) {
+    if (!r.title || !r.album) continue;
+    const score = rate(r, song);
+    if (score < 0) continue;
+    const x = { ...r, score: score + RICH[r.from], from: [r.from], diff: song.duration && r.length ? Math.abs(r.length - song.duration) : null };
+    const key = fold(plain(r.album).replace(/ - (single|ep)$/i, '')), old = by.get(key);
+    if (!old) { by.set(key, x); continue; }
+    const [hi, lo] = x.score > old.score ? [x, old] : [old, x];
+    for (const k of ['year', 'track', 'disc', 'albumArtist', 'art', 'releaseId', 'groupId']) hi[k] ||= lo[k];
+    hi.from = [...new Set([...hi.from, ...lo.from])];
+    by.set(key, hi);
+  }
+  const known = [...by.values()].filter(x => x.from.some(f => f !== 'LRCLIB'));
+  const out = (known.length || asking ? known : [...by.values()].slice(0, 3)).map(x => ({ ...x, score: x.score + (x.from.length - 1) * 3 })).sort((a, b) => b.score - a.score);
+  const top = out[0]?.score || 0;
+  return out.filter(x => x.score > top - 35).slice(0, 5).map((x, i) => ({ ...x, best: i === 0 && x.score >= 80 }));
+}
+// song: { title, artist, album, duration }. onPart(list, stillAsking) runs as each catalogue answers.
+export async function findRecordings(song, onPart) {
+  const asks = [fromItunes, fromMusicBrainz, fromLrclib];
+  const all = [];
+  let left = asks.length, failed = 0;
+  await Promise.all(asks.map(f => f(song).then(l => all.push(...l), err => { failed++; console.warn('[tags]', f.name, err); }).finally(() => { left--; onPart?.(narrow(all, song, left), left); })));
+  if (failed === asks.length) throw new Error('no answer');
+  return narrow(all, song);
+}
+export async function releaseCover(r) {
+  for (const u of [r.art, r.releaseId && `https://coverartarchive.org/release/${r.releaseId}/front-1200`, r.groupId && `https://coverartarchive.org/release-group/${r.groupId}/front-1200`]) {
     if (!u) continue;
-    try { return await imageBlob(u, 640); } catch { /* next */ }
+    try { return await imageBlob(u, 1000); } catch { /* next */ }
   }
   return null;
 }

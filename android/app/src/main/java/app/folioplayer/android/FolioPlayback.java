@@ -205,6 +205,23 @@ public class FolioPlayback extends Plugin {
         });
     }
 
+    // New tags for a song in the queue: the notification and lock screen show them, the music carries on
+    @PluginMethod
+    public void setInfo(PluginCall call) {
+        int index = Args.whole(call, "index", -1);
+        String id = call.getString("id", "");
+        withPlayer(call, p -> {
+            if (index < 0 || index >= p.getMediaItemCount()) return;
+            MediaItem it = p.getMediaItemAt(index);
+            if (!it.mediaId.equals(id)) return;
+            p.replaceMediaItem(index, it.buildUpon().setMediaMetadata(it.mediaMetadata.buildUpon()
+                .setTitle(call.getString("title", ""))
+                .setArtist(call.getString("artist", ""))
+                .setAlbumTitle(call.getString("album", ""))
+                .build()).build());
+        });
+    }
+
     // The equaliser: { on, pre (linear), filters: [{ type, f, g, q }] }, worked out by the app exactly as for
     // the browser. Only Folio itself calls this; the values are checked and bounded before use.
     @PluginMethod

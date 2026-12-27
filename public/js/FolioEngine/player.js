@@ -154,8 +154,8 @@ async function load(d, t, request) {
   return true;
 }
 
-function release(d) {
-  if (d === deck()) return;
+function release(d) { if (d !== deck()) empty(d); }
+function empty(d) {
   d.el.pause();
   d.el.removeAttribute('src');
   d.el.load();
@@ -343,6 +343,77 @@ export const jumpTo = i => startTrack(i);
 export function clearUpNext() {
   player.queue.splice(player.index + 1);
   queueChanged();
+}
+
+// Where the queue goes next by itself, as shown in Up next (repeat one still shows what Next would play)
+export const upNextIndex = () => nextIndex({ manual: true });
+
+// ---------- closing a song ----------
+// The music stops, nothing is loaded and the queue is empty: the bar goes away. Answers what was there,
+// so it can be brought back.
+export async function closeSong() {
+  const t = player.current();
+  if (!t) return null;
+  const was = { queue: player.queue.slice(), index: player.index, context: player.context, at: player.time(), playing: player.playing(), unshuffled };
+  persist();
+  if (was.playing && !NP) await ramp(deck(), 0, 0.28);
+  if (player.current()?.id !== t.id) return null;      // another song was started meanwhile
+  loadToken++;
+  clearTimeout(handoff); handoff = 0;
+  clearTimeout(saveTimer); saveTimer = 0;
+  player.queue = []; player.index = -1; player.context = null; player.loaded = false; player.pendingSeek = 0;
+  unshuffled = null; counted = '';
+  if (NP) { nat.sent = false; nat.map = []; await native.stop().catch(() => {}); }
+  else {
+    for (const d of decks) empty(d);
+    if ('mediaSession' in navigator) { navigator.mediaSession.metadata = null; navigator.mediaSession.playbackState = 'none'; }
+  }
+  await db.del('kv', 'state');
+  emit('queue'); emit('track', null); emit('state');
+  return was;
+}
+// Undo of closeSong: the same queue, at the same moment
+export function reopen(was) {
+  const ids = was.queue.filter(id => lib.tracks.has(id)), i = ids.indexOf(was.queue[was.index]);
+  if (i < 0) return;
+  nat.sent = false;
+  player.queue = ids; player.context = was.context;
+  unshuffled = was.unshuffled;
+  emit('queue');
+  return startTrack(i, { at: was.at, autoplay: was.playing, fade: false });
+}
+// ---------- the song's file ----------
+// Can this song's file be changed or deleted now? Not while it is the song in the bar: the player reads
+// from it. A song only waiting its turn is let go of first.
+export async function freeFile(id) {
+  if (player.current()?.id === id) return false;
+  if (NP) {
+    // the phone's player opens the next song about a minute early
+    const left = player.duration() - player.time();
+    return !(nat.sent && player.queue[nextIndex()] === id && left < 75);
+  }
+  if (other().id === id) empty(other());
+  return true;
+}
+// A deleted song leaves the queue
+export function dropFromQueue(id) {
+  if (unshuffled) unshuffled = unshuffled.filter(x => x !== id);
+  if (!player.queue.includes(id)) return;
+  const cur = player.queue[player.index];
+  player.queue = player.queue.filter(x => x !== id);
+  player.index = player.queue.indexOf(cur);
+  queueChanged();
+}
+// New tags: the notification and the media keys show them too, and the music carries on
+export function refreshInfo(ids) {
+  const t = player.current();
+  if (!t) return;
+  if (NP) {
+    for (const id of ids) {
+      const n = nat.map.findIndex(qi => player.queue[qi] === id), x = lib.tracks.get(id);
+      if (n >= 0 && x) native.setInfo(n, x).catch(() => {});
+    }
+  } else if (ids.includes(t.id)) updateSession();
 }
 
 // ---------- gapless: prepare the next song, then hand over on time ----------

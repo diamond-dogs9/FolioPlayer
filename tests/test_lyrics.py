@@ -30,17 +30,17 @@ async def test_sheet(t):
 
 
 async def test_scroll_returns(t):
-    """Lines scrolled by hand go back to the sung line 2 seconds after letting go"""
+    """Lines scrolled by hand go back to the sung line 1 second after letting go"""
     p = await t.phone()
     await open_lyrics(p)
     vp = await p.centre("document.querySelector('.stage .pane.sheet .viewport')")
     await p.swipe(vp[0], vp[1] + 100, vp[0], vp[1] - 150, wait=300)
     READING = "document.querySelector('.stage .pane.sheet .viewport').classList.contains('reading')"
     p.check(await p.js(READING), 'scrolling lets the lines go free')
-    await p.wait(1200)
+    await p.wait(350)
     p.check(await p.js(READING), 'they stay free for a moment')
-    await p.wait(1600)
-    p.check(not await p.js(READING), 'and follow the song again after about 2 seconds')
+    await p.wait(1000)
+    p.check(not await p.js(READING), 'and follow the song again after about 1 second')
 
 
 async def test_song_change(t):

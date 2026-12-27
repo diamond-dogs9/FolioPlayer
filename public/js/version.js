@@ -3,18 +3,30 @@
 self.FOLIO_RELEASES = [
   {
     version: '3.1.0',
-    date: '2026-12-20',
+    date: '2026-12-27',
     new: [
       'Menus open next to what you pressed, below it or above it, and never over the search box',
+      'Tags, covers and lyrics go into the song\'s own file, so other players and devices see them too: FLAC, MP3, AAC, M4A, Opus, Ogg and WAV. Your browser asks first, and the sound itself is never touched. In Firefox they stay in FolioPlayer, because Firefox does not let apps change files',
+      'Settings, FolioLibrary lists tags and lyrics that are not in the files yet and writes them in one go. Tag editor keeps the old tags, so you can put them back',
+      'Delete song: right-click a song. It asks first, and the song in the bar cannot be deleted',
+      'Close song: right-click the bar. Undo brings the song and the queue back',
+      'Find tags online asks iTunes, MusicBrainz and LRCLIB together and shows only what fits your song, best match first',
+      'Up next keeps the songs already played above the one playing, dimmed. Press one to go back to it',
+      'The song fades out and the next one fades in when you skip',
+      'Library, Albums and Artists run from A to Z, with numbers last',
+      'Artist pages have a square picture, and better ones',
     ],
     fixed: [
-      'Lyrics you scroll by hand go back to the sung line 2 seconds after you let go (it was 4)',
+      'Lyrics you scroll by hand go back to the sung line 1 second after you let go (it was 4)',
       'Translate turns off at once when you unpick the last language and there is nothing else to show',
       'Computers: text is sharper on 1080p screens: DM Sans now comes with hinting on ordinary screens, so letters line up with the pixels, and text is no longer drawn with grey smoothing all the time',
       'A song without lyrics shows its message in the middle of the lyrics area',
       'The first press of Translate says what to expect and what to do if nothing shows, and a song that cannot be translated says so',
       'Lyrics no longer blink out for a moment when Latin letters or a translation arrive: the lines change in place',
-      'Notes stay up longer when they are long, and several in a row are shown one after another instead of replacing each other',
+      'Notes answer at once: press Repeat or Shuffle quickly and the note always says what is on now. News from the background waits its turn',
+      'After a change in the tag editor, the bar shows the new title at once instead of after a restart',
+      'Lyrics saved for a song stay with it when its title or artist is changed',
+      'The timing buttons under the lyrics sit on one line, and so do a few other rows',
     ],
   },
   {
@@ -496,6 +508,29 @@ self.FOLIO_VERSION = self.FOLIO_RELEASES[0].version;
 // What changed on phones, one entry per Android build (the APK's version name). The Android app shows the
 // entries newer than the build you had, once, after you install a new APK. Newest first.
 self.FOLIO_ANDROID_NOTES = [
+  {
+    build: '3.1.0-nightly.9',
+    date: '2026-12-27',
+    new: [
+      'Tags, covers and lyrics go into the song\'s own file, so other players see them too: FLAC, MP3, AAC, M4A, Opus, Ogg and WAV. Android asks you first, for exactly those songs, and the sound itself is never touched. A song that is playing is written when the song changes or is closed',
+      'Settings, FolioLibrary lists tags and lyrics that are not in the files yet and writes them in one go',
+      'Delete song: hold a song in any list. FolioPlayer asks, then Android asks. The song in the bar cannot be deleted; change it or close it first',
+      'Swipe the bar down to close the song. Undo brings the song and the queue back',
+      'Settings, Theme, Duration: Waveform, or Normal for a plain bar',
+      'Find tags online asks iTunes, MusicBrainz and LRCLIB together and shows only what fits your song, best match first',
+      'Up next keeps the songs already played above the one playing, dimmed. The one after it is lit; the rest are dimmed until their turn',
+      'The song fades out and the next one fades in when you skip',
+      'Library, Albums and Artists run from A to Z, with numbers last',
+      'Artist pages have a square picture, and better ones',
+    ],
+    fixed: [
+      'Notes answer at once: press Repeat or Shuffle quickly and the note always says what is on now, also over the note that ImConcert stays on',
+      'After a change in the tag editor, the bar and the notification show the new title at once instead of after a restart',
+      'Lyrics scrolled by hand go back to the sung line after 1 second (it was 2)',
+      'Lyrics saved for a song stay with it when its title or artist is changed',
+      'The timing buttons under the lyrics sit on one line, and Find tags online is no longer cut off',
+    ],
+  },
   {
     build: '3.1.0-nightly.8',
     date: '2026-12-20',

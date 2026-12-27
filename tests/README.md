@@ -25,7 +25,7 @@ They also run on GitHub for every pull request and every push to main (the **Tes
 | File | What it checks |
 |---|---|
 | `test_nowplaying.py` | Opening by tap and by pulling the bar, closing by Back and swipe, the shape of the motion, the page underneath not drawn while covered |
-| `test_lyrics.py` | The Lyrics sheet, closing by header or hold and drag, lines returning to the sung line after 2 s, song changes under the sheet, soft focus and light mode |
+| `test_lyrics.py` | The Lyrics sheet, closing by header or hold and drag, lines returning to the sung line after 1 s, song changes under the sheet, soft focus and light mode |
 | `test_panels.py` | Up next (swipe up, tap beside, hold and pull), Info sliding up as a solid sheet |
 | `test_menus.py` | Menu buttons that toggle, More in the bar, where the Search menu opens |
 | `test_touch.py` | Taps right after a swipe, no hover left on touch screens |
@@ -33,6 +33,8 @@ They also run on GitHub for every pull request and every push to main (the **Tes
 | `test_concert.py` | ImConcert venues reaching the player |
 | `test_player.py` | Play, seek, pause, the phone's own Next, reopening the app mid-song |
 | `test_meter.py` | The frame meter and the storage list in Settings |
+| `test_files.py` | Tags, lyrics and covers written into every format (checked with mutagen, sound compared sample by sample), a song that plays is written later, deleting, Android's permission |
+| `test_changes.py` | Notes that keep up with quick presses, closing a song and Undo, Up next with played songs, the plain duration bar, fading between songs, alphabetical order, tag search |
 | `test_desktop.py` | Now Playing on computers, hinted DM Sans on ordinary screens, shuffle and repeat, the website |
 
 ## Adding a test

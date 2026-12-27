@@ -4,7 +4,7 @@ Every test runs the real app (public/) in Chromium through Playwright. Phone tes
 plugins with the fake below, so the page behaves as it does inside the Android app: a library of five
 short songs, a player that keeps time, and plugins that record what they are asked to do.
 """
-import asyncio, base64, json, math, os, struct
+import asyncio, base64, json, math, os, pathlib, struct
 from playwright.async_api import async_playwright
 
 URL = os.environ.get('FOLIO_URL', 'http://localhost:8790')
@@ -57,7 +57,8 @@ MOCK = """
     async seek({ ms }) { np.calls.push(['seek', ms]); np.pos = ms; np.at = performance.now(); fire(); return snap(); },
     async skipTo({ index, ms, play }) { np.calls.push(['skipTo', index, ms]); np.index = index; np.pos = ms; np.at = performance.now(); setPlaying(play); fire(); return snap(); },
     async setRepeat({ mode }) { np.calls.push(['repeat', mode]); np.repeat = mode; return snap(); },
-    async stop() { return ok(); },
+    async stop() { np.calls.push(['stop']); np.items = []; np.index = -1; np.playing = np.pwr = false; np.pos = 0; np.state = 'idle'; fire(); return snap(); },
+    async setInfo(a) { np.calls.push(['info', a.index, a.title]); return snap(); },
     async setGainAt({ index, id, gain }) { np.calls.push(['gainAt', index, +gain.toFixed(3)]); return snap(); },
     async setEq(o) { (window.__eq = window.__eq || []).push(JSON.parse(JSON.stringify(o))); return {}; },
     async setGain({ gain }) { np.calls.push(['gain', +gain.toFixed(3)]); return snap(); },
