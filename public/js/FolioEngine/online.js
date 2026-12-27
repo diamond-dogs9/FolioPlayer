@@ -93,16 +93,14 @@ async function wikiFromQid(qid) {
 }
 
 // ---------- the artist's photo ----------
-// TheAudioDB keeps one chosen, square photo per artist. It is found by MusicBrainz id, the same id the text
-// was found with; by name only when that name is exactly the artist's. The picture itself is shown from
-// there (its server does not let pages save it), so it needs the internet once in a while.
-const ADB = 'https://www.theaudiodb.com/api/v1/json/123';
-async function audioDbPhoto(name, mbid) {
-  const pick = d => { const a = d?.artists?.[0], u = a?.strArtistThumb; return a && /^https:\/\/r2\.theaudiodb\.com\/images\//.test(u || '') ? { url: u, name: a.strArtist, alt: a.strArtistAlternate, mbid: a.strMusicBrainzID } : null; };
-  if (mbid) { const a = pick(await json(`${ADB}/artist-mb.php?i=${encodeURIComponent(mbid)}`).catch(() => null)); if (a) return a.url; }
-  const a = pick(await json(`${ADB}/search.php?s=${encodeURIComponent(name)}`).catch(() => null));
-  if (!a || (mbid && a.mbid && a.mbid !== mbid)) return '';            // the same name, but someone else
-  return [a.name, ...String(a.alt || '').split(/[,;/]/)].some(x => fold(x) === fold(name)) ? a.url : '';
+// TheAudioDB keeps one chosen, square photo per artist. It is asked for by MusicBrainz id only, the id the text
+// was found with, never by name: two artists can share a name (Tulus is a singer in Indonesia and a metal band in
+// Norway). The picture is shown from there, as its server does not let pages save it.
+async function audioDbPhoto(mbid) {
+  if (!mbid) return '';
+  const d = await json(`https://www.theaudiodb.com/api/v1/json/123/artist-mb.php?i=${encodeURIComponent(mbid)}`).catch(() => null);
+  const u = d?.artists?.[0]?.strArtistThumb || '';
+  return /^https:\/\/r2\.theaudiodb\.com\/images\//.test(u) ? u : '';
 }
 // The picture at the top of an article is often not a photo of the artist: a band's logo, a collage of
 // its members, an album cover, a signature. Folio takes the artist's own image from Wikidata first, then
@@ -142,12 +140,31 @@ async function pickPhoto(qid, summary) {
 
 // Which Wikipedia article is this artist? MusicBrainz first (it knows which "Camino" is which),
 // then Wikipedia directly, accepting only an article about music.
-async function findArticle(name) {
+let mbDown = false;
+// Two artists can share a name (Tulus, Hindia, Camino…). The albums in the library tell them apart: the right one
+// is the one who released them.
+async function byAlbums(name, albums) {
+  const q = x => String(x).replace(/["\\]/g, ' ').trim();
+  const list = albums.map(q).filter(Boolean).slice(0, 4);
+  if (!list.length) return '';
+  const res = await mb(`release/?query=${encodeURIComponent(`artist:"${q(name)}" AND (${list.map(a => `release:"${a}"`).join(' OR ')})`)}&limit=10`);
+  const votes = new Map();
+  for (const r of res.releases || []) {
+    if (!list.some(a => alike(plain(a), plain(r.title)) > 0.8)) continue;
+    for (const c of r['artist-credit'] || []) if (c.artist?.id && [c.name, c.artist.name].some(n => fold(n) === fold(name))) votes.set(c.artist.id, (votes.get(c.artist.id) || 0) + 1);
+  }
+  return [...votes].sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+}
+async function findArticle(name, albums = []) {
   try {
     const q = `artist:"${name.replace(/"/g, '')}"`;
     const res = await mb(`artist/?query=${encodeURIComponent(q)}&limit=5`);
     const want = fold(name);
     const cand = (res.artists || []).filter(a => a.score >= 90 && (fold(a.name) === want || (a.aliases || []).some(x => fold(x.name) === want)));
+    if (cand.length > 1) {
+      const right = await byAlbums(name, albums);
+      if (right) cand.sort((a, b) => (b.id === right) - (a.id === right));
+    }
     for (const a of cand.slice(0, 2)) {
       const full = await mb(`artist/${a.id}?inc=url-rels`);
       const rels = full.relations || [];
@@ -159,7 +176,8 @@ async function findArticle(name) {
       if (page) return { page, qid: wd ? wd.split('/').pop() : '', mbid: a.id, mbType: a.type, country: a.country, disambiguation: a.disambiguation };
       return { page: null, mbid: a.id, mbType: a.type, country: a.country, disambiguation: a.disambiguation };
     }
-  } catch { /* MusicBrainz busy or offline: try Wikipedia alone */ }
+    mbDown = false;
+  } catch { mbDown = true; /* MusicBrainz busy or offline: try Wikipedia alone */ }
   for (const lang of ['en', 'id']) {
     for (const t of [name, `${name} (band)`, `${name} (musician)`, `${name} (singer)`, `${name} (rapper)`]) {
       try {
@@ -176,24 +194,27 @@ export async function cachedArtist(name) {
   const c = await db.get('kv', 'artist:' + fold(name)).catch(() => null);
   return c && c.v === VERSION ? c : null;
 }
-export async function artistInfo(name, { force = false } = {}) {
+export async function artistInfo(name, { force = false, albums = [] } = {}) {
   const key = 'artist:' + fold(name);
   const old = await db.get('kv', key).catch(() => null);
-  if (!force && old && old.v === VERSION && Date.now() - old.at < (old.found ? 60 : 7) * DAY) return old;
+  if (!force && old && old.v === VERSION && Date.now() - old.at < (old.soon ? 1 : old.found ? 60 : 7) * DAY) return old;
   if (!navigator.onLine) return old || null;
   let info = { v: VERSION, found: false, name, at: Date.now() };
-  const hit = await findArticle(name);
+  const hit = await findArticle(name, albums);
   if (hit?.page) {
     const [lang, title] = hit.page;
     const d = hit.summary || await wikiSummary(lang, title).catch(() => null);
     if (d) {
       info = { ...info, found: true, lang, description: d.description || '', extract: d.extract, url: d.content_urls?.desktop?.page || `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(title)}`, mbid: hit.mbid || '', mbType: hit.mbType || '', country: hit.country || '' };
-      info.photoUrl = await audioDbPhoto(name, hit.mbid);
+      // found through Wikipedia alone: Wikidata knows the same MusicBrainz id
+      info.mbid ||= d.wikibase_item ? claimFiles(await entity(d.wikibase_item), 'P434')[0] || '' : '';
+      info.photoUrl = await audioDbPhoto(info.mbid);
       if (!info.photoUrl) info.photo = await pickPhoto(hit.qid || d.wikibase_item || '', d).catch(() => null);
       info.credit = info.photoUrl ? 'Photo from TheAudioDB, text from Wikipedia, CC BY-SA' : info.photo ? 'Photo from Wikimedia Commons, text from Wikipedia, CC BY-SA' : 'Text from Wikipedia, CC BY-SA';
     }
   } else if (hit) info = { ...info, mbid: hit.mbid, mbType: hit.mbType, country: hit.country };
-  if (!info.found) info.photoUrl = await audioDbPhoto(name, info.mbid);
+  if (!info.found) info.photoUrl = await audioDbPhoto(info.mbid);
+  if (!info.mbid && mbDown) info.soon = true;                       // MusicBrainz was busy: look again tomorrow
   if (old?.ownPhoto) info.ownPhoto = old.ownPhoto;                 // a photo the person chose always stays
   await db.set('kv', key, info);
   return info;

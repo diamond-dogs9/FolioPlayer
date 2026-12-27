@@ -157,3 +157,21 @@ async def test_artist(t):
     await p.js("location.hash='#/artist/'+encodeURIComponent(window.__folio.lib.artists[0].name)"); await p.wait(900)
     r = await p.js("(()=>{const c=document.querySelector('.hero.artist .hart .cover'),r=c.getBoundingClientRect();return [parseFloat(getComputedStyle(c).borderRadius),r.width,r.height]})()")
     p.check(r[0] <= 20 and abs(r[1] - r[2]) < 1, 'square, with the usual small corners', r)
+
+
+async def test_same_name(t):
+    """Two artists with one name: the albums in the library decide whose text and photo are shown"""
+    p = await t.desktop()
+    cors = {'access-control-allow-origin': '*'}; asked = []
+    async def mb(r):
+        u = r.request.url
+        if '/artist/?' in u: b = {"artists": [{"id": "metal", "name": "Tulus", "score": 100}, {"id": "singer", "name": "Tulus", "score": 95}]}
+        elif '/release/?' in u: b = {"releases": [{"title": "Monokrom", "artist-credit": [{"name": "Tulus", "artist": {"id": "singer", "name": "Tulus"}}]}]}
+        else: b = {"relations": []}
+        await r.fulfill(status=200, content_type='application/json', body=json.dumps(b), headers=cors)
+    async def adb(r):
+        asked.append(r.request.url.split('i=')[-1])
+        await r.fulfill(status=200, content_type='application/json', body=json.dumps({"artists": [{"strArtistThumb": "https://r2.theaudiodb.com/images/media/artist/thumb/x.jpg"}]}), headers=cors)
+    await p.pg.route('https://musicbrainz.org/**', mb); await p.pg.route('https://www.theaudiodb.com/**', adb)
+    r = await p.js("(async()=>{const m=await import('/js/FolioEngine/online.js');const i=await m.artistInfo('Tulus',{albums:['Monokrom']});return [i.mbid,i.photoUrl]})()")
+    p.check(r[0] == 'singer' and asked == ['singer'] and r[1].endswith('x.jpg'), 'the singer with that album, not the band', (r, asked))

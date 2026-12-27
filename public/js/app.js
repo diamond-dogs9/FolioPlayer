@@ -1591,7 +1591,7 @@ async function fillArtist(name) {
   if (!settings.artistInfo) { if (cached) show(cached); return; }
   // placeholders are not people: nothing to look up
   if (/^(unknown artist|various artists)$/i.test(name)) { show(null); return; }
-  try { const info = await artistInfo(name); if (info?.at !== cached?.at || !cached) show(info); } catch { if (!cached) show(null); }
+  try { const info = await artistInfo(name, { albums: ar.albums.map(a => a.title) }); if (info?.at !== cached?.at || !cached) show(info); } catch { if (!cached) show(null); }
 }
 
 // Folders on the phone as an expandable tree. Leaving a folder out leaves out everything inside it.
