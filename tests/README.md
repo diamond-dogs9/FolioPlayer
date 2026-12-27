@@ -37,6 +37,10 @@ They also run on GitHub for every pull request and every push to main (the **Tes
 | `test_changes.py` | Notes that keep up with quick presses, closing a song and Undo, Up next with played songs, the plain duration bar, fading between songs, alphabetical order, tag search |
 | `test_desktop.py` | Now Playing on computers, hinted DM Sans on ordinary screens, shuffle and repeat, the website |
 
+## On real Android
+
+`tests/phone/run.py` installs the APK on an emulator, saves tags into real files through Android's own permission dialog, and compares the files. The browser tests fake the Android plugins, so only this one can tell whether the Java side works. It runs on GitHub (the **Phone** workflow) when something that touches files changes.
+
 ## Adding a test
 
 Add an `async def test_something(t)` to a `test_*.py` file. Its first line of documentation is the name shown in the report. `await t.phone()` or `await t.desktop()` gives a page with helpers (`tap`, `swipe`, `tapsel`, `js`, `check`). Use `p.check(condition, 'what should be true', detail)` for each expectation.

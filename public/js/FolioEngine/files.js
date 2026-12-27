@@ -6,7 +6,7 @@
 // file cannot be written now: the song is playing, permission was not given, or the format has no place
 // for it. Those are listed in Settings and can be written later in one go.
 import { db } from './db.js';
-import { lib, EDITABLE, getFile, permission, settleTrack, tagCover, forgetTrack, handleOf, rebuild } from './library.js';
+import { lib, EDITABLE, getFile, permission, settleTrack, dropEdits, tagCover, forgetTrack, handleOf, rebuild } from './library.js';
 import { lyricKey, savedLyrics, markFiled, wantsRemoval } from './lyrics.js';
 import { planTags, canHoldTags, CannotWrite } from './tagwrite.js';
 import { readMeta } from './meta.js';
@@ -40,7 +40,7 @@ export async function allow(tracks, request = true) {
 // ---------- what is not in the file yet ----------
 async function changesOf(t) {
   const e = lib.edits.get(t.id) || {}, fields = {};
-  for (const k of EDITABLE) if (k in e) fields[k] = e[k];
+  for (const k of EDITABLE) if (k in e && !(t.__file && same(t.__file[k] || '', e[k] || ''))) fields[k] = e[k];
   const s = await savedLyrics(t);
   if (s && !s.filed) { if (t.lyricsSrc !== 'tags' || !same(t.lyrics, s.raw)) fields.lyrics = s.raw; }
   else if (!s && t.lyrics && t.lyricsSrc === 'tags' && (await wantsRemoval(t))) fields.lyrics = '';
@@ -49,12 +49,14 @@ async function changesOf(t) {
 // Songs with changes that live only in Folio Engine and could go into their files
 export async function waiting() {
   const byKey = new Set((await db.all('lyrics')).filter(s => !s.filed).map(s => s.key));
-  const out = [];
+  const out = [], done = [];
   for (const t of lib.tracks.values()) {
     if (cannot(t)) continue;
     if (!lib.edits.has(t.id) && !byKey.has(lyricKey(t)) && !(t.lyrics && t.lyricsSrc === 'tags' && (await wantsRemoval(t)))) continue;
     if ((await changesOf(t)).any) out.push(t);
+    else if (lib.edits.has(t.id)) done.push(t);
   }
+  if (done.length) await dropEdits(done);
   return out;
 }
 
@@ -80,19 +82,21 @@ async function put(t, file, lay) {
   try { await w.write(lay.blob()); await w.close(); }
   catch (err) { await w.abort().catch(() => {}); throw err; }
 }
+// The song's file with the size it has at this moment
+const openNow = async t => { const f = await getFile(t, false); return f?.measure ? f.measure() : f; };
 async function writeSong(t) {
   const { fields, cover, any } = await changesOf(t);
-  if (!any) return 'done';
+  if (!any) { if (lib.edits.has(t.id)) await dropEdits([t]); return 'done'; }
   const before = { ...lib.edits.get(t.id) };
   const pic = cover ? await tagCover(t.id) : null;
   if (cover && !pic) delete before.cover;
-  const file = await getFile(t, false);
+  const file = await openNow(t);
   if (!file) return 'gone';
   const lay = await planTags(file, fields, pic);
   if (!(await freeFile(t.id))) return 'playing';
   await put(t, file, lay);
-  const now = await getFile(t, false), m = await readMeta(now);
-  if (now.size !== lay.size || ('title' in fields && fields.title && !same(m.title, fields.title)) || ('lyrics' in fields && !same(m.lyrics, fields.lyrics))) throw new Error('the file did not read back as written');
+  const now = await openNow(t), m = await readMeta(now);
+  if (now.size !== lay.size || ('title' in fields && fields.title && !same(m.title, fields.title)) || ('lyrics' in fields && !same(m.lyrics, fields.lyrics))) throw Object.assign(new Error('the file did not read back as written'), { code: 'READBACK' });
   if ('lyrics' in fields) await markFiled(t);
   await settleTrack(t, now, m, before);
   return 'done';
@@ -116,7 +120,7 @@ export function write(ids) {
       }
       if (r === 'done') { out.done.push(t); wanted.delete(id); }
       else if (r === 'playing') { out.playing.push(t); wanted.add(id); }
-      else { out.failed.push([t, r instanceof CannotWrite ? r.message : r === 'gone' ? 'the file could not be opened' : r?.code === 'NO_SPACE' ? 'there is not enough free space' : 'the file could not be written']); wanted.delete(id); }
+      else { out.failed.push([t, r instanceof CannotWrite ? r.message : r === 'gone' ? 'file not found' : r?.code === 'NO_SPACE' ? 'not enough free space' : r?.code || r?.name || 'unknown error']); wanted.delete(id); }
     }
     await saveWanted();
     if (out.done.length) rebuild();

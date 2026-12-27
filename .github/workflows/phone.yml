@@ -1,0 +1,70 @@
+name: Phone
+
+# Installs FolioPlayer on real Android systems (emulators) and writes tags into real files there, with
+# Android's own permission dialog. See tests/phone/run.py.
+on:
+  pull_request:
+    paths:
+      - 'android/**'
+      - 'public/js/FolioEngine/files.js'
+      - 'public/js/FolioEngine/tagwrite.js'
+      - 'public/js/FolioEngineM/**'
+      - 'tests/phone/**'
+      - '.github/workflows/phone.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: phone-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [34, 35, 36]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-read-only: true
+      - run: npm ci --ignore-scripts
+      - name: Build a debug APK that the test can look into (never released)
+        run: |
+          sed -i 's/"webContentsDebuggingEnabled": false/"webContentsDebuggingEnabled": true/' capacitor.config.json
+          npx cap sync android
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          cd android && ./gradlew --no-daemon -q assembleDebug
+      - name: Start Android ${{ matrix.api }}
+        env:
+          API: ${{ matrix.api }}
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules > /dev/null
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+          image="system-images;android-$API;google_apis;x86_64"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" emulator platform-tools "$image" > /dev/null
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"; export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"; mkdir -p "$ANDROID_AVD_HOME"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n phone -k "$image" -d pixel_6
+          nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 4096 > emulator.log 2>&1 &
+          timeout 400 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          adb shell settings put global window_animation_scale 0
+          adb shell input keyevent 82
+      - name: Write tags on it
+        run: |
+          python3 -m pip install --user -q mutagen==1.48.1 websocket-client==1.8.0
+          python3 tests/phone/run.py android/app/build/outputs/apk/debug/app-debug.apk

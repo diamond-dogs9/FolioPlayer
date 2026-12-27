@@ -192,7 +192,7 @@ document.addEventListener('contextmenu', e => {
 // A right click in the lyrics box pastes what was copied, where the caret is (Ctrl+Z still undoes it)
 async function pasteInto(ta) {
   let text = '';
-  try { text = await navigator.clipboard.readText(); } catch { toast('Allow FolioPlayer to read the clipboard, or press Ctrl+V'); return; }
+  try { text = await navigator.clipboard.readText(); } catch { toast('Press Ctrl+V to paste'); return; }
   if (!text) { toast('Nothing copied yet'); return; }
   ta.focus();
   if (!document.execCommand('insertText', false, text)) ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, 'end');
@@ -286,7 +286,7 @@ function sheetDrag(el) {
     clearTimeout(st?.timer);
     el.dataset.dragged = 0;
     if (!isMobile.matches || e.touches.length > 1 || e.target.closest('input, textarea, select, .qh, .eqcurve, .eqgraph, [data-noswipe]')) { st = null; return; }
-    const t = e.touches[0], inPanel = p.contains(e.target), grab = inPanel && t.clientY - p.getBoundingClientRect().top < 28;
+    const t = e.touches[0], inPanel = p.contains(e.target), grab = inPanel && (t.clientY - p.getBoundingClientRect().top < 28 || !!e.target.closest('.thead'));
     st = { x: t.clientX, y: t.clientY, grab, on: false, held: false, last: t.clientY, lt: performance.now(), v: 0 };
     if (!grab) st.timer = setTimeout(() => { if (st && !st.on) take(); }, SHEET_HOLD);
   }, { passive: true });
@@ -392,7 +392,7 @@ function toast(msg, action, fn, { wait = false } = {}) {
     const need = cur.at + (cur.wait ? cur.life / 2 : cur.life) - performance.now();
     if (need > 0 || toastQueue.length) { toastQueue.push(note); if (cur.wait) { clearTimeout(toastTimer); toastTimer = setTimeout(nextToast, Math.max(0, need)); } return; }
   }
-  if (cur?.wait && !wait && performance.now() - cur.at < Math.min(2500, cur.life / 2)) toastQueue.unshift({ msg: cur.msg, action: cur.action, fn: cur.fn, wait: true });
+  if (cur?.wait && !wait && performance.now() - cur.at < cur.life / 2) toastQueue.unshift({ msg: cur.msg, action: cur.action, fn: cur.fn, wait: true });
   showToast(note);
 }
 function nextToast() { const n = toastQueue.shift(); if (n) showToast(n); else hideToast(); }
@@ -413,8 +413,8 @@ function showToast(n) {
   if (n.action) el.querySelector('button').onclick = () => { sfx('tap'); hideToast(); n.fn?.(); };
   if (old) gsap.set(el, { autoAlpha: 1, y: 0, overwrite: true });           // already there: only the words change, at once
   else { document.body.appendChild(el); gsap.fromTo(el, { autoAlpha: 0, y: 10 }, { autoAlpha: 1, y: 0, duration: 0.22, ease: 'power2.out' }); }
-  // long notes stay longer, so they can be read to the end; a word or two after a press goes sooner
-  const life = Math.max(n.action ? 6000 : n.wait ? 3800 : 2000, Math.min(11000, n.msg.length * 60));
+  // about a second; a sentence gets a little more, and one with a button long enough to press it
+  const life = n.action ? 3500 : Math.max(1200, Math.min(2400, n.msg.length * 40));
   toastNow = { ...n, el, life, at: performance.now() };
   toastTimer = setTimeout(nextToast, toastQueue.length ? life / 2 : life);
 }
@@ -701,7 +701,7 @@ function renderOnboard() {
     <h1 class="s">Where is your music?</h1>
     <p class="sub">One choice. You can change it later.</p>
     <button class="btn" data-act="pick">${NATIVE ? 'Find music on this phone' : supportsFolders ? 'Choose music folder' : 'Choose files'}</button>
-    <p class="hint">${NATIVE ? 'Folio reads the music already on your phone. Nothing is uploaded.' : folderMode === 'session' ? 'Firefox asks for the folder each time you open FolioPlayer. Nothing is uploaded.' : 'Other ways to add music live in Settings.'}</p>
+    <p class="hint">${NATIVE ? 'Nothing is uploaded.' : folderMode === 'session' ? 'Firefox asks for the folder each time. Nothing is uploaded.' : 'Other ways to add music live in Settings.'}</p>
     <div class="scan" hidden><div class="bar"><i></i></div><div class="scan-label num">Looking for music</div></div>
   </div>`;
   const root = $('.onboard');
@@ -733,7 +733,7 @@ async function folderSetup(root) {
   const draw = () => `
     <div class="s brand">FolioPlayer</div>
     <h1 class="s">Which folders hold your music?</h1>
-    <p class="sub">${plural(tree.n, 'song')} found. Leave out what is not music, like voice notes or downloads. Leaving a folder out leaves out everything inside it. You can change this later in Settings.</p>
+    <p class="sub">${plural(tree.n, 'song')} found. Leave out what is not music. You can change this in Settings.</p>
     <button class="btn" data-setupgo>Continue</button>
     <div class="flist" data-flist>${folderRows()}</div>`;
   box.innerHTML = draw();
@@ -766,7 +766,7 @@ async function chooseFolder() {
   if (NATIVE) {
     const state = await musicAccess(true).catch(() => 'denied');
     if (state === 'granted') return nativeRoot();
-    toast('Folio needs permission to read your music. You can allow it in Android Settings → Apps → Folio.');
+    toast('Allow music access in Android Settings');
     return null;
   }
   if (folderMode === 'session') return pickSessionFolder();
@@ -786,7 +786,7 @@ async function chooseAgain() {
   sfx('tap');
   const handle = await chooseFolder();
   if (!handle) return;
-  if (handle.name !== lib.rootName) toast(`That is ${handle.name}, not ${lib.rootName}. Folio switched to it.`);
+  if (handle.name !== lib.rootName) toast(`Switched to ${handle.name}`);
   await setRoot(handle);
   folderState = 'granted';
   renderMeta();
@@ -899,7 +899,7 @@ let lastRefresh = 0;
 let lastScanAt = 0, observer = null, observeTimer = 0, observedRoot = null;
 async function refreshFolder(manual = false) {
   if (folderMode === 'session') { if (manual) chooseAgain(); return; }
-  if (!lib.root || scanning || folderState !== 'granted') { if (manual && scanning) toast('Already looking for new music'); return; }
+  if (!lib.root || scanning || folderState !== 'granted') { if (manual && scanning) toast('Already looking'); return; }
   const before = new Set(lib.songs.map(t => t.id));
   lastScanAt = Date.now();
   await backgroundScan(false, !manual);
@@ -916,6 +916,12 @@ async function phoneChanged() {
   if (sig && sig === phoneSig) return;
   phoneSig = sig;
   refreshFolder(false);
+}
+// FolioPlayer's own change to a file is no news: unless songs came or went too, there is nothing to look for
+async function ownChange() {
+  if (!NATIVE || !phoneSig) return;
+  const sig = await phoneMusicSignature(), two = s => s.split(':').slice(0, 2).join(':');
+  if (sig && two(sig) === two(phoneSig)) phoneSig = sig;
 }
 if (NATIVE) document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastScanAt > 5000) phoneChanged(); });
 function watchFolder() {
@@ -952,7 +958,7 @@ async function backgroundScan(first = false, quiet = false) {
         $('.pct', bar).textContent = p.total ? `${Math.floor((p.done / p.total) * 100)}%` : '';
       }
       if (p.phase === 'batch' && Date.now() - lastRefresh > 1500) { lastRefresh = Date.now(); refreshView(); }
-      if (p.phase === 'done' && p.changed) refreshView();
+      if (p.phase === 'done' && (p.changed || p.removed)) refreshView();
     });
   } catch (err) { console.warn(err); }
   scanning = false;
@@ -969,10 +975,10 @@ async function backgroundScan(first = false, quiet = false) {
   if (observedRoot !== lib.root) watchFolder();
   show(false);
   renderMeta();
-  refreshView();
+  if (first || !lib.songs.length || viewRoute === 'settings') refreshView();   // otherwise the page is already right
   if (first) {
     if (lib.songs.length) { sfx('done'); toast(`${plural(lib.songs.length, 'song')} ready${lib.hidden ? ` · ${plural(lib.hidden, 'duplicate')} hidden` : ''}`); }
-    else toast(`No music found in ${lib.rootName}. Choose another folder in Settings.`);
+    else toast(`No music in ${lib.rootName}`);
   }
 }
 
@@ -1016,7 +1022,7 @@ function openNavMore(btn) {
 addEventListener('hashchange', () => { if (menuEl?.dataset.from === 'navmore') closeMenu(); });
 function navBarRow() {
   const shown = navShown();
-  return `<div class="set navset"><div class="grow"><div class="t">Menu bar</div><div class="m">Pick the sections in the bar at the bottom. The rest go under More</div>
+  return `<div class="set navset"><div class="grow"><div class="t">Menu bar</div><div class="m">The rest go under More</div>
     <div class="chips" role="group" aria-label="Sections in the menu bar">${NAV.map(([k, l]) => `<button class="chip${shown.includes(k) ? ' on' : ''}" data-navbar="${k}" aria-pressed="${shown.includes(k)}">${icon[k](16)}${l}</button>`).join('')}</div></div></div>`;
 }
 
@@ -1065,7 +1071,7 @@ async function refreshEngineRows() {
   if (f) {
     const n = (await files.waiting()).length;
     f.hidden = !n;
-    $('[data-filingcount]', f).textContent = `${plural(n, 'song')} with tags or lyrics that only FolioPlayer knows. ${NATIVE ? 'Android asks you once for all of them' : 'Your browser asks before it lets FolioPlayer change files'}`;
+    $('[data-filingcount]', f).textContent = `${plural(n, 'song')} with changes saved in FolioPlayer only`;
     const tc = $('[data-tagcount]'); if (tc) tc.textContent = tagCount();
   }
   const c = $('[data-savedcount]');
@@ -1439,7 +1445,7 @@ function openPlaylistEdit(p) {
         <label class="lbl" for="pl-name">Name</label>
         <input id="pl-name" class="field" maxlength="${LIMITS.name}" value="${p ? esc(p.name) : ''}" placeholder="Playlist ${pls.length + 1}" autocomplete="off" spellcheck="false">
         <div class="plpicacts"><button class="textlink" data-plpic>${icon.image(14)}Choose picture</button>${p?.image ? '<button class="textlink" data-plnopic>Remove picture</button>' : ''}</div>
-        <div class="m">JPEG, PNG, WebP, GIF or AVIF, up to 15 MB. It is cropped square and kept only on this device.</div>
+        <div class="m">Cropped square, up to 15 MB.</div>
       </div>
     </div>
     <div class="foot">${making ? '' : '<button class="textlink danger" data-pldel>Delete playlist</button>'}<span class="sp"></span><button class="textlink" data-close>Cancel</button><button class="btn sm" data-plsave>${making ? 'Make playlist' : 'Save'}</button></div>`, 'plpanel');
@@ -1464,7 +1470,7 @@ function openPlaylistEdit(p) {
     if (e.target.closest('[data-plpic]')) {
       const f = await pickOne('image/jpeg,image/png,image/webp,image/gif,image/avif');
       if (!f) return;
-      if (f.size > LIMITS.imageBytes) { toast('That picture is larger than 15 MB.'); return; }
+      if (f.size > LIMITS.imageBytes) { toast('Picture is over 15 MB'); return; }
       picked = f; dropImage = false;
       const url = URL.createObjectURL(f);
       showPic(url);
@@ -1633,11 +1639,11 @@ const storageName = p => {
   const k = known.find(([re]) => re.test(p));
   return k ? `${k[1]} · ${p.replace(/\/$/, '')}` : p.replace(/\/$/, '');
 };
-const storageRow = () => `<div class="set fstore"><div class="grow"><div class="t">Storage</div><div class="m">${storageInfo ? `${mb(storageInfo.total)} in FolioPlayer's own folder, ${mb(storageInfo.cache)} of it cache. Your music is not counted: it stays where it is` : "What FolioPlayer keeps on this phone, folder by folder. Your music is not counted"}</div>
+const storageRow = () => `<div class="set fstore"><div class="grow"><div class="t">Storage</div><div class="m">${storageInfo ? `${mb(storageInfo.total)} in all, ${mb(storageInfo.cache)} of it cache. Your music is not counted` : "What FolioPlayer keeps, without your music"}</div>
   ${storageInfo ? `<div class="fmlist mo">${storageInfo.folders.slice(0, 14).map(f => `<div>${esc(mb(f.bytes))} · ${esc(storageName(f.path))}</div>`).join('')}</div>
   <div class="fmbtns"><button class="btn ghost sm" data-st="copy">Copy</button></div>` : ''}</div><button class="btn ghost sm" data-st="check">${storageInfo ? 'Check again' : 'Check'}</button></div>`;
 // Settings › Other › Frame meter: for testing how smooth the motions are on this phone
-const frameMeterRow = () => `<div class="set fmeter"><div class="grow"><div class="t">Frame meter</div><div class="m">Measures every opening and closing of Now Playing, ImConcert, Lyrics, Up next and Info, as the screen shows it. For testing; it stays off when FolioPlayer restarts</div>
+const frameMeterRow = () => `<div class="set fmeter"><div class="grow"><div class="t">Frame meter</div><div class="m">Measures how smoothly pages open. For testing</div>
   ${meter.on ? `<div class="fmlist mo">${frameResults.length ? frameResults.slice(0, 12).map(r => `<div>${esc(frameLine(r))}</div>`).join('') : '<div>Open and close things, then come back here</div>'}</div>
   <div class="fmbtns"><button class="btn ghost sm" data-fm="copy"${frameResults.length ? '' : ' disabled'}>Copy</button><button class="textlink" data-fm="clear">Clear</button></div>` : ''}</div>${`<button class="btn ghost sm" data-fm="toggle">${meter.on ? 'On' : 'Off'}</button>`}</div>`;
 const toggleBtn = (k, on) => `<button class="btn ghost sm" data-toggle="${k}">${on ? 'On' : 'Off'}</button>`;
@@ -1672,18 +1678,18 @@ function viewSettings(sub) {
       <div class="set"><div class="grow"><div class="t">Gapless</div><div class="m">No silence between songs</div></div>${toggleBtn('gapless', settings.gapless)}</div>
       <div class="set"><div class="grow"><div class="t">Gentle fades</div><div class="m">Music eases in and out on play and pause</div></div>${toggleBtn('fades', settings.fades)}</div>`)}
     ${sgroup('Lyrics', `
-      <div class="set"><div class="grow"><div class="t">Find lyrics automatically</div><div class="m">Songs without lyrics are looked up when you open Lyrics</div></div>${toggleBtn('autoLyrics', settings.autoLyrics)}</div>
-      <div class="set"><div class="grow"><div class="t">Translate</div><div class="m">${supported() ? 'Lyrics in English or Indonesian, and other scripts in Latin letters, made on this device. In Lyrics, press Translate to start and hold it to turn it off' : FIREFOX ? 'Firefox has no translator, so Translate shows other scripts in Latin letters only. Use Edge or Chrome for translation' : 'Translation needs Edge 148 or Chrome 138 or newer. Latin letters work everywhere'}</div></div>${toggleBtn('translate', settings.translate)}</div>
+      <div class="set"><div class="grow"><div class="t">Find lyrics automatically</div><div class="m">When you open Lyrics</div></div>${toggleBtn('autoLyrics', settings.autoLyrics)}</div>
+      <div class="set"><div class="grow"><div class="t">Translate</div><div class="m">${supported() ? 'Press Translate in Lyrics to start, hold it to turn it off' : FIREFOX ? 'Firefox has no translator, so Translate shows other scripts in Latin letters only. Use Edge or Chrome for translation' : 'Translation needs Edge 148 or Chrome 138 or newer. Latin letters work everywhere'}</div></div>${toggleBtn('translate', settings.translate)}</div>
       <a class="set link" href="#/settings/language"><div class="grow"><div class="t">Dictionaries</div><div class="m">${langCount} languages · ${waiting.length ? `${waiting.join(', ')} not downloaded` : 'all on this device'}</div></div><span class="go">Manage${icon.left(16)}</span></a>`,
       'Lyrics you save go into the song’s own file, and lyrics come from there first, then from a .lrc file beside it, then from the internet when allowed.')}
     ${sgroup('Theme', `
       ${themeRow()}
       <div class="set"><div class="grow"><div class="t">Size</div><div class="m">Text and controls scale together</div></div>
         <div class="seg" role="group" aria-label="Interface size">${Object.keys(UI_SIZES).map(k => `<button class="${uiSize() === k ? 'on' : ''}" data-size="${k}" aria-pressed="${uiSize() === k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div></div>
-      ${NATIVE ? `<div class="set"><div class="grow"><div class="t">Duration</div><div class="m">How the length of a song is drawn in Now Playing and Lyrics</div></div>
+      ${NATIVE ? `<div class="set"><div class="grow"><div class="t">Duration</div><div class="m">In Now Playing and Lyrics</div></div>
         <div class="seg" role="group" aria-label="Duration">${[['wave', 'Waveform'], ['bar', 'Normal']].map(([k, l]) => `<button class="${settings.duration === k ? 'on' : ''}" data-dur="${k}" aria-pressed="${settings.duration === k}">${l}</button>`).join('')}</div></div>` : ''}`)}
     ${sgroup('Other', `
-      ${NATIVE ? `<div class="set"><div class="grow"><div class="t">Vibration</div><div class="m">A light tap when you press, a firmer one when you hold</div></div>${toggleBtn('haptics', settings.haptics !== false)}</div>` : ''}
+      ${NATIVE ? `<div class="set"><div class="grow"><div class="t">Vibration</div><div class="m">When you press and hold</div></div>${toggleBtn('haptics', settings.haptics !== false)}</div>` : ''}
       ${navBarRow()}
       <div class="set"><div class="grow"><div class="t">Interface sounds</div><div class="m">Soft taps and chimes</div></div>${toggleBtn('sounds', settings.sounds)}</div>
       ${NATIVE ? frameMeterRow() + storageRow() : ''}`,
@@ -1803,7 +1809,7 @@ const packRow = p => {
 function viewLanguage() {
   const auto = PACKS.filter(p => p.auto), extra = PACKS.filter(p => !p.auto);
   if (supported()) { setTimeout(fillTrRows, 60); setTimeout(fillTrRows, 700); }
-  const pair = (s, t) => `<div class="set" data-trrow="${s}>${t}"><div class="grow"><div class="t">${TARGETS[s]} to ${TARGETS[t]}</div><div class="m">Translation model, downloaded once by the browser and kept there</div></div><span class="trst m">Checking…</span></div>`;
+  const pair = (s, t) => `<div class="set" data-trrow="${s}>${t}"><div class="grow"><div class="t">${TARGETS[s]} to ${TARGETS[t]}</div><div class="m">Downloaded once</div></div><span class="trst m">Checking…</span></div>`;
   return `<div class="subhead" data-in><a class="textlink" href="#/settings">${icon.left(14)}Settings</a></div>${head('Dictionaries')}
   <div class="settings" data-packs>
     ${sgroup('Latin letters', auto.map(packRow).join(''), 'These come with the app and need nothing from you.')}
@@ -1830,22 +1836,22 @@ function getPair(b) {
   b.disabled = true;
   b.textContent = 'Starting…';
   downloadPair(s, t, loaded => { b.textContent = `${Math.round(loaded * 100)}%`; })
-    .then(() => { sfx('done'); toast(`${TARGETS[s]} to ${TARGETS[t]} is ready. It works offline now.`); fillTrRows(); })
-    .catch(() => { b.disabled = false; b.textContent = 'Download'; toast('The browser did not download it. Try again in a moment.'); });
+    .then(() => { sfx('done'); toast(`${TARGETS[s]} to ${TARGETS[t]} is ready`); fillTrRows(); })
+    .catch(() => { b.disabled = false; b.textContent = 'Download'; toast('Download failed. Try again'); });
 }
 async function getPack(id) {
   const p = PACKS.find(x => x.id === id);
-  if (!navigator.onLine) { toast(`Downloading the ${p.title} dictionary needs the internet.`); return false; }
+  if (!navigator.onLine) { toast('You are offline'); return false; }
   toast(`Downloading the ${p.title} dictionary…`);
   try {
     await downloadPack(id);
     if (id === 'ja' || id === 'zh') setSearchRomanizer(romanizeText);
     await refreshPacks();
     sfx('done');
-    toast(`${p.title} dictionary ready. It works offline now.`);
+    toast(`${p.title} dictionary ready`);
     if (viewRoute === 'settings') refreshView();
     return true;
-  } catch { sfx('error'); toast(`The ${p.title} dictionary could not be downloaded. Try again in a moment.`); return false; }
+  } catch { sfx('error'); toast('Download failed. Try again'); return false; }
 }
 
 // ---------- main area interactions ----------
@@ -1997,7 +2003,7 @@ document.addEventListener('click', async e => {
   const fm = t.closest('[data-fm]');
   if (fm) {
     const a = fm.dataset.fm;
-    if (a === 'toggle') { meter.on = !meter.on; sfx('toggle'); if (meter.on) toast('Frame meter is on. Open and close things, then come back here'); }
+    if (a === 'toggle') { meter.on = !meter.on; sfx('toggle'); if (meter.on) toast('Frame meter on'); }
     if (a === 'clear') { frameResults.length = 0; sfx('tap'); }
     if (a === 'copy') {
       const model = (navigator.userAgent.match(/Android [\d.]+; ([^;)]+)/) || [])[1] || 'Android';
@@ -2076,7 +2082,7 @@ document.addEventListener('click', async e => {
   if (upk) {
     const p = PACKS.find(x => x.id === upk.dataset.unpack);
     await removePack(p.id); await refreshPacks(); romanCache.clear(); setSearchRomanizer(romanizeText);
-    sfx('soft'); toast(`Removed the ${p.title} dictionary. Download it again here any time.`); refreshView();
+    sfx('soft'); toast(`${p.title} dictionary removed`); refreshView();
     return;
   }
   const st = t.closest('[data-set]');
@@ -2089,7 +2095,7 @@ document.addEventListener('click', async e => {
     if (st.dataset.set === 'export') { const n = await exportLyrics(); toast(n ? `Exported ${plural(n, 'song')}` : 'No saved lyrics yet'); }
     if (st.dataset.set === 'import') {
       const f = await pickOne('.json,application/json');
-      if (f) { try { const n = await importLyrics(f); toast(`Imported lyrics for ${plural(n, 'song')}`); refreshEngineRows(); } catch { toast('That file is not a Folio lyrics export.'); } }
+      if (f) { try { const n = await importLyrics(f); toast(`Imported lyrics for ${plural(n, 'song')}`); refreshEngineRows(); } catch { toast('Not a Folio lyrics export'); } }
     }
     if (st.dataset.set === 'whatsnew') {
       if (NATIVE && ANDROID_NOTES.length) appInfo().then(me => showWhatsNew(ANDROID_NOTES.slice(0, 3).map(phoneRelease), me.name ? `FolioPlayer ${apkLabel(me.name)}` : 'What changed on phones'));
@@ -2138,7 +2144,7 @@ async function addAndAnnounce(items) {
   const added = lib.songs.filter(t => !before.has(t.id)).map(t => t.id);
   if (shellReady) refreshView();
   const dup = lib.hidden - hiddenBefore;
-  if (!added.length) { toast(dup ? 'Already in your library. Nothing was doubled.' : 'Those files are not audio.'); return; }
+  if (!added.length) { toast(dup ? 'Already in your library' : 'Not audio files'); return; }
   sfx('done');
   toast(`Added ${plural(added.length, 'song')}${dup > 0 ? `, ${dup} already here` : ''}`, 'Play', () => playQueue(added, 0));
 }
@@ -2385,14 +2391,14 @@ function openItemMenu(it, x, y, after, { leaving = false } = {}) {
 // Delete a song: its file, for good. Not the song in the bar; that one is changed or closed first.
 function askDelete(t, leaving = false) {
   if (player.current()?.id === t.id) {
-    toast(isMobile.matches ? 'This song is playing. Change the song, or swipe the bar down to close it, then delete it' : 'This song is playing. Change the song, or close it (right-click the bar), then delete it');
+    toast('Playing now. Change the song first');
     return;
   }
   const copies = (lib.copies.get(t.id) || []).length;
   const { el, close } = panel(`<div class="eyebrow">Delete song</div><h2 class="s">${esc(t.title)}</h2>
     <p class="m">${esc(t.artist)} · ${esc(t.album)}</p>
     <p class="m delpath mo">${esc((t.path || [t.name]).join('/'))}</p>
-    <p class="m">The file is deleted from this ${NATIVE ? 'phone' : 'computer'} for good${NATIVE ? '' : ' and does not go to the Recycle Bin'}. This cannot be undone.${copies ? ` You have ${copies === 1 ? 'one more copy' : `${copies} more copies`} of this song, which ${copies === 1 ? 'stays' : 'stay'}.` : ''}</p>
+    <p class="m">Deleted for good${NATIVE ? '' : ', not to the Recycle Bin'}. This cannot be undone.${copies ? ` ${copies === 1 ? 'One more copy stays' : `${copies} more copies stay`}.` : ''}</p>
     <div class="foot"><span class="sp"></span><button class="textlink" data-close>Cancel</button><button class="btn sm danger" data-del>Delete</button></div>`, 'plpanel');
   $('[data-del]', el).onclick = async e => {
     const b = e.currentTarget;
@@ -2410,7 +2416,7 @@ function askDelete(t, leaving = false) {
     }
     close();
     sfx('error');
-    toast(r === 'playing' ? 'The player is about to play this song. Try again after the next song' : r === 'access' ? 'FolioPlayer cannot delete this file from here' : 'The file could not be deleted');
+    toast(r === 'playing' ? 'Up next. Try again after it plays' : r === 'access' ? 'No access to this file' : 'Could not delete the file');
   };
 }
 
@@ -2946,9 +2952,9 @@ function lyricsBody(ly, where) {
   const same = (a, b) => String(a).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '') === String(b).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
   const line = (l, i) => `<span class="o">${oText(l, i)}</span>${rm?.[i] && !same(rm[i], l.text) ? `<span class="rm">${esc(rm[i])}</span>` : ''}${tr?.[i] && tr[i] !== l.text ? `<span class="tl">${esc(tr[i])}</span>` : ''}`;
   const find = where === 'stage' ? `<button class="btn ghost sm" data-s="find">${icon.search()}Find lyrics</button>` : '';
-  if (!ly && lyr.lsrc?.hidden) return `<div class="none"><h2 class="s">Lyrics removed</h2><p>Folio Engine will not look for them again on its own. Find lyrics brings them back.</p>${find}</div>`;
+  if (!ly && lyr.lsrc?.hidden) return `<div class="none"><h2 class="s">Lyrics removed</h2><p>Find lyrics brings them back.</p>${find}</div>`;
   if (!ly) return where === 'stage'
-    ? `<div class="none"><h2 class="s">There's no lyrics, I know you recognized the lyric :)</h2><p>Lyrics are read from the file's metadata. This one has none.</p>${find}</div>`
+    ? `<div class="none"><h2 class="s">There's no lyrics, I know you recognized the lyric :)</h2><p>This file has none.</p>${find}</div>`
     : `<div class="none"><h2 class="s">No lyrics for this song</h2><p>Find lyrics in Now Playing, then they show here too.</p></div>`;
   if (!ly.synced) return `<div class="free">${ly.lines.map((l, i) => `<div class="s ln">${line(l, i)}</div>`).join('')}</div>`;
   // On desktops each line also carries a soft copy of itself; the depth of field fades between the two
@@ -3299,7 +3305,7 @@ function stageMore(b) {
     { label: 'Up next', icon: icon.queue(16), run: go('queue') },
     { label: 'Song info', icon: icon.info(16), run: go('info') },
     { label: imm ? 'Exit immersive' : 'Immersive', icon: icon.immersive(16), run: go('immersive') },
-    { label: settings.awake ? 'Always awake · on' : 'Always awake', icon: icon.immersive(16), run: () => { settings.awake = !settings.awake; saveSettings(); sfx('toggle'); keepAwake(); toast(settings.awake ? 'The screen stays on while Folio is open' : 'The screen turns off as usual'); } },
+    { label: settings.awake ? 'Always awake · on' : 'Always awake', icon: icon.immersive(16), run: () => { settings.awake = !settings.awake; saveSettings(); sfx('toggle'); keepAwake(); toast(settings.awake ? 'Screen stays on' : 'Screen turns off as usual'); } },
   ]);
 }
 
@@ -3389,13 +3395,13 @@ async function ensureRoman() {
   lyricButtons();
   const key = romanKey();
   const kanji = lyr.lang === 'ja' && /[\u4e00-\u9fff]/.test(key) && !dictionaryLoaded();
-  const slow = kanji && setTimeout(() => toast('Opening the Japanese dictionary. Only slow the first time.'), 600);
+  const slow = kanji && setTimeout(() => toast('Opening the Japanese dictionary…'), 600);
   try {
     romanCache.set(key, await romanize(lyr.lyrics.lines.map(l => l.text), lyr.lang));
     if (kanji) setSearchRomanizer(romanizeText);
   } catch (err) {
-    if (err instanceof NeedsPack) toast(`Pinyin needs the Chinese dictionary (${PACKS.find(p => p.id === err.pack).size}).`, 'Download', () => getPack(err.pack).then(ok => ok && ensureRoman()));
-    else toast('The Japanese dictionary could not be opened.');
+    if (err instanceof NeedsPack) toast(`Needs the Chinese dictionary (${PACKS.find(p => p.id === err.pack).size})`, 'Download', () => getPack(err.pack).then(ok => ok && ensureRoman()));
+    else toast('Could not open the Japanese dictionary');
   }
   clearTimeout(slow);
   romanLoading = false;
@@ -3602,21 +3608,21 @@ function openTagEditor(ids) {
   let newCover = null; // a new cover Blob, when one is chosen
   const f = (k, label, v, attrs = '') => `<label class="tfield${k === 'track' || k === 'disc' || k === 'year' ? ' short' : ''}"><span class="lbl">${label}</span><input class="field" data-tag="${k}" value="${esc(v ?? '')}" ${attrs} autocomplete="off" spellcheck="false"></label>`;
   const { el, close } = panel(`
-    <div class="eyebrow">Folio Engine · ${many ? `album, ${plural(ids.length, 'song')}` : 'song'}</div>
-    <h2 class="s">Tag editor</h2>
+    <div class="thead"><div class="eyebrow">${many ? `Album · ${plural(ids.length, 'song')}` : 'Song'}</div>
+    <h2 class="s">Tag editor</h2></div>
     <div class="tedit">
       <button class="tcover" data-tcover aria-label="Choose a cover">${cover(album)}</button>
       <div class="tfields">
         ${many ? '' : f('title', 'Title', first.title, 'maxlength="200"') + f('artist', 'Artist', first.artist, 'maxlength="200"')}
         ${f('album', 'Album', first.album, 'maxlength="200"')}${f('albumArtist', 'Album artist', first.albumArtist || '', 'maxlength="200"')}
         <div class="trow">${f('year', 'Year', first.year || '', 'maxlength="4" inputmode="numeric"')}${many ? '' : f('track', 'Track', first.track || '', 'maxlength="3" inputmode="numeric"') + f('disc', 'Disc', first.disc || '', 'maxlength="2" inputmode="numeric"')}</div>
-        ${!many && album && album.tracks.length > 1 ? `<label class="tcheck"><input type="checkbox" data-whole checked><span>Use album, album artist, year and cover for all ${album.tracks.length} songs of this album</span></label>` : ''}
+        ${!many && album && album.tracks.length > 1 ? `<label class="tcheck"><input type="checkbox" data-whole checked><span>Album details for all ${album.tracks.length} songs</span></label>` : ''}
       </div>
     </div>
-    <div class="tfind"><button class="btn ghost sm" data-tfind>${icon.search(16)}Find tags online</button><span class="m">Compares iTunes, MusicBrainz and LRCLIB by title, artist and length</span></div>
+    <div class="tfind"><button class="btn ghost sm" data-tfind>${icon.search(16)}Find tags online</button></div>
     <div class="tresults" data-tresults></div>
-    <p class="tnote">${fileNote(ids)}</p>
-    <div class="foot">${ids.some(id => lib.edits.has(id)) ? '<button class="textlink" data-treset>Undo changes not in the file yet</button>' : ''}<span class="sp"></span><button class="textlink" data-close>Cancel</button><button class="btn sm" data-tsave>Save</button></div>`, 'plpanel tagpanel');
+    ${fileNote(ids) ? `<p class="tnote">${fileNote(ids)}</p>` : ''}
+    <div class="foot">${ids.some(id => lib.edits.has(id)) ? '<button class="textlink" data-treset>Undo edits</button>' : ''}<span class="sp"></span><button class="textlink" data-close>Cancel</button><button class="btn sm" data-tsave>Save</button></div>`, 'plpanel tagpanel');
   hydrateCovers(el);
   const val = k => $(`[data-tag="${k}"]`, el)?.value;
   const showCover = blob => { const u = URL.createObjectURL(blob); $('.tcover', el).innerHTML = `<div class="cover plc"><img src="${esc(u)}" alt="" class="ready now"></div>`; setTimeout(() => URL.revokeObjectURL(u), 60000); };
@@ -3625,13 +3631,13 @@ function openTagEditor(ids) {
     if (e.target.closest('[data-tcover]')) {
       const file = await pickOne('image/jpeg,image/png,image/webp');
       if (!file) return;
-      if (file.size > 15 * 1024 * 1024) { toast('That picture is larger than 15 MB.'); return; }
+      if (file.size > 15 * 1024 * 1024) { toast('Picture is over 15 MB'); return; }
       newCover = file; showCover(file); sfx('tap');
       return;
     }
     const fb = e.target.closest('[data-tfind]');
     if (fb) {
-      if (!navigator.onLine) { toast('Finding tags needs the internet.'); return; }
+      if (!navigator.onLine) { toast('You are offline'); return; }
       const box = $('[data-tresults]', el);
       fb.disabled = true;
       box.innerHTML = `<div class="skel-lines"><span class="skel"></span><span class="skel"></span><span class="skel" style="width:70%"></span></div>`;
@@ -3640,10 +3646,10 @@ function openTagEditor(ids) {
         if (!el.isConnected || $('.tres.on', box)) return;      // one was picked already: the list stays as it is
         found = list;
         box.innerHTML = list.map((r, i) => `<button class="tres" data-tmb="${i}"><span class="tt"><span>${esc(r.album)}${r.best ? '<i class="tbest">Best match</i>' : ''}</span><small>${esc(r.title)} · ${esc(r.artist)}${r.year ? ' · ' + esc(r.year) : ''}${r.diff != null ? ` · ${r.diff < 2 ? 'same length' : Math.round(r.diff) + ' s apart'}` : ''}</small><small class="tfrom">${esc(r.from.join(' + '))}</small></span><span class="m">Use</span></button>`).join('')
-          + (asking ? '<p class="m">Still asking…</p>' : list.length ? '' : '<p class="m">Nobody knows a song like this. Check the title and artist above, then try again.</p>');
+          + (asking ? '<p class="m">Still asking…</p>' : list.length ? '' : '<p class="m">Nothing found. Check the title and artist.</p>');
       };
       try { show(await findRecordings(song, (l, left) => { if (left) show(l, left); }), 0); }
-      catch { box.innerHTML = `<p class="m">None of the catalogues answered. Try again in a moment.</p>`; }
+      catch { box.innerHTML = `<p class="m">No answer. Try again.</p>`; }
       fb.disabled = false;
       return;
     }
@@ -3661,12 +3667,12 @@ function openTagEditor(ids) {
     }
     if (e.target.closest('[data-treset]')) {
       await resetTagEdit(many ? ids : [ids[0]]);
-      sfx('done'); toast('Back to the tags in the file'); close(); afterTagChange(ids);
+      sfx('done'); toast('Edits undone'); close(); afterTagChange(ids);
       return;
     }
     if (e.target.closest('[data-tsave]')) {
       const albumFields = { album: val('album'), albumArtist: val('albumArtist'), year: val('year') };
-      if (!albumFields.album?.trim()) { toast('An album needs a name.'); return; }
+      if (!albumFields.album?.trim()) { toast('Add an album name'); return; }
       const whole = many || $('[data-whole]', el)?.checked;
       const sb = e.target.closest('[data-tsave]');
       sb.disabled = true;
@@ -3676,7 +3682,7 @@ function openTagEditor(ids) {
         if (whole) await saveTagEdit(many ? ids : albumIds, albumFields, newCover);
         sfx('done'); close(); afterTagChange(touched);
         intoFiles(touched, 'Tags saved');
-      } catch (err) { console.warn('[tags]', err); sb.disabled = false; sfx('error'); toast('The tags could not be saved.'); }
+      } catch (err) { console.warn('[tags]', err); sb.disabled = false; sfx('error'); toast('Could not save the tags'); }
     }
   });
 }
@@ -3696,33 +3702,36 @@ function afterTagChange(ids = []) {
 // ---------- into the song's own file ----------
 const fileNote = ids => {
   const why = files.cannot(lib.tracks.get(ids[0]));
-  if (why === 'format') return 'This format has no place for tags, so the change is kept in Folio Engine on this device.';
-  if (why) return 'FolioPlayer has no lasting access to this file, so the change is kept in Folio Engine on this device.';
-  return ids.includes(player.current()?.id) ? 'Written into the file itself, so other players see it too. This song is open now: it is written when the song changes or is closed.' : 'Written into the file itself, so other players see it too. The sound is not touched.';
+  if (why === 'format') return 'This format cannot hold tags. Saved in FolioPlayer only.';
+  if (why) return 'Saved in FolioPlayer only.';
+  return ids.includes(player.current()?.id) ? 'Playing now. The file changes after this song.' : '';
 };
 // Called right after a press on Save: the browser or Android only asks for permission then
 async function intoFiles(ids, said) {
   const tracks = await files.changed(ids.map(id => lib.tracks.get(id)).filter(Boolean)), able = tracks.filter(t => !files.cannot(t));
   if (!tracks.length) { toast(said); return; }
-  if (!able.length) { toast(`${said} in Folio Engine`); return; }
+  if (!able.length) { toast(`${said} in FolioPlayer`); return; }
   let ok = false;
   try { ok = await files.allow(able); } catch (err) { console.warn('[files]', err); }
-  if (!ok) { toast(`${said} in Folio Engine only. The ${able.length > 1 ? 'files were' : 'file was'} not changed`, 'Allow', () => intoFiles(ids, said)); refreshEngineRows(); return; }
+  if (!ok) { toast('Saved in FolioPlayer only', 'Allow', () => intoFiles(ids, said)); refreshEngineRows(); return; }
   if (able.length > 3) toast(`Writing ${plural(able.length, 'file')}…`);
-  tellFiles(await files.write(able.map(t => t.id)), said);
+  const r = await files.write(able.map(t => t.id));
+  tellFiles(r, said);
+  if (r.done.length) ownChange();
 }
 function tellFiles(r, said) {
   const n = r.done.length;
   refreshEngineRows();
-  if (r.failed.length) { const [t, why] = r.failed[0]; sfx('error'); toast(`${r.failed.length === 1 ? `${t.title} was not changed` : `${plural(r.failed.length, 'file')} not changed`}: ${why}. The change stays in Folio Engine`, null, null, { wait: true }); }
-  else if (r.playing.length) toast(`${said}. ${n ? `${plural(n, 'file')} written; the song playing now follows` : 'It goes into the file'} when the song changes or is closed`);
-  else if (n) toast(n > 1 ? `${said} in ${plural(n, 'file')}` : `${said} in the file`);
+  if (r.failed.length) { const [t, why] = r.failed[0]; sfx('error'); toast(`${r.failed.length === 1 ? 'File' : plural(r.failed.length, 'file')} not changed: ${{ access: 'no access', format: 'format not supported' }[why] || why}`); console.warn('[files]', t.name, why); }
+  else if (r.playing.length) toast(`${said}. File changes after this song`);
+  else if (n) toast(n > 1 ? `${said} to ${plural(n, 'file')}` : said);
 }
 // The player let go of a song: what was waiting for its file is written now
 const filesLater = () => files.writeLater(r => {
   refreshEngineRows();
+  if (r.done.length) ownChange();
   if (r.failed.length) tellFiles(r, '');
-  else toast(r.done.length === 1 ? `${r.done[0].title}: changes are in the file now` : `Changes are in ${plural(r.done.length, 'file')} now`, null, null, { wait: true });
+  else toast(`${plural(r.done.length, 'file')} updated`, null, null, { wait: true });
 });
 player.addEventListener('track', filesLater);
 // Everything that still lives only in Folio Engine, written in one go (Settings)
@@ -3741,7 +3750,7 @@ async function openArtistPhoto(name) {
   const choose = async () => {
     const file = await pickOne('image/jpeg,image/png,image/webp');
     if (!file) return;
-    if (file.size > 15 * 1024 * 1024) { toast('That picture is larger than 15 MB.'); return; }
+    if (file.size > 15 * 1024 * 1024) { toast('Picture is over 15 MB'); return; }
     try { await setArtistPhoto(name, file); sfx('done'); fillArtist(name); } catch { toast('That picture could not be read.'); }
   };
   if (!has) { choose(); return; }
@@ -3761,7 +3770,7 @@ const setTr = (status, msg = '') => {
   // a translation that did not work says so once per song, with what to try
   if (status === 'error' && lyr.tr?.status !== 'error' && lyr.track && lyr.track.id !== lyr.trSorry) {
     lyr.trSorry = lyr.track.id;
-    toast(`Sorry, this song could not be translated${msg ? ` (${msg.replace(/\.$/, '')})` : ''}. Hold Translate to turn it off, then press it again`);
+    toast(`Could not translate${msg ? `: ${msg.replace(/\.$/, '')}` : ''}`);
   }
   lyr.tr = { ...lyr.tr, status, msg };
   lyricButtons();
@@ -3780,7 +3789,7 @@ function trDownloadWatch(on) {
   if (on && !trDl) {
     const pair = `${langName(lyr.src || 'en')} and ${langName(effTarget() || 'en')}`;
     trDl = { pair, base: null, mb: 0, timer: 0 };
-    toast(`Downloading ${pair} for translation. This happens once per language (about 30 MB each); after that it works offline`, null, null, { wait: true });
+    toast(`Downloading ${pair}, about 30 MB each, once`, null, null, { wait: true });
     const poll = async () => {
       if (!trDl || !P?.downloadedBytes) return;
       try {
@@ -3797,7 +3806,7 @@ function trDownloadWatch(on) {
     const pair = trDl.pair;
     trDl = null;
     sfx('done');
-    toast(`${pair} downloaded. Translating now`, null, null, { wait: true });
+    toast(`${pair} downloaded`, null, null, { wait: true });
   }
 }
 const onTrProgress = loaded => {
@@ -3893,8 +3902,7 @@ function startTranslate(fromClick = true) {
   // the first time: what to expect, and what to do when nothing shows
   if (fromClick && !localStorage.getItem('folio.trTip')) {
     localStorage.setItem('folio.trTip', '1');
-    toast(NATIVE ? 'The translation appears in a moment (the first time, the language downloads). If nothing shows, hold Translate to turn it off, then press it again'
-      : 'The translation appears in a moment. If nothing shows, hold Translate to turn it off, then press it again');
+    toast('Translating…');
   }
   if (!lyr.srcAsked && !lyr.src) lyr.src = quickSource(romanKey(), lyr.lang);
   const to = effTarget();
@@ -3911,13 +3919,13 @@ function stopTranslate(quiet = false) {
   if (!settings.translate) return;
   settings.translate = false;
   saveSettings();
-  if (!quiet) { sfx('toggle'); toast('Translate is off. Press it to start again.'); }
+  if (!quiet) { sfx('toggle'); toast('Translate off'); }
   lyricButtons();
   redrawLyrics();
 }
 // the choices hanging below Translate
 function chooseTarget(k) {
-  if (lyr.src && base(lyr.src) === k) { toast(`This song is already in ${TARGETS[k]}`); return; }
+  if (lyr.src && base(lyr.src) === k) { toast(`Already in ${TARGETS[k]}`); return; }
   // pressing the chosen one again: no translation. With nothing else to show (no Latin letters for
   // this song), Translate turns off at once; the language is kept for the next press
   if (effTarget() === k && !(needLatin() && settings.latin !== false)) { stopTranslate(); return; }
@@ -4292,8 +4300,8 @@ audio.addEventListener('change', () => {
   if (viewRoute === 'settings') paintEngineLines();
 });
 
-audio.addEventListener('overload', () => toast('ImConcert was too heavy for this device just now, so it turned itself off'));
-audio.addEventListener('unavailable', () => toast('ImConcert cannot start in this browser'));
+audio.addEventListener('overload', () => toast('ImConcert turned off: too heavy right now'));
+audio.addEventListener('unavailable', () => toast('ImConcert cannot start here'));
 
 // the format tag in the bar says Concert while ImConcert is on; the concert page keeps the real format
 function paintFmt(t = player.current()) {
@@ -4371,7 +4379,7 @@ function fillConcertBar() {
 
 function openConcert({ pull = false } = {}) {
   const t = player.current();
-  if (!t) { toast('Play a song first, then open ImConcert'); return; }
+  if (!t) { toast('Play a song first'); return; }
   if (concertUI) return;
   if (!audio.state.concert) setConcert(settings.concertLast || 'hall');
   if (!NATIVE) ensureAudio();
@@ -4751,7 +4759,7 @@ function askImport() {
   const foot = $('[data-eqfoot]', eqUI.el);
   foot.classList.add('import');
   foot.innerHTML = `<div class="eqimp">
-      <p class="m">Paste the Parametric EQ text from Squiglink, AutoEQ, Equalizer APO or Peace, or a GraphicEQ line from AutoEQ or Wavelet. Or choose the .txt file.</p>
+      <p class="m">Paste EQ text from Squiglink, AutoEQ, Equalizer APO, Peace or Wavelet, or choose a .txt file.</p>
       <textarea class="field" data-eqtext rows="5" spellcheck="false" placeholder="Preamp: -6.2 dB&#10;Filter 1: ON LSC Fc 105 Hz Gain 5.5 dB Q 0.70&#10;Filter 2: ON PK Fc 210 Hz Gain -2.1 dB Q 0.53" aria-label="EQ text"></textarea>
       <div class="eqimpb"><label class="btn ghost sm">Choose file<input type="file" accept=".txt,.csv,text/plain" data-eqfile hidden></label><span class="grow"></span><button class="textlink" data-eqcancel>Cancel</button><button class="btn sm" data-eqdoimport>Import</button></div>
     </div>`;
@@ -4780,7 +4788,7 @@ async function doExport() {
   a.download = `FolioPlayer EQ - ${presetName(audio.state.preset)}.txt`.replace(/[\\/:*?"<>|]/g, '');
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-  toast('Exported as Equalizer APO text, and copied');
+  toast('Exported and copied');
 }
 
 function askPresetName() {
@@ -4830,15 +4838,15 @@ function engineModules() {
       <div class="set"><div class="grow"><div class="t">Saved lyrics</div><div class="m" data-savedcount>Counting…</div></div><button class="btn ghost sm" data-eng="lyrics">Manage</button><button class="btn ghost sm" data-set="import">Import</button><button class="btn ghost sm" data-set="export">Export</button></div>
       <div class="set"><div class="grow"><div class="t">Removed lyrics</div><div class="m" data-hiddencount>Counting…</div></div><button class="btn ghost sm" data-eng="hidden">Manage</button></div>`),
     NATIVE ? engModule('audio', 'FolioAudio', 'Playback on this phone', `
-      <div class="set"><div class="grow"><div class="t">Player</div><div class="m">Android's own player: keeps going with the screen off, with controls in the notification and on the lock screen</div></div></div>
-      <div class="set"><div class="grow"><div class="t">Check for updates</div><div class="m">Once a day Folio asks folioplayer.web.app which Android build is newest, and tells you when yours is behind. Nothing about you is sent</div></div>${toggleBtn('updateCheck', settings.updateCheck !== false)}</div>
+      <div class="set"><div class="grow"><div class="t">Player</div><div class="m">Android's own, works with the screen off</div></div></div>
+      <div class="set"><div class="grow"><div class="t">Check for updates</div><div class="m">Once a day. Nothing about you is sent</div></div>${toggleBtn('updateCheck', settings.updateCheck !== false)}</div>
       <div class="set"><div class="grow"><div class="t">Equaliser</div><div class="m" data-eqline>${esc(eqLine())}</div></div><button class="btn ghost sm" data-aud="eqtoggle" data-eqtgl>${audio.state.eqOn ? 'On' : 'Off'}</button><button class="btn ghost sm" data-aud="eq">Open</button></div>
-      <div class="set"><div class="grow"><div class="t">Safety limiter</div><div class="m">Comes on with the EQ or ImConcert and keeps peaks under −1 dB. With both off, nothing touches the sound</div></div></div>`) :
+      <div class="set"><div class="grow"><div class="t">Safety limiter</div><div class="m">On with the EQ or ImConcert. Keeps peaks under −1 dB</div></div></div>`) :
     engModule('audio', 'FolioAudio', 'Formats, equaliser and the safety limiter', `
       <div class="set"><div class="grow"><div class="t">Equaliser</div><div class="m" data-eqline>${esc(eqLine())}</div></div><button class="btn ghost sm" data-aud="eqtoggle" data-eqtgl>${audio.state.eqOn ? 'On' : 'Off'}</button><button class="btn ghost sm" data-aud="eq">Open</button></div>
       <div class="set"><div class="grow"><div class="t">Formats</div><div class="m">${esc(playableFormats())} in this browser</div></div></div>
       <div class="set"><div class="grow"><div class="t">Output</div><div class="m">${esc(outputLine())}</div></div></div>
-      <div class="set"><div class="grow"><div class="t">Safety limiter</div><div class="m">Comes on with the EQ or ImConcert and keeps peaks under −1 dB. With both off, nothing touches the sound</div></div></div>`),
+      <div class="set"><div class="grow"><div class="t">Safety limiter</div><div class="m">On with the EQ or ImConcert. Keeps peaks under −1 dB</div></div></div>`),
     engModule('snl', 'FolioSnL', 'Space and Live, together as ImConcert', `
       <div class="set"><div class="grow"><div class="t">ImConcert</div><div class="m" data-concertline>${esc(concertLine())}</div></div><span data-concertbtns>${concertBtns()}</span></div>`),
     engModule('library', 'FolioLibrary', 'Tags, listening history and artist info', `
@@ -5240,8 +5248,8 @@ function stageGestures(el) {
 
 // ---------- Up next ----------
 let queuePanel = null;
-const QUEUE_STEP = 40;
-let queueShown = QUEUE_STEP, pastShown = QUEUE_STEP, queueAt = '';
+const QUEUE_STEP = 40, PAST_FIRST = 10;   // a few played songs at first, the rest behind "Show earlier"
+let queueShown = QUEUE_STEP, pastShown = PAST_FIRST, queueAt = '';
 function openQueue() {
   const { el } = panel(`<div class="grab"></div>
     <div class="eyebrow">Up next</div>
@@ -5249,7 +5257,7 @@ function openQueue() {
     <div class="q"></div>
     <div class="foot"><button class="textlink" data-clear>Clear up next</button><button class="textlink" data-close>Close</button></div>`, 'queue');
   queuePanel = el;
-  queueShown = pastShown = QUEUE_STEP; queueAt = '';
+  queueShown = QUEUE_STEP; pastShown = PAST_FIRST; queueAt = '';
   drawQueue();
   el.addEventListener('click', e => {
     const rm = e.target.closest('[data-rm]');
@@ -5290,7 +5298,7 @@ function drawQueue() {
   q.innerHTML = (from > 0 ? `<button class="textlink qmore" data-qpast>Show ${Math.min(QUEUE_STEP, from)} earlier</button>` : '')
     + past.map(([t, i]) => item(t, i, false)).join('')
     + (cur ? item(cur, player.index, true) : '')
-    + (upcoming.length ? upcoming.map(([t, i]) => item(t, i, false)).join('') : '<p class="hint">Nothing after this song. Use the queue button on any song to add it.</p>')
+    + (upcoming.length ? upcoming.map(([t, i]) => item(t, i, false)).join('') : '<p class="hint">Nothing after this song.</p>')
     + (left > shown ? `<button class="textlink qmore" data-qmore>Show ${Math.min(QUEUE_STEP, left - shown)} more · ${plural(left, 'song')} in all</button>` : '');
   hydrateCovers(q);
   // opened, or on to another song: the song playing now sits near the top with the last one just above it
@@ -5318,9 +5326,10 @@ function drawQueue() {
     });
   }
 }
-player.addEventListener('queue', drawQueue);
-player.addEventListener('modes', drawQueue);
-player.addEventListener('track', drawQueue);
+// one press can change the song, the queue and the modes together: the list is drawn once for all of them
+let queueDue = 0;
+const queueSoon = () => { if (queuePanel && !queueDue) queueDue = setTimeout(() => { queueDue = 0; drawQueue(); }, 0); };
+for (const k of ['queue', 'modes', 'track']) player.addEventListener(k, queueSoon);
 
 // ---------- phone search: a full screen of its own ----------
 function playTrack(t) {
@@ -5386,13 +5395,14 @@ function panel(html, cls = '') {
   // just slides, the way the Lyrics sheet does (fading the whole panel made the phone blend it every frame)
   let scrim = null;
   if (sheet) { el.classList.add('sheeted'); scrim = document.createElement('div'); scrim.className = 'scrim'; el.prepend(scrim); }
+  const full = sheet && cls.includes('tagpanel');   // the whole screen, with the very motion of Lyrics
   const what = cls === 'queue' ? 'Up next' : cls === 'info' ? 'Info' : 'Panel';
   const close = sheet
     ? () => {
       measure(`${what} close`, 340);
       el.style.pointerEvents = 'none';
       scrim.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 340, easing: CSS_EASE.drift, fill: 'forwards' });
-      glideY(box, box.offsetHeight + 24, 0.34, 'power2.in', () => el.remove());
+      glideY(box, box.offsetHeight + 24, full ? 0.42 : 0.34, full ? 'power2.inOut' : 'power2.in', () => el.remove());
     }
     : () => gsap.to(el, { autoAlpha: 0, duration: 0.35, ease: 'drift', onComplete: () => el.remove() });
   pushLayer(close);
@@ -5420,10 +5430,10 @@ function openFind(t, mode = 'search') {
     <div class="eyebrow">Folio Engine</div>
     <h2 class="s">Lyric editor</h2>
     <label class="search big">${icon.search()}<input value="${esc(t.title + '  ' + t.artist)}" aria-label="Title and artist" spellcheck="false"></label>
-    <div class="hint">${icon.globe()}Only title, artist and length leave this device</div>
+    <div class="hint">${icon.globe()}Sends title, artist and length only</div>
     <div class="results"></div>
     <div class="paste" hidden><textarea spellcheck="false" placeholder="Paste lyrics. Lines like [01:23.45] make them synced."></textarea><button class="btn sm" data-savepaste>Save</button></div>
-    <div class="foot"><button class="textlink" data-pastemode>Paste lyrics</button><button class="textlink" data-lrc>Load a .lrc file</button>${stage?.track.id === t.id && lyr.lyrics ? '<button class="textlink danger" data-dropl>Remove lyrics</button>' : ''}<span class="sp"></span><button class="textlink" data-close>Close</button></div>`, 'find');
+    <div class="foot"><button class="textlink" data-pastemode>Paste</button><button class="textlink" data-lrc>Open .lrc</button>${stage?.track.id === t.id && lyr.lyrics ? '<button class="textlink danger" data-dropl>Remove</button>' : ''}<span class="sp"></span><button class="textlink" data-close>Close</button></div>`, 'find');
   const input = $('input', el), out = $('.results', el);
   let found = [];
   const saved = async (raw, source, ref) => {
@@ -5446,10 +5456,10 @@ function openFind(t, mode = 'search') {
     out.innerHTML = '<div class="hint">Searching LRCLIB…</div>';
     try {
       found = await findOnline(input.value.trim(), t);
-      if (!found.length) { out.innerHTML = '<div class="hint">Nothing found. Try fewer words, or paste the lyrics.</div>'; return; }
+      if (!found.length) { out.innerHTML = '<div class="hint">Nothing found. Try fewer words.</div>'; return; }
       draw();
     } catch (err) {
-      out.innerHTML = `<div class="hint">${err.message === 'offline' ? 'You are offline. Finding lyrics needs the internet; everything else works without it.' : 'LRCLIB did not answer. Try again in a moment.'}</div>`;
+      out.innerHTML = `<div class="hint">${err.message === 'offline' ? 'You are offline.' : 'No answer. Try again.'}</div>`;
     }
   };
   input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); run(); } if (e.key === 'Escape') close(); });
@@ -5604,12 +5614,12 @@ player.addEventListener('albumend', e => {
 player.addEventListener('error', e => {
   const r = e.detail?.reason;
   sfx('error');
-  if ((r === 'permission' || r === 'file') && lib.needsFolder) { toast(`Choose ${lib.rootName} again so Firefox can play it`, 'Choose', chooseAgain); return; }
-  if (r === 'permission') toast('FolioPlayer needs to see your music folder again.', 'Allow', async () => { if (await permission(lib.root, true) === 'granted') { folderState = 'granted'; renderMeta(); play(); } });
-  else if (r === 'file') toast('This file could not be opened. It may have moved.');
+  if ((r === 'permission' || r === 'file') && lib.needsFolder) { toast(`Choose ${lib.rootName} again`, 'Choose', chooseAgain); return; }
+  if (r === 'permission') toast('Allow the music folder again', 'Allow', async () => { if (await permission(lib.root, true) === 'granted') { folderState = 'granted'; renderMeta(); play(); } });
+  else if (r === 'file') toast('Could not open the file');
   else if (r === 'decode') {
     const name = e.detail?.track?.title ? `“${e.detail.track.title}”` : 'This song';
-    toast(`${name} could not be played ${NATIVE ? 'on this phone' : 'here'}${e.detail?.code ? ` (code ${e.detail.code})` : ''}. Skipping to the next one.`);
+    toast(`Skipped ${name}: cannot play${e.detail?.code ? ` (${e.detail.code})` : ''}`);
   }
 });
 
@@ -5732,8 +5742,8 @@ async function startApp() {
     dictionaryCached().then(ok => ok && (window.requestIdleCallback || setTimeout)(() => loadTokenizer().then(() => setSearchRomanizer(romanizeText)).catch(() => {}), { timeout: 4000 }));
   }
   if (lib.root && folderState === 'granted') backgroundScan().then(filesLater);
-  files.finishCutOff().then(left => left && toast('A change to a song was cut off last time. FolioPlayer can finish it', 'Finish', () => files.finishCutOff(true).then(l => toast(l ? 'Not finished. The song may not play until it is' : 'Finished. The song is whole again')), { wait: true }));
-  if (folderState === 'session') setTimeout(() => toast(`Firefox needs ${lib.rootName} chosen again before songs play`, 'Choose', chooseAgain, { wait: true }), 1400);
+  files.finishCutOff().then(left => left && toast('A song change was cut off', 'Finish', () => files.finishCutOff(true).then(l => toast(l ? 'Not finished. The song may not play' : 'Finished')), { wait: true }));
+  if (folderState === 'session') setTimeout(() => toast(`Choose ${lib.rootName} again`, 'Choose', chooseAgain, { wait: true }), 1400);
 }
 
 async function boot() {
@@ -5748,7 +5758,7 @@ async function boot() {
       if (!hadController) return;
       // the download page has nothing to lose, so it simply reloads; the player asks first
       if (!appStarted) location.reload();
-      else toast('A new version of FolioPlayer is ready.', 'Reload', () => location.reload(), { wait: true });
+      else toast('New version ready', 'Reload', () => location.reload(), { wait: true });
     }, { once: true });
   }
   Object.assign(settings, (await db.get('kv', 'settings').catch(() => null)) || {});

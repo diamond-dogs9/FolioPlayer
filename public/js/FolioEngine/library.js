@@ -25,6 +25,8 @@ export const lib = {
   dedupe: true,
 };
 
+// On phones up to 3.1.0-nightly.9 only the start of a file could be read (see FolioEngineMServer): read once more
+const READ_V = META_V + (NATIVE ? 1 : 0);
 const SCHEMA = 2; // bump when the cached track shape changes, forces a re-read
 
 const dirCache = new Map();
@@ -185,7 +187,7 @@ async function buildTrack(file, id, src, segs, extra = {}) {
     date: m.date || undefined, genre: m.genre || undefined, composer: m.composer || undefined, label: m.label || undefined,
     copyright: m.copyright || undefined, bpm: m.bpm || undefined, isrc: m.isrc || undefined,
     sampleRate: m.sampleRate, bitDepth: m.bitDepth, channels: m.channels,
-    lyrics: m.lyrics || '', lyricsSrc: m.lyrics ? 'tags' : '', md5: m.md5, addedAt: Date.now(), v: SCHEMA, mv: META_V,
+    lyrics: m.lyrics || '', lyricsSrc: m.lyrics ? 'tags' : '', md5: m.md5, addedAt: Date.now(), v: SCHEMA, mv: READ_V,
   };
   if (file.mediaId != null) t.mediaId = String(file.mediaId);
   fillFromPhone(t, file);
@@ -211,7 +213,7 @@ function quickTrack(file, id, segs) {
     format: (file.name.match(/\.([^.]+)$/)?.[1] || '').toUpperCase(),
     title: q.title, artist: q.artist, albumArtist: q.albumArtist, album: q.album,
     year: q.year ? String(q.year) : undefined, track: n % 1000 || undefined, disc: Math.floor(n / 1000) || undefined,
-    duration: (q.duration || 0) / 1000, lyrics: '', lyricsSrc: '', addedAt: Date.now(), v: SCHEMA, mv: META_V,
+    duration: (q.duration || 0) / 1000, lyrics: '', lyricsSrc: '', addedAt: Date.now(), v: SCHEMA, mv: READ_V,
     quick: true, mediaId: String(file.mediaId),
   };
   fallbackFromPath(t, segs);
@@ -247,8 +249,8 @@ export async function scanRoot(onProgress) {
       for (const k of pending.keys()) haveCovers.add(k);
       const saved = await saveCovers(pending);
       for (const k of pending.keys()) if (!saved.has(k)) haveCovers.delete(k);
-      rebuild();
-      onProgress?.({ phase: 'batch', done, total: found.length });
+      if (batch.length) rebuild();
+      if (batch.length || saved.size) onProgress?.({ phase: 'batch', done, total: found.length });
     })();
     await flushing;
     flushing = null;
@@ -287,7 +289,7 @@ export async function scanRoot(onProgress) {
         // On Android, folder images are hidden from apps; the system thumbnail covers both embedded art and cover.jpg
         const phoneArt = file.artUrl ? { getFile: () => fetch(file.artUrl).then(r => (r.ok ? r.blob() : Promise.reject(new Error('no art')))) } : null;
         // files of a format Folio now reads better are read again once (MP3 and M4A tags and covers)
-        const stale = REREAD.test(item.path[item.path.length - 1]) && cached?.mv !== META_V;
+        const stale = REREAD.test(item.path[item.path.length - 1]) && cached?.mv !== READ_V;
         if (cached && !cached.quick && !stale && cached.v === SCHEMA && cached.size === file.size && cached.mtime === file.lastModified) {
           const art = item.cover || phoneArt;
           if (!haveCovers.has(cached.albumKey) && art && !covers.has(cached.albumKey)) covers.set(cached.albumKey, art);
@@ -317,9 +319,8 @@ export async function scanRoot(onProgress) {
   const removed = [...lib.tracks.values()].filter(t => t.src === 'root' && !seen.has(t.id)).map(t => t.id);
   removed.forEach(id => lib.tracks.delete(id));
   await flush();
-  if (removed.length) await db.delMany('tracks', removed);
-  rebuild();
-  onProgress?.({ phase: 'done', done: found.length, total: found.length, changed: changed.length });
+  if (removed.length) { await db.delMany('tracks', removed); rebuild(); }   // nothing new and nothing gone: the library stands as it is
+  onProgress?.({ phase: 'done', done: found.length, total: found.length, changed: changed.length, removed: removed.length });
 }
 
 async function saveCovers(covers) {
@@ -536,6 +537,11 @@ export async function settleTrack(t, file, meta, written) {
   if (meta.date) t.date = meta.date;
   await db.set('tracks', t.id, t);
 }
+// The file holds these tags already (an earlier write that went through): the overlay has nothing left to say
+export async function dropEdits(ts) {
+  for (const t of ts) { lib.edits.delete(t.id); delete t.__edited; delete t.__file; await db.del('kv', COVER_KEY(t.id)); }
+  await saveEdits();
+}
 export async function forgetBefore(id) { lib.before.delete(id); await saveBefore(); }
 
 // ---------- one song's file ----------
@@ -555,6 +561,7 @@ export async function forgetTrack(t) {
 // Letters first, A to Z, then other scripts, then names that start with a number. Quotes, brackets and
 // other marks in front do not count, and neither does upper case or an accent.
 const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+const fileOrder = new Intl.Collator(undefined, { numeric: true });   // made once: making one per comparison is slow
 const sortKeys = new Map();
 const sortKey = name => {
   let k = sortKeys.get(name);
@@ -591,7 +598,7 @@ export function rebuild() {
   }
   const albums = [...map.values()];
   for (const a of albums) {
-    a.tracks.sort((x, y) => (x.disc || 0) - (y.disc || 0) || (x.track || 999) - (y.track || 999) || x.name.localeCompare(y.name, undefined, { numeric: true }));
+    a.tracks.sort((x, y) => (x.disc || 0) - (y.disc || 0) || (x.track || 999) - (y.track || 999) || fileOrder.compare(x.name, y.name));
     const ranked = [...a.artists.entries()].sort((x, y) => y[1] - x[1]);
     a.artist = a.albumArtist || (ranked.length > 2 && ranked[0][1] < a.tracks.length / 2 ? 'Various artists' : ranked[0]?.[0] || 'Unknown artist');
     delete a.artists;
@@ -631,9 +638,9 @@ export function rebuild() {
     const parts = dir.split('/');
     return {
       dir, name: parts.pop() || dir, parent: parts.join(' / '),
-      tracks: tracks.sort((x, y) => x.name.localeCompare(y.name, undefined, { numeric: true })),
+      tracks: tracks.sort((x, y) => fileOrder.compare(x.name, y.name)),
     };
-  }).sort((x, y) => x.dir.localeCompare(y.dir, undefined, { numeric: true }));
+  }).sort((x, y) => fileOrder.compare(x.dir, y.dir));
   searchIndex = null;
 }
 

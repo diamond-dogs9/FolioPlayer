@@ -628,7 +628,8 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .end .try { margin-top: 1rem; }
 
 /* toast, drop, scan */
-.toast { position: fixed; left: 50%; bottom: calc(var(--dock) + 1.5rem); z-index: 60; transform: translateX(-50%); display: flex; align-items: center; gap: 1rem; max-width: 90vw; padding: 0.75rem 1rem; border: 1px solid var(--line-hi); border-radius: var(--r); background: var(--panel); font-size: 0.8125rem; color: var(--text); }
+/* centred by its margins, not a transform: the motions own the transform, and new words keep it in the middle */
+.toast { position: fixed; left: 0; right: 0; margin-inline: auto; width: max-content; bottom: calc(var(--dock) + 1.5rem); z-index: 60; display: flex; align-items: center; gap: 1rem; max-width: 90vw; padding: 0.75rem 1rem; border: 1px solid var(--line-hi); border-radius: var(--r); background: var(--panel); font-size: 0.8125rem; color: var(--text); }
 .toast button { padding: 0; border: 0; background: none; color: var(--sage); font-size: 0.8125rem; }
 .drop { position: fixed; inset: 1rem; z-index: 70; display: flex; align-items: center; justify-content: center; border: 1px dashed var(--sage); border-radius: var(--r-l); background: color-mix(in srgb, var(--ground) 90%, transparent); pointer-events: none; }
 .drop div { font-size: 1.75rem; }
@@ -1434,7 +1435,7 @@ p, li, .lede, .note, .rnote, .snote, .beta { text-wrap: pretty; }
 .qh.still { cursor: default; }
 
 /* Phones, Settings › Theme › Duration › Normal: a plain bar in the waveform's place, on the same line */
-.sbar { height: 3rem; }
+.np .sbar { flex: none; height: 4.5rem; }   /* the waveform's own box, so nothing around it moves */
 .sbar .bar { height: 0.25rem; border-radius: 0.125rem; }
 .sbar .knob { opacity: 1; }
 .lyrics-foot .sbar { flex: 1; height: 2.5rem; margin-left: 0.25rem; }
@@ -1454,3 +1455,22 @@ p, li, .lede, .note, .rnote, .snote, .beta { text-wrap: pretty; }
 .tres .tfrom { color: var(--faint); }
 .tfind { flex-wrap: wrap; }
 .tfind .btn { flex: none; }
+
+/* phones: the same box as the waveform; the bar sits midway between the tags above and the times below */
+@media (max-width: 760px) {
+  .np .sbar { height: 3rem; padding-bottom: var(--lift, 0.5rem); }
+  .np .sbar .knob { top: calc(50% - var(--lift, 0.5rem) / 2); }
+}
+@media (max-width: 760px) and (max-height: 700px) { .np .sbar { height: 2.5rem; --lift: 0.25rem; } }
+
+/* phones: the tag editor is a page of its own and moves like Lyrics */
+.modal .foot .textlink { white-space: nowrap; }
+@media (max-width: 760px) {
+  .modal.tagpanel .panel.wide { display: flex; flex-direction: column; height: 100%; max-height: none; padding: 0 1.25rem; border: 0; border-radius: 0; background: var(--ground); }
+  .tagpanel .panel > * { flex: none; }
+  .tagpanel .grab { display: none; }
+  .tagpanel .thead { position: sticky; top: 0; z-index: 2; margin: 0 -1.25rem; padding: calc(1rem + var(--st)) 1.25rem 0.75rem; background: var(--ground); touch-action: none; }
+  .tagpanel .thead h2 { margin: 0.25rem 0 0; }
+  .tagpanel .tresults { max-height: none; overflow: visible; }
+  .tagpanel .foot { position: sticky; bottom: 0; z-index: 2; margin: auto -1.25rem 0; padding: 1rem 1.25rem calc(1rem + var(--sb)); background: var(--ground); }
+}

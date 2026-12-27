@@ -106,13 +106,13 @@ async def test_folder(t):
     g = tags('two.mp3', base64.b64decode(await read('two.mp3')))
     p.check(g['title'] == 'Fresh title' and g['artist'] == 'Fresh artist' and g['custom'] == 'keepme', 'the file has the new tags', g)
     p.check(await p.js("window.__folio.lib.edits.size") == 0, 'nothing is left waiting in Folio Engine')
-    p.check('in the file' in await p.js("document.querySelector('.toast')?.textContent||''"), 'a note says so', await p.js("document.querySelector('.toast')?.textContent||''"))
+    p.check('Tags saved' in await p.js("document.querySelector('.toast')?.textContent||''"), 'a note says so', await p.js("document.querySelector('.toast')?.textContent||''"))
     # playing: the bar follows at once, the file later
     await p.js("(async()=>{const {playQueue}=await import('/js/FolioEngine/player.js');const id=[...window.__folio.lib.tracks.values()].find(t=>t.name==='one.flac').id;await playQueue([id]);const {setRepeat}=await import('/js/FolioEngine/player.js');setRepeat('one')})()"); await p.wait(900)
     await edit(p, 'one.flac', {'title': 'Named while playing'})
     p.check(await p.js("document.querySelector('.dock .txt .t').textContent") == 'Named while playing', 'the bar shows the new title at once', await p.js("document.querySelector('.dock .txt').textContent"))
     p.check(tags('a.flac', base64.b64decode(await read('one.flac')))['title'] == 'Old', 'the file of a playing song is left alone')
-    p.check('when the song changes or is closed' in await p.js("document.querySelector('.toast')?.textContent||''"), 'and the note says when it is written', await p.js("document.querySelector('.toast')?.textContent||''"))
+    p.check('after this song' in await p.js("document.querySelector('.toast')?.textContent||''"), 'and the note says when it is written', await p.js("document.querySelector('.toast')?.textContent||''"))
     await p.js("(async()=>{const m=await import('/js/FolioEngine/lyrics.js');await m.saveLyrics(window.__folio.player.current(),'[00:00.10]Hello','paste')})()")
     await p.pg.click('.dock .now', button='right'); await p.wait(300)
     await p.pg.click('.cm-row:has-text("Close song")'); await p.wait(2500)
@@ -152,7 +152,7 @@ async def test_delete(t):
         await p.pg.mouse.click(x, y, button='right'); await p.wait(300)
         await p.pg.click('.cm-row.danger'); await p.wait(600)
     await menu(ids[0])
-    p.check(not await p.has('[data-del]') and 'playing' in await p.js("document.querySelector('.toast')?.textContent||''"), 'the song in the bar cannot be deleted, and a note says why')
+    p.check(not await p.has('[data-del]') and 'Playing now' in await p.js("document.querySelector('.toast')?.textContent||''"), 'the song in the bar cannot be deleted, and a note says why')
     await menu(ids[1])
     p.check(await p.has('[data-del]') and 'cannot be undone' in await p.js("document.querySelector('.modal').textContent"), 'another song: it asks first')
     p.check(await p.js(READ, ids[1]) is not None, 'nothing is deleted before the answer')
@@ -172,12 +172,13 @@ P.FolioFiles={access:async({ids})=>({granted:ids.every(i=>may.has(String(i)))}),
 
 async def test_android(t):
     """Android: saving asks the phone once, writes the right bytes, and a hold on a song can delete it"""
-    store = {101: (MEDIA / 'plain.flac').read_bytes(), 102: (MEDIA / 'v23.mp3').read_bytes(), 103: (MEDIA / 'last.m4a').read_bytes()}
-    names = {101: 'one.flac', 102: 'two.mp3', 103: 'three.m4a'}; mt = dict.fromkeys(store, 1700000000000); st = {}; log = []
+    store = {101: (MEDIA / 'plain.flac').read_bytes(), 102: (MEDIA / 'none.mp3').read_bytes(), 103: (MEDIA / 'last.m4a').read_bytes()}
+    names = {101: 'one.flac', 102: 'two.mp3', 103: 'three.m4a'}; mt = dict.fromkeys(store, 1700000000000); st = {}; log = []; froms = []
 
     async def phone(m, a):
         log.append(m)
         if m == 'list': return [dict(id=i, name=names[i], size=len(b), mtime=mt[i], mime='audio/x', folder='Music/', title='T%d' % i, artist='OldArtist', album='OldAlbum', track=i - 100, duration=200000, year=2019, albumArtist='') for i, b in store.items()]
+        if m == 'begin': froms.append((a['from'], len(store[int(a['id'])])))
         if m == 'begin': st.update(id=int(a['id']), size=a['size'], out=bytearray(store[int(a['id'])][:a['size']].ljust(a['size'], b'\0')))
         if m == 'bytes': d = base64.b64decode(a['data']); st['out'][a['at']:a['at'] + len(d)] = d
         if m == 'copy': st['out'][a['at']:a['at'] + a['len']] = store[st['id']][a['from']:a['from'] + a['len']]
@@ -185,10 +186,10 @@ async def test_android(t):
         if m == 'remove': del store[int(a['id'])]; return dict(removed=True)
 
     async def media(r):
-        b = store.get(int(r.request.url.split('/')[-1]))
+        b = store.get(int(re.search(r'_folio_media_/(\d+)', r.request.url)[1]))
         if b is None: await r.fulfill(status=404, body=''); return
-        g = re.match(r'bytes=(\d+)-(\d+)', r.request.headers.get('range', ''))
-        await (r.fulfill(status=206, body=b[int(g[1]):int(g[2]) + 1]) if g else r.fulfill(status=200, body=b))
+        g = re.search(r'\?r=(\d+)-(\d+)$', r.request.url)
+        await r.fulfill(status=200, headers={'X-Folio-Size': str(len(b))}, body=b[int(g[1]):int(g[2]) + 1] if g else b)
 
     ctx = await t.browser.new_context(viewport={'width': 412, 'height': 915}, device_scale_factor=2, is_mobile=True, has_touch=True)
     pg = await ctx.new_page()
@@ -200,6 +201,8 @@ async def test_android(t):
     await pg.goto(lib.URL + '/'); await p.wait(1500)
     await pg.click('[data-act="pick"]'); await p.wait(900); await pg.click('[data-setupgo]'); await p.wait(2500)
     await p.js("(async()=>{window.__folio.lib.dedupe=false;(await import('/js/FolioEngine/library.js')).rebuild();window.__folio.renderShell()})()"); await p.wait(900)
+    # Settings and the folder list read the phone's music again: the write must still find the right song
+    await p.js("(async()=>{await (await import('/js/FolioEngineM/music.js')).refreshPhoneFolders()})()")
     await p.js("(async()=>{const {playQueue}=await import('/js/FolioEngine/player.js');const s=[...window.__folio.lib.tracks.values()];await playQueue(s.map(t=>t.id).filter((_,i)=>i!==1),0)})()"); await p.wait(600)
     row = "n=>[...document.querySelectorAll('.main .trk')].find(r=>window.__folio.lib.tracks.get(r.dataset.id)?.name===n)"
     async def hold(name, item):
@@ -212,7 +215,15 @@ async def test_android(t):
     await pg.click('[data-tsave]'); await p.wait(1500)
     p.check(tags('two.mp3', store[102])['title'] == 'From the phone', 'the song on the phone has the new title')
     p.check(await p.js('__asked.length') == 1, 'Android asked once', await p.js('__asked'))
-    p.check('copy' in log or len(store[102]) == len((MEDIA / 'v23.mp3').read_bytes()), 'unchanged parts are copied by the phone itself', log)
+    p.check('copy' in log and len(store[102]) > len((MEDIA / 'none.mp3').read_bytes()), 'the file grew, and its sound was copied by the phone itself', log)
+    p.check(await p.js('window.__folio.lib.edits.size') == 0 and await p.js("document.querySelector('.toast')?.textContent||''") == 'Tags saved', 'and FolioPlayer knows that it worked', await p.js("document.querySelector('.toast')?.textContent||''"))
+    # the phone's list is behind (someone else made the file longer): the size comes from the file itself
+    sound = store[102][-4000:]
+    await p.js("(async()=>{const m=await import('/js/FolioEngineM/music.js');const l=window.__folio.lib,t=[...l.tracks.values()].find(t=>t.name==='two.mp3');const f=await (await (await l.root.getDirectoryHandle('Music')).getFileHandle('two.mp3')).getFile();window.__sz=f.size})()")
+    store[102] = store[102][:-4000] + bytes(3000) + sound
+    await hold('two.mp3', 'Edit tags'); await pg.fill('[data-tag="title"]', 'Twice'); await pg.click('[data-tsave]'); await p.wait(1500)
+    p.check(tags('two.mp3', store[102])['title'] == 'Twice' and store[102][-4000:] == sound, 'saved again with an old size in the list: the end of the song is all there', (await p.js('__sz'), len(store[102])))
+    p.check(all(a == b for a, b in froms), 'every write names the size it was worked out for', froms)
     # the open song waits; swiping the bar down closes it, then it is written
     await hold('one.flac', 'Edit tags'); await pg.fill('[data-tag="title"]', 'Later'); await pg.click('[data-tsave]'); await p.wait(1200)
     p.check(tags('a.flac', store[101])['title'] == 'Old', 'the open song is not touched')
@@ -228,7 +239,7 @@ async def test_android(t):
     # permission refused: the change stays in Folio Engine and Settings offers it
     await p.js('__grant=false')
     await hold('three.m4a', 'Edit tags'); await pg.fill('[data-tag="title"]', 'Not allowed'); await pg.click('[data-tsave]'); await p.wait(1200)
-    p.check(tags('b.m4a', store[103])['title'] == 'Old' and 'Folio Engine only' in await p.js("document.querySelector('.toast').textContent"), 'refused: the file stays as it is and a note says so')
+    p.check(tags('b.m4a', store[103])['title'] == 'Old' and 'FolioPlayer only' in await p.js("document.querySelector('.toast').textContent"), 'refused: the file stays as it is and a note says so')
     await p.js("__grant=true;location.hash='#/settings'"); await p.wait(900)
     await p.js("document.querySelector('[data-emodt=library]').click()"); await p.wait(700)
     p.check('1 song' in await p.js("document.querySelector('[data-filing]:not([hidden])')?.textContent||''"), 'Settings lists what is not in the files yet')

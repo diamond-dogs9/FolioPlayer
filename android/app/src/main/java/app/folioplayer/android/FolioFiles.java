@@ -189,6 +189,7 @@ public class FolioFiles extends Plugin {
     private File note(long n) { return new File(dir(), n + ".json"); }
 
     private interface Job { void run() throws Exception; }
+    private static final class Changed extends IOException { Changed() { super("The song changed in the meantime"); } }
     private static final class NoSpace extends IOException { NoSpace() { super("Not enough free space"); } }
 
     private void work(PluginCall call, Job job) {
@@ -200,9 +201,18 @@ public class FolioFiles extends Plugin {
                 call.reject(e.getMessage(), "NO_SPACE", e);
             } catch (Exception e) {
                 drop();
-                call.reject("The song could not be changed", "FAILED", e);
+                call.reject("The song could not be changed", reason(e), e);
             }
         });
+    }
+
+    // A short name for what went wrong, shown in the note: EACCES, EROFS, SecurityException...
+    private static String reason(Throwable e) {
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof Changed) return "CHANGED";
+            if (t instanceof ErrnoException) return OsConstants.errnoName(((ErrnoException) t).errno);
+        }
+        return e.getClass() == IOException.class ? "FAILED" : e.getClass().getSimpleName();
     }
 
     private void drop() {
@@ -217,7 +227,7 @@ public class FolioFiles extends Plugin {
 
     @PluginMethod
     public void begin(PluginCall call) {
-        long n = songId(call), s = Args.num(call, "size", -1);
+        long n = songId(call), s = Args.num(call, "size", -1), from = Args.num(call, "from", -1);
         work(call, () -> {
             drop();
             if (n < 0 || s <= 0 || s > MAX) throw new IOException("bad song");
@@ -225,6 +235,8 @@ public class FolioFiles extends Plugin {
             if (note(n).exists()) throw new IOException("an earlier change is unfinished");   // finish() comes first
             source = getContext().getContentResolver().openFileDescriptor(uri(n), "r");
             if (source == null) throw new IOException("no file");
+            // the change was worked out for a file of exactly this size; for any other it would cut or garble the song
+            if (source.getStatSize() != from) { source.close(); source = null; throw new Changed(); }
             stage = new RandomAccessFile(data(n), "rw");
             stage.setLength(0);
             ranges = new JSONArray();
@@ -286,21 +298,21 @@ public class FolioFiles extends Plugin {
                 out.getFD().sync();
             }
             if (!tmp.renameTo(note(n))) throw new IOException("no journal");
-            JSObject r = apply(n);
+            JSObject r = apply(n, true);
             id = -1;
             call.resolve(r);
         });
     }
 
     // ---------- writing the song from its journal ----------
-    private JSObject apply(long n) throws Exception {
+    private JSObject apply(long n, boolean fresh) throws Exception {
         byte[] j = new byte[(int) note(n).length()];
         try (RandomAccessFile f = new RandomAccessFile(note(n), "r")) { f.readFully(j); }
         JSONObject o = new JSONObject(new String(j, StandardCharsets.UTF_8));
         long total = o.getLong("size");
         JSONArray rs = o.getJSONArray("ranges");
         Uri u = uri(n);
-        try (ParcelFileDescriptor pfd = getContext().getContentResolver().openFileDescriptor(u, "rw");
+        try (ParcelFileDescriptor pfd = openToWrite(u, n, fresh);
              FileInputStream in = new FileInputStream(data(n))) {
             if (pfd == null) throw new IOException("no file");
             FileDescriptor fd = pfd.getFileDescriptor();
@@ -346,6 +358,19 @@ public class FolioFiles extends Plugin {
         note(n).delete();
         data(n).delete();
         return look(u, total);
+    }
+
+    // A new change that cannot even open the song has touched nothing, so its journal goes: kept, it would
+    // block every later change to this song. One from an earlier, cut-off write always stays.
+    private ParcelFileDescriptor openToWrite(Uri u, long n, boolean fresh) throws Exception {
+        try {
+            ParcelFileDescriptor p = getContext().getContentResolver().openFileDescriptor(u, "rw");
+            if (p == null) throw new IOException("no file");
+            return p;
+        } catch (Exception e) {
+            if (fresh) { note(n).delete(); data(n).delete(); }
+            throw e;
+        }
     }
 
     // Android reads the tags again, so other apps see the change too; Folio learns the new size and date
@@ -403,7 +428,11 @@ public class FolioFiles extends Plugin {
     @PluginMethod
     public void finish(PluginCall call) {
         work(call, () -> {
-            for (long n : left()) apply(n);
+            Exception bad = null;
+            for (long n : left()) {
+                try { apply(n, false); } catch (Exception e) { bad = e; }    // one that fails does not hold up the others
+            }
+            if (bad != null) throw bad;
             call.resolve();
         });
     }
