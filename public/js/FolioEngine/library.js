@@ -2,13 +2,15 @@
 import { NATIVE, nativeRoot, NATIVE_ROOT_MARK } from '../FolioEngineM/music.js';
 import { db } from './db.js';
 import { readMeta, isAudio, META_V, REREAD } from './meta.js';
+import { followTags } from './lyrics.js';
 
 const TONES = ['#38383C', '#2D2D30', '#45454A', '#34343A', '#3E3E42', '#2A2A2D', '#4A4A4F', '#323236', '#404044', '#2F2F33'];
 const COVER_NAMES = ['cover', 'folder', 'front', 'album', 'artwork'];
 
 export const lib = {
   tracks: new Map(),   // id -> track
-  edits: new Map(),    // id -> tag changes made in the tag editor
+  edits: new Map(),    // id -> tag changes that are not in the file yet
+  before: new Map(),   // id -> the tags a file had before Folio first changed them
   albums: [],          // sorted list
   albumMap: new Map(), // key -> album
   artists: [],         // [{name, albums}]
@@ -16,7 +18,7 @@ export const lib = {
   rootName: '',
   coverUrls: new Map(),
   memFiles: new Map(), // id -> File (drops without a handle, not persisted)
-  songs: [],           // every visible song, in album order
+  songs: [],           // every visible song, A to Z by title
   folders: [],         // [{ dir, name, parent, tracks }]
   hidden: 0,           // duplicates kept out of sight
   copies: new Map(),   // visible track id -> hidden copies of it
@@ -57,9 +59,9 @@ export function sessionRoot(files) {
 }
 
 // ---------- permissions ----------
-export async function permission(handle, request = false) {
+export async function permission(handle, request = false, mode = 'read') {
   if (!handle?.queryPermission) return 'granted';
-  const opts = { mode: 'read' };
+  const opts = { mode };
   let state = await handle.queryPermission(opts);
   if (state === 'prompt' && request) state = await handle.requestPermission(opts);
   return state;
@@ -67,8 +69,9 @@ export async function permission(handle, request = false) {
 
 // ---------- load cached library ----------
 export async function loadCached() {
-  const [tracks, root, edits] = await Promise.all([db.all('tracks'), db.get('kv', 'root'), db.get('kv', 'tagedits').catch(() => null)]);
+  const [tracks, root, edits, before] = await Promise.all([db.all('tracks'), db.get('kv', 'root'), db.get('kv', 'tagedits').catch(() => null), db.get('kv', 'tagbefore').catch(() => null)]);
   lib.edits = new Map(Object.entries(edits || {}));
+  lib.before = new Map(Object.entries(before || {}));
   lib.root = root?.native ? (NATIVE ? nativeRoot() : null) : root?.session ? null : root || null;
   lib.rootName = root?.name || '';
   lib.needsFolder = !!root?.session; // chosen last session: Firefox needs it chosen again to play
@@ -442,44 +445,128 @@ function tidyTrack(t) {
 }
 
 // ---------- tag edits ----------
-// Changes made in the tag editor are kept by Folio Engine and laid over the file's own tags.
-// The audio files themselves are never rewritten.
+// Changes made in the tag editor are kept by Folio Engine and laid over the file's own tags until they are
+// written into the file (files.js). The tags a file had before its first change are kept too, to go back to.
 export const EDITABLE = ['title', 'artist', 'album', 'albumArtist', 'year', 'track', 'disc'];
-function applyEdit(t) {
-  const e = lib.edits?.get(t.id);
-  if (!e || t.__edited) return;
-  if (!t.__file) Object.defineProperty(t, '__file', { value: Object.fromEntries(EDITABLE.map(k => [k, t[k]])), enumerable: false });
-  Object.assign(t, e);
+const BLANK = { track: 0, disc: 0 };
+const tagOf = (t, k) => t[k] || (BLANK[k] ?? '');
+const keepOwn = t => { if (!t.__file) Object.defineProperty(t, '__file', { value: Object.fromEntries(EDITABLE.map(k => [k, t[k]])), enumerable: false, configurable: true }); };
+function layOver(t, e) {
+  keepOwn(t);
+  for (const k of EDITABLE) if (k in e) t[k] = e[k];
   t.albumKey = albumKeyOf(t);
   Object.defineProperty(t, '__edited', { value: true, enumerable: false, configurable: true });
 }
+function applyEdit(t) {
+  const e = lib.edits?.get(t.id);
+  if (e && !t.__edited) layOver(t, e);
+}
 const saveEdits = () => db.set('kv', 'tagedits', Object.fromEntries(lib.edits));
-// fields: some of EDITABLE; cover: a Blob for the song's album, or null to keep it
+const saveBefore = () => db.set('kv', 'tagbefore', Object.fromEntries(lib.before));
+const COVER_KEY = id => 'tagcover:' + id;
+const cleanTag = (k, v) => (k in BLANK ? parseInt(v) || 0 : String(v ?? '').replace(/[\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 200));
+// fields: some of EDITABLE; cover: a Blob for these songs' album, or null to keep it. Only what is really
+// different is kept, so a field nobody touched is never written into the file.
 export async function saveTagEdit(ids, fields, cover = null) {
+  const pic = cover ? await embedded(cover) : null;
+  const moved = [];
   for (const id of ids) {
     const t = lib.tracks.get(id);
     if (!t) continue;
-    const clean = {};
-    for (const k of EDITABLE) if (k in fields) clean[k] = k === 'track' || k === 'disc' ? (parseInt(fields[k]) || 0) : String(fields[k] ?? '').replace(/[\u0000-\u001f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 200);
-    if (!t.__file) Object.defineProperty(t, '__file', { value: Object.fromEntries(EDITABLE.map(k => [k, t[k]])), enumerable: false });
-    lib.edits.set(id, { ...(lib.edits.get(id) || {}), ...clean });
-    Object.assign(t, clean);
-    t.albumKey = albumKeyOf(t);
-    Object.defineProperty(t, '__edited', { value: true, enumerable: false, configurable: true });
+    const e = { ...(lib.edits.get(id) || {}) }, was = { artist: t.artist, title: t.title, duration: t.duration };
+    let n = 0;
+    for (const k of EDITABLE) if (k in fields) { const v = cleanTag(k, fields[k]); if (v !== tagOf(t, k)) { e[k] = v; n++; } }
+    if (pic) { e.cover = true; n++; await db.set('kv', COVER_KEY(id), pic); }
+    if (!n) continue;
+    lib.edits.set(id, e);
+    layOver(t, e);
+    if (was.artist !== t.artist || was.title !== t.title) moved.push([was, t]);
   }
   await saveEdits();
+  // saved lyrics, their timing and "removed" marks are filed under artist and title: they follow the new ones
+  for (const [was, t] of moved) await followTags(was, t);
   if (cover && ids.length) await saveCovers(new Map([[lib.tracks.get(ids[0]).albumKey, cover]]));
   rebuild();
 }
+// Drop changes that are not in the file yet: the file's own tags show again
 export async function resetTagEdit(ids) {
   for (const id of ids) {
     const t = lib.tracks.get(id);
     lib.edits.delete(id);
-    if (t?.__file) { Object.assign(t, t.__file); t.albumKey = albumKeyOf(t); delete t.__edited; }
+    await db.del('kv', COVER_KEY(id));
+    if (t?.__file) {
+      const was = { artist: t.artist, title: t.title, duration: t.duration };
+      Object.assign(t, t.__file); t.albumKey = albumKeyOf(t); delete t.__edited; delete t.__file;
+      await followTags(was, t);
+    }
   }
   await saveEdits();
   rebuild();
 }
+// A cover as it goes into a file: a JPEG of at most 1000 pixels
+async function embedded(blob) {
+  const bmp = await createImageBitmap(blob);
+  try {
+    const f = Math.min(1, 1000 / Math.max(bmp.width, bmp.height)), w = Math.max(1, Math.round(bmp.width * f)), h = Math.max(1, Math.round(bmp.height * f));
+    const c = new OffscreenCanvas(w, h), g = c.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
+    g.drawImage(bmp, 0, 0, w, h);
+    return { blob: await c.convertToBlob({ type: 'image/jpeg', quality: 0.9 }), width: w, height: h };
+  } finally { bmp.close?.(); }
+}
+export async function tagCover(id) {
+  const c = await db.get('kv', COVER_KEY(id));
+  return c ? { mime: 'image/jpeg', data: new Uint8Array(await c.blob.arrayBuffer()), width: c.width, height: c.height } : null;
+}
+// The changes are in the file now: they stop being an overlay, and the song is known by its new size and
+// date, so the next scan does not read it again. written: the changes that went in.
+export async function settleTrack(t, file, meta, written) {
+  if (!lib.before.has(t.id) && t.__file && EDITABLE.some(k => k in written)) { lib.before.set(t.id, Object.fromEntries(EDITABLE.map(k => [k, t.__file[k] ?? '']))); await saveBefore(); }
+  const now = lib.edits.get(t.id);
+  if (now) {
+    // something changed again while the file was being written: that part stays for the next time
+    const left = Object.fromEntries(Object.entries(now).filter(([k, v]) => written[k] !== v));
+    if (Object.keys(left).length) lib.edits.set(t.id, left);
+    else { lib.edits.delete(t.id); delete t.__edited; delete t.__file; await db.del('kv', COVER_KEY(t.id)); }
+    await saveEdits();
+  }
+  t.size = file.size; t.mtime = file.lastModified;
+  if (meta.lyrics || t.lyricsSrc === 'tags') { t.lyrics = meta.lyrics || ''; t.lyricsSrc = meta.lyrics ? 'tags' : ''; }
+  if (meta.date) t.date = meta.date;
+  await db.set('tracks', t.id, t);
+}
+export async function forgetBefore(id) { lib.before.delete(id); await saveBefore(); }
+
+// ---------- one song's file ----------
+export async function handleOf(t) {
+  if (t.src === 'file') return db.get('kv', t.id);
+  if (t.src !== 'root' || !lib.root) return null;
+  return (await dirFor(t.path.slice(0, -1))).getFileHandle(t.path[t.path.length - 1]);
+}
+export async function forgetTrack(t) {
+  lib.tracks.delete(t.id);
+  lib.edits.delete(t.id); lib.before.delete(t.id);
+  await Promise.all([db.del('tracks', t.id), db.del('kv', COVER_KEY(t.id)), t.src === 'file' ? db.del('kv', t.id) : null, saveEdits(), saveBefore()]);
+  rebuild();
+}
+
+// ---------- alphabetical order ----------
+// Letters first, A to Z, then other scripts, then names that start with a number. Quotes, brackets and
+// other marks in front do not count, and neither does upper case or an accent.
+const collator = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+const sortKeys = new Map();
+const sortKey = name => {
+  let k = sortKeys.get(name);
+  if (!k) {
+    const bare = String(name || '').normalize('NFKC').replace(/^[^\p{L}\p{N}]+/u, '');
+    k = [/^\p{Script=Latin}/u.test(bare) ? 0 : /^\p{L}/u.test(bare) ? 1 : /^\p{N}/u.test(bare) ? 2 : 3, bare || String(name || '')];
+    if (sortKeys.size > 60000) sortKeys.clear();
+    sortKeys.set(name, k);
+  }
+  return k;
+};
+export const byName = (a, b) => { const x = sortKey(a), y = sortKey(b); return x[0] - y[0] || collator.compare(x[1], y[1]); };
 
 export function rebuild() {
   const all = [...lib.tracks.values()];
@@ -532,8 +619,8 @@ export function rebuild() {
       for (const n of splitArtists(t.artist)) credit(n, a, t);
     }
   }
-  lib.artists = [...artists.values()].map(({ seen, ...ar }) => ar).sort((x, y) => x.name.localeCompare(y.name));
-  lib.songs = albums.flatMap(a => a.tracks);
+  lib.artists = [...artists.values()].map(({ seen, ...ar }) => ar).sort((x, y) => byName(x.name, y.name));
+  lib.songs = albums.flatMap(a => a.tracks).sort((x, y) => byName(x.title, y.title) || byName(x.artist, y.artist));
 
   const dirs = new Map();
   for (const t of lib.songs) {

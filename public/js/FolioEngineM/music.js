@@ -171,6 +171,39 @@ export async function nativePeaks(id, count) {
 // What gets saved in IndexedDB instead of the handle (functions cannot be stored)
 export const NATIVE_ROOT_MARK = { native: true, name: ROOT_NAME };
 
+// ---------- changing and deleting songs ----------
+// Only songs the person allowed in Android's own dialog. The new file is described by a Layout
+// (tagwrite.js); the phone copies the unchanged parts itself, so only the new bytes cross over.
+const files = () => window.Capacitor?.Plugins?.FolioFiles;
+const PIECE = 384 * 1024;
+const b64 = b => { let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(s); };
+const noteItem = (id, r) => { const it = lastItems.find(x => String(x.id) === String(id)); if (it && r?.size) { it.size = r.size; it.mtime = r.mtime || it.mtime; } };
+export const phoneFiles = {
+  async allow(ids, request) {
+    if (!files()) return false;
+    const { granted } = await files()[request ? 'request' : 'access']({ ids });
+    return !!granted;
+  },
+  async write(id, lay) {
+    const parts = lay.inPlace ? lay.parts.filter(p => p.bytes) : lay.parts;
+    await files().begin({ id, size: lay.size });
+    for (const p of parts) {
+      if (!p.bytes) { await files().copy({ at: p.at, from: p.from, len: p.len }); continue; }
+      for (let o = 0; o < p.len; o += PIECE) await files().bytes({ at: p.at + o, data: b64(p.bytes.subarray(o, o + PIECE)) });
+    }
+    const r = await files().commit();
+    noteItem(id, r);
+    return r;
+  },
+  async remove(id) {
+    const { removed } = await files().remove({ id });
+    if (removed) lastItems = lastItems.filter(x => String(x.id) !== String(id));
+    return !!removed;
+  },
+  async unfinished() { return (await files()?.unfinished())?.ids || []; },
+  async finish(ids, request) { if (!(await this.allow(ids, request))) return false; await files().finish(); return true; },
+};
+
 // blob: URLs for real files, the media route for phone files
 export const fileUrl = file => file.url || URL.createObjectURL(file);
 export const dropUrl = url => { if (url?.startsWith('blob:')) URL.revokeObjectURL(url); };

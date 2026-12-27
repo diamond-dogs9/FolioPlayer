@@ -297,7 +297,7 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .ihead { display: flex; align-items: center; gap: 1rem; margin-bottom: 0.5rem; }
 .ihead .cover { width: 4.5rem; }
 .ihead h2 { margin: 0 0 0.25rem; font-size: 1.5rem; }
-.irow { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 1rem; padding: 0.75rem 0; border-top: 1px solid var(--line); font-size: 0.875rem; }
+.irow { display: grid; align-items: baseline; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 1rem; padding: 0.75rem 0; border-top: 1px solid var(--line); font-size: 0.875rem; }
 .irow > span:first-child { color: var(--muted); }
 .irow > span:last-child { overflow-wrap: anywhere; }
 .irow .mo { font-size: 0.75rem; }
@@ -309,10 +309,9 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 /* Up next */
 .q { display: flex; flex-direction: column; gap: 0.25rem; max-height: 56vh; overflow-y: auto; margin: 0 -0.5rem; padding: 0 0.5rem; }
 .qi { position: relative; display: flex; align-items: center; gap: 0.25rem; border-radius: var(--r-s); background: var(--raised); }
-.qi.now { margin-bottom: 0.5rem; background: var(--panel-hi); }
+.qi.now { background: var(--panel-hi); }
 .qh { width: 2rem; height: var(--ctl); display: flex; align-items: center; justify-content: center; flex: none; color: var(--muted); cursor: grab; touch-action: none; }
 .qt { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.75rem; min-height: 3.5rem; padding: 0.5rem; border: 0; border-radius: var(--r-s); background: none; color: var(--text); text-align: left; }
-.qi.now .qt { padding-left: 0.75rem; }
 .qt .cover { width: 2.5rem; }
 .qt .tt { min-width: 0; display: flex; flex-direction: column; }
 .qt .tt > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -593,10 +592,11 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .lfind { display: inline-flex; align-items: center; gap: 0.25rem; height: 1.5rem; font-size: 0.75rem; line-height: 1; color: var(--sage); }
 .lfind:hover { color: var(--sage-hi); }
 .lsrc { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 1rem; min-height: 2rem; font-size: 0.75rem; color: var(--muted); }
-.loff { display: inline-flex; align-items: center; gap: 0.25rem; margin-right: -0.5rem; color: var(--muted); }
-.loff .ib { min-width: 2.5rem; height: 2rem; padding: 0 0.5rem; font-size: 0.75rem; color: var(--muted); }
+/* one type for all three pieces, on one line: the minus, the timing and the plus read as one control */
+.loff { display: inline-flex; align-items: center; gap: 0; margin-right: -0.75rem; font-size: 0.75rem; line-height: 1; font-variant-numeric: tabular-nums; color: var(--muted); }
+.loff .ib { min-width: 2.75rem; height: 2rem; padding: 0; justify-content: center; font: inherit; line-height: 1; color: inherit; }
 .loff .ib:hover { color: var(--text); }
-.loff .mo { min-width: 5.5rem; text-align: center; font-size: 0.6875rem; }
+.loff .mo { min-width: 5.75rem; text-align: center; font: inherit; line-height: 1; }
 .lyrics-foot { flex: none; display: flex; align-items: center; gap: 0.5rem; height: 7.5rem; padding: 0 var(--inline) 1.5rem; }
 .lyrics-foot .pp { width: 3.5rem; height: 3.5rem; }
 .lyrics-foot > .ib:first-child { margin-left: -0.6875rem; } /* the shuffle icon sits on the edge, like the artwork above */
@@ -974,7 +974,6 @@ input, textarea { -webkit-user-select: text; user-select: text; -webkit-touch-ca
 .hero { display: flex; align-items: flex-end; gap: 2.5rem; margin-bottom: 2.5rem; }
 .hart { flex: none; width: 15rem; }
 .hart .cover { width: 100%; border-radius: var(--r); }
-.hero.artist .hart .cover { border-radius: 50%; }
 .hinfo { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; }
 .hinfo .back { display: inline-flex; align-items: center; gap: 0.25rem; margin-bottom: 1rem; }
 .hinfo .title { margin: 0 0 0.5rem; max-width: 100%; overflow-wrap: anywhere; }
@@ -1426,3 +1425,32 @@ p, li, .lede, .note, .rnote, .snote, .beta { text-wrap: pretty; }
 .onboard.fsetup .flist { width: min(100%, 32rem); margin: 1.5rem 0 2rem; text-align: left; }
 .onboard.fsetup .sub { margin-bottom: 1.25rem; }
 .onboard.fsetup .sub { max-width: 32rem; }
+
+/* Up next: played songs stay above, dimmed; so do the ones after the next. The one playing and the next are lit */
+.qi { transition: opacity .3s var(--ease); }
+.qi.dim > .qt { opacity: .45; }
+.qi.dim:hover > .qt, .qi.dim:focus-within > .qt { opacity: .85; }
+.qi.past { background: none; }
+.qh.still { cursor: default; }
+
+/* Phones, Settings › Theme › Duration › Normal: a plain bar in the waveform's place, on the same line */
+.sbar { height: 3rem; }
+.sbar .bar { height: 0.25rem; border-radius: 0.125rem; }
+.sbar .knob { opacity: 1; }
+.lyrics-foot .sbar { flex: 1; height: 2.5rem; margin-left: 0.25rem; }
+.stage.immersive .np .sbar { visibility: visible; }
+
+/* deleting a song */
+.cm-row.danger, .cm-row.danger svg { color: var(--danger, #e5484d); }
+.btn.danger { background: var(--danger, #e5484d); border-color: transparent; color: var(--ground); }
+.modal .delpath { margin: 0.5rem 0 1rem; font-size: 0.75rem; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+
+/* no song in the bar: on phones the bar is away, so the page and the notes use its room */
+@media (max-width: 760px) { html.noplay .toast { bottom: calc(var(--tabs) + 1.5rem); } }
+.toast { font-variant-numeric: tabular-nums; }
+
+/* tag search */
+.tbest { margin-left: 0.5rem; font-style: normal; font-size: 0.6875rem; color: var(--sage); }
+.tres .tfrom { color: var(--faint); }
+.tfind { flex-wrap: wrap; }
+.tfind .btn { flex: none; }

@@ -25,8 +25,8 @@ export async function saveLyrics(t, raw, source = 'lrclib', ref = null) {
 export const removeLyrics = t => db.del('lyrics', lyricKey(t));
 
 // ---------- removing lyrics ----------
-// Saved lyrics (found, pasted, imported) are deleted. Lyrics that live in the file or in a .lrc next to it
-// cannot be deleted from here without changing your files, so Folio Engine hides them instead.
+// Saved lyrics (found, pasted, imported) are deleted. Lyrics in the file or in a .lrc next to it
+// are hidden at once; those inside the file are then taken out of it as well (files.js), a .lrc is left alone.
 // Saving new lyrics for the song shows lyrics again.
 let hidden = null;
 const loadHidden = async () => (hidden ||= (await db.get('kv', 'lyricsHidden')) || {});
@@ -38,18 +38,44 @@ export async function dropLyrics(t) {
   const before = { saved: await db.get('lyrics', key), hidden: !!(await loadHidden())[key] };
   if (before.saved) await db.del('lyrics', key);
   // marked even when the file has none, so lyrics that were removed are not found again on their own
-  hidden[key] = { title: t.title, artist: t.artist, inFile: !!t.lyrics, at: Date.now() }; await saveHidden();
+  // lyrics inside the file are taken out of it too (files.js); the text is kept here, so Show again brings it back
+  const own = t.lyrics && t.lyricsSrc === 'tags';
+  hidden[key] = { title: t.title, artist: t.artist, inFile: !!t.lyrics && !own, strip: !!own, raw: own ? t.lyrics : before.saved?.raw, at: Date.now() }; await saveHidden();
   return before;
 }
 export async function undoDrop(t, before) {
   const key = lyricKey(t);
-  if (before.saved) await db.set('lyrics', key, before.saved);
+  // the file may have lost them meanwhile: marked as not in the file, so they go back into it
+  const raw = hidden?.[key]?.strip && !t.lyrics ? hidden[key].raw : '';
+  if (before.saved) await db.set('lyrics', key, { ...before.saved, filed: before.saved.filed && !!t.lyrics });
+  else if (raw) await saveLyrics(t, raw, 'file');
   await loadHidden();
   if (before.hidden) hidden[key] = hidden[key] || { title: t.title, artist: t.artist, at: Date.now() }; else delete hidden[key];
   await saveHidden();
 }
 export async function hiddenList() { return Object.entries(await loadHidden()).map(([key, v]) => ({ key, ...v })); }
-export async function unhide(key) { await loadHidden(); delete hidden[key]; await saveHidden(); }
+export async function unhide(key) {
+  await loadHidden();
+  const h = hidden[key];
+  delete hidden[key];
+  await saveHidden();
+  if (h?.raw && !(await db.get('lyrics', key))) await db.set('lyrics', key, { key, title: h.title, artist: h.artist, duration: +key.split('|').pop() || 0, raw: h.raw, synced: isSynced(h.raw), source: 'file', savedAt: Date.now() });
+}
+// ---------- the file's own lyrics (files.js) ----------
+export async function wantsRemoval(t) { return !!(await loadHidden())[lyricKey(t)]?.strip; }
+export async function markFiled(t) { const s = await savedLyrics(t); if (s) await db.set('lyrics', s.key, { ...s, filed: true }); }
+// A song got a new title or artist: what is kept under the old name moves to the new one
+export async function followTags(was, t) {
+  const a = lyricKey(was), b = lyricKey(t);
+  if (a === b) return;
+  const s = await db.get('lyrics', a);
+  if (s && !(await db.get('lyrics', b))) await db.set('lyrics', b, { ...s, key: b, title: t.title, artist: t.artist });
+  if (s) await db.del('lyrics', a);
+  await loadHidden();
+  if (hidden[a]) { hidden[b] = { ...hidden[a], title: t.title, artist: t.artist }; delete hidden[a]; await saveHidden(); }
+  const o = await loadOffsets();
+  if (o[a]) { o[b] = o[a]; delete o[a]; await db.set('kv', 'lyricOffsets', o); }
+}
 export const allSaved = () => db.all('lyrics');
 export const deleteSaved = key => db.del('lyrics', key);
 // Remove saved lyrics from the list in Settings: deleted, and the song is not looked up again on its own
@@ -80,7 +106,8 @@ export async function resolveLyrics(t) {
   // lyrics you saved (found, pasted or loaded) are your choice, so they win over the file's own;
   // otherwise synced lyrics win over plain ones
   const off = !saved && (await isHidden(t));
-  const pick = saved ? { raw: saved.raw, source: 'saved', from: saved.source }
+  // lyrics that are in the file by now are read from it, so a later change in another app shows here too
+  const pick = saved && !(saved.filed && t.lyrics && t.lyricsSrc === 'tags') ? { raw: saved.raw, source: 'saved', from: saved.source }
     : off ? null : file;
   if (!pick) return { lyrics: null, source: null, saved: null, hidden: !!off };
   return { lyrics: parseLyrics(pick.raw), source: pick.source, from: pick.from, synced: isSynced(pick.raw), saved };

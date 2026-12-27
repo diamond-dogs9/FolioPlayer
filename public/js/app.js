@@ -1,16 +1,17 @@
 import { loadTheme, switchTheme, applyTheme, appTheme, onSite, SITE_THEME, colorsOf, contrast, fromAccent, MAX_CUSTOM, BASE } from './theme.js'; // first: the theme is set before anything is drawn
 import { db } from './FolioEngine/db.js';
-import { lib, forgetCover, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, folderMode, sessionRoot, rebuild, search, searchAll, setSearchRomanizer, saveTagEdit, resetTagEdit, EDITABLE, splitArtists } from './FolioEngine/library.js';
+import { lib, forgetCover, loadCached, setRoot, scanRoot, addFiles, coverUrl, permission, stats, supportsFolders, folderMode, sessionRoot, rebuild, search, searchAll, setSearchRomanizer, saveTagEdit, resetTagEdit, forgetBefore, byName, EDITABLE, splitArtists } from './FolioEngine/library.js';
 import { artistInfo, cachedArtist, setArtistPhoto, findRecordings, releaseCover } from './FolioEngine/online.js';
 import { tokenize, wordTimes, wordState } from './FolioEngine/karaoke.js';
 import * as listens from './FolioEngine/history.js';
 import { TARGETS, supported, base, quickSource, sourceOf, pairState, songState, prepareSong, translate, download as downloadPair } from './FolioEngine/translate.js';
-import { player, play, toggle, next, prev, seek, playAlbum, playQueue, restore, setFades, setOption, addToQueue, playNext, removeAt, moveItem, jumpTo, clearUpNext, setShuffle, setRepeat } from './FolioEngine/player.js';
+import { closeSong, reopen, refreshInfo, dropFromQueue, upNextIndex, player, play, toggle, next, prev, seek, playAlbum, playQueue, restore, setFades, setOption, addToQueue, playNext, removeAt, moveItem, jumpTo, clearUpNext, setShuffle, setRepeat } from './FolioEngine/player.js';
 import { parseLyrics, isAudio } from './FolioEngine/meta.js';
 import { sfx, setSoundsEnabled, setTouchFeedback } from './sounds.js';
 import { icon } from './icons.js';
 import { loudness, cachedLoudness, shape } from './FolioEngine/peaks.js';
 import { lyricLang, romanize, romanizeText, loadTokenizer, dictionaryCached, dictionaryLoaded, LANGS, PACKS, langLabel, packOnDevice, downloadPack, removePack, openPinyinIfPresent, NeedsPack } from './FolioEngine/romaji.js';
+import * as files from './FolioEngine/files.js';
 import { dropLyrics, undoDrop, hiddenList, unhide, allSaved, dropByKey } from './FolioEngine/lyrics.js';
 import { resolveLyrics, saveLyrics, removeLyrics, findOnline, getExact, preview, savedCount, exportLyrics, importLyrics, getOffset, setOffset } from './FolioEngine/lyrics.js';
 import { LIMITS, PlaylistError, playlists, createPlaylist, renamePlaylist, addToPlaylist, removeFromPlaylist, movePlaylistItem, deletePlaylist, setPlaylistImage, clearPlaylistImage, playlistImageUrl, playlistImageNow } from './FolioEngine/playlists.js';
@@ -76,7 +77,7 @@ applyUiSize();
 
 const settings = { sounds: true, fades: true, gapless: true, replaygain: true, drop: true, dedupe: true, autoLyrics: false, termsAccepted: false,
   artistInfo: true, translate: false, latin: true, translateTo: (navigator.language || '').toLowerCase().startsWith('id') ? 'id' : 'en', immersive: false, imLyrics: false,
-  audio: null, concertLast: 'hall', haptics: true, awake: false, navBar: null };
+  audio: null, concertLast: 'hall', haptics: true, awake: false, navBar: null, duration: 'wave' };
 // Android: every interface sound can also be felt; a press is a light tap, a hold a firmer one
 const FEEL = { tap: 'tap', nav: 'tap', skip: 'tap', open: 'tap', close: 'tap', soft: 'tap', toggle: 'confirm', play: 'confirm', done: 'confirm', chime: 'confirm', error: 'reject' };
 const feel = kind => { if (NATIVE && settings.haptics !== false) touchFeedback(kind); };
@@ -378,30 +379,44 @@ function hydrateCovers(root = document) {
 }
 
 // ---------- toast ----------
-let toastEl = null;
-// A new note waits until the one showing has been up long enough to read (half its time, at least
-// 2.5 s), then takes its place. Notes in a row are shown one after another, none lost.
-let toastShown = 0, toastNeed = 0, toastQueue = [], toastTimer = 0;
-function toast(msg, action, fn) {
-  const wait = toastEl?.isConnected ? toastShown + toastNeed - performance.now() : 0;
-  if (wait > 0) {
-    toastQueue.push([msg, action, fn]);
-    if (!toastTimer) toastTimer = setTimeout(() => { toastTimer = 0; const next = toastQueue.shift(); if (next) { toastEl?.remove(); toastEl = null; toast(...next); } }, wait);
-    return;
+// One note at a time. An answer to something just pressed (Repeat, Shuffle, "ImConcert on"…) takes the place of
+// whatever is showing at once, in the same box, so the note always says what is true now. News from the
+// background ({ wait: true }: a language downloading, say) waits for a free moment instead, and when a
+// press cuts it short before it could be read, it comes back afterwards.
+let toastNow = null, toastTimer = 0, toastCount = 0;
+const toastQueue = [];
+function toast(msg, action, fn, { wait = false } = {}) {
+  const note = { msg, action, fn, wait };
+  const cur = toastNow;
+  if (wait && cur) {
+    const need = cur.at + (cur.wait ? cur.life / 2 : cur.life) - performance.now();
+    if (need > 0 || toastQueue.length) { toastQueue.push(note); if (cur.wait) { clearTimeout(toastTimer); toastTimer = setTimeout(nextToast, Math.max(0, need)); } return; }
   }
-  toastEl?.remove();
-  const el = document.createElement('div');
+  if (cur?.wait && !wait && performance.now() - cur.at < Math.min(2500, cur.life / 2)) toastQueue.unshift({ msg: cur.msg, action: cur.action, fn: cur.fn, wait: true });
+  showToast(note);
+}
+function nextToast() { const n = toastQueue.shift(); if (n) showToast(n); else hideToast(); }
+function hideToast() {
+  const el = toastNow?.el;
+  toastNow = null;
+  clearTimeout(toastTimer);
+  if (el) gsap.to(el, { autoAlpha: 0, y: 8, duration: 0.3, ease: 'drift', overwrite: true, onComplete: () => el.remove() });
+}
+function showToast(n) {
+  toastCount++;
+  clearTimeout(toastTimer);
+  const old = toastNow?.el.isConnected ? toastNow.el : null;
+  const el = old || document.createElement('div');
   el.className = 'toast';
-  el.innerHTML = `<span>${esc(msg)}</span>${action ? `<button>${esc(action)}</button>` : ''}`;
-  const hide = () => gsap.to(el, { autoAlpha: 0, y: 8, duration: 0.4, ease: 'drift', onComplete: () => el.remove() });
-  if (action) el.querySelector('button').onclick = () => { sfx('tap'); fn?.(); hide(); };
-  document.body.appendChild(el);
-  toastEl = el;
-  gsap.fromTo(el, { autoAlpha: 0, y: 12 }, { autoAlpha: 1, y: 0, duration: 0.6 });
-  // long notes stay longer, so they can be read to the end (about 60 ms a letter, 3.8 to 11 s)
-  const life = Math.max(action ? 7000 : 3800, Math.min(11000, msg.length * 60));
-  toastShown = performance.now(); toastNeed = Math.max(2500, life / 2);
-  setTimeout(() => { hide(); if (toastQueue.length && !toastTimer) { const next = toastQueue.shift(); setTimeout(() => toast(...next), 450); } }, life);
+  el.setAttribute('role', 'status');
+  el.innerHTML = `<span>${esc(n.msg)}</span>${n.action ? `<button>${esc(n.action)}</button>` : ''}`;
+  if (n.action) el.querySelector('button').onclick = () => { sfx('tap'); hideToast(); n.fn?.(); };
+  if (old) gsap.set(el, { autoAlpha: 1, y: 0, overwrite: true });           // already there: only the words change, at once
+  else { document.body.appendChild(el); gsap.fromTo(el, { autoAlpha: 0, y: 10 }, { autoAlpha: 1, y: 0, duration: 0.22, ease: 'power2.out' }); }
+  // long notes stay longer, so they can be read to the end; a word or two after a press goes sooner
+  const life = Math.max(n.action ? 6000 : n.wait ? 3800 : 2000, Math.min(11000, n.msg.length * 60));
+  toastNow = { ...n, el, life, at: performance.now() };
+  toastTimer = setTimeout(nextToast, toastQueue.length ? life / 2 : life);
 }
 
 // ---------- what's new ----------
@@ -627,13 +642,13 @@ function renderLanding() {
 // =====================================================================
 // Terms of Service (full-screen layer)
 // =====================================================================
-// Written as ordinary terms, in plain sentences. Last changed with v2.1.0.
-const TERMS_UPDATED = '12 December 2026';
+// Written as ordinary terms, in plain sentences. Last changed with v3.1.0.
+const TERMS_UPDATED = '27 December 2026';
 const TERMS = [
   ['Why this exists', 'FolioPlayer started because I did not like how Windows Media Player looks on Windows 10 and 11. My music deserved a calmer place than that, so I made one. It is a personal project: free, with no ads, no accounts and no tracking, and it is not a company or a product for sale. It will stay that way unless something outside my control forces a change, and if that ever happens you will hear it here first.'],
   ['How it was made', 'To be honest about it: FolioPlayer is vibe coded. An AI, Claude, wrote nearly all of the code. I decided what it should do, how it should look and feel, and what to leave out, and I tried every version before it went out. So the taste and the decisions are a person’s, and most of the typing was done by a machine. If something behaves oddly, that is part of the story, and reports are welcome.'],
-  ['Your music and your data', 'Your files never leave your device. FolioPlayer has no server to send them to. Your library, lyrics, tag changes and listening history are kept in your browser on this computer, and you can clear them in Settings at any time. The only things that go over the internet are the ones you can see happening: a song’s title, artist and length when lyrics are looked up, and an artist’s name when their page fetches a photo and introduction. You can turn both off.'],
-  ['Your files stay as they are', 'FolioPlayer reads your music and never writes to it. Tags you edit and lyrics you remove are remembered by FolioPlayer, not written into the files. Still, keep a backup of music you care about. That is good advice for any software, including this one.'],
+  ['Your music and your data', 'Your files never leave your device. FolioPlayer has no server to send them to. Your library, playlists and listening history are kept on this device, and you can clear them in Settings at any time. The only things that go over the internet are the ones you can see happening: a song’s title, artist and length when lyrics or tags are looked up, and an artist’s name when their page fetches a photo and introduction.'],
+  ['When your files change', 'FolioPlayer changes a music file only when you ask it to: when you save tags or lyrics, remove lyrics, or delete a song. Your browser or your phone asks for your permission first. Only the tags are written; the sound itself is copied as it is and never re-encoded. Deleting a song deletes its file for good. Keep a backup of music you care about. That is good advice for any software, including this one.'],
   ['No promises', 'FolioPlayer is offered as it is, with no warranty of any kind. It works well on the computers I tested it on, and yours may surprise us both. Things can break, features can change, and an update can arrive without much warning. Use it because you enjoy it, not because you depend on it.'],
   ['Browsers', 'It runs best in Microsoft Edge and Google Chrome, and it also runs in Firefox with a few limits, listed on the download page and in Settings. Other browsers are on their own.'],
   ['Changes to these terms', 'These terms may change as FolioPlayer does. When they do, the date below changes too, and they will stay this short and this plain.'],
@@ -798,6 +813,7 @@ const hashParts = () => location.hash.replace(/^#\/?/, '').split('/');
 const route = () => { const v = hashParts()[0]; return VIEWS.includes(v) ? v : 'home'; };
 const routeId = () => { try { return decodeURIComponent(hashParts()[1] || ''); } catch { return ''; } };
 
+const idleNow = () => `${cover(null)}<div class="txt"><div class="t">Nothing playing</div><div class="a">Pick a song</div></div>`;
 let shellReady = false;
 function renderShell() {
   shellReady = true;
@@ -816,7 +832,7 @@ function renderShell() {
       <main class="main"></main>
     </div>
     <footer class="dock idle">
-      <button class="now" aria-label="Open now playing">${cover(null)}<div class="txt"><div class="t">Nothing playing</div><div class="a">Pick a song</div></div></button>
+      <button class="now" aria-label="Open now playing">${idleNow()}</button>
       <div class="ctrls">
         ${modeHTML('p', 'shuffle')}
         <button class="ib" data-p="prev" aria-label="Previous">${icon.prev()}</button>
@@ -888,7 +904,7 @@ async function refreshFolder(manual = false) {
   lastScanAt = Date.now();
   await backgroundScan(false, !manual);
   const added = lib.songs.filter(t => !before.has(t.id)).length;
-  if (added) { sfx('done'); toast(`${plural(added, 'new song')} in ${lib.rootName}`); }
+  if (added) { sfx('done'); toast(`${plural(added, 'new song')} in ${lib.rootName}`, null, null, { wait: true }); }
   else if (manual) toast(`${lib.rootName} is up to date`);
 }
 // Android: MediaStore says when music is added or removed, and coming back to Folio checks a small
@@ -1045,6 +1061,13 @@ function mountView(main, r) {
 
 // ---------- Folio Engine in Settings ----------
 async function refreshEngineRows() {
+  const f = $('[data-filing]');
+  if (f) {
+    const n = (await files.waiting()).length;
+    f.hidden = !n;
+    $('[data-filingcount]', f).textContent = `${plural(n, 'song')} with tags or lyrics that only FolioPlayer knows. ${NATIVE ? 'Android asks you once for all of them' : 'Your browser asks before it lets FolioPlayer change files'}`;
+    const tc = $('[data-tagcount]'); if (tc) tc.textContent = tagCount();
+  }
   const c = $('[data-savedcount]');
   if (c) { const n = await savedCount(); c.textContent = n ? `${plural(n, 'song')} saved on this device` : 'None yet. Find lyrics saves them here'; }
   const h = $('[data-hiddencount]');
@@ -1227,7 +1250,7 @@ function viewLibrary() {
 
 function viewAlbums() {
   if (!lib.albums.length) return `${head('Albums')}${emptyLibrary()}`;
-  const albums = lib.albums.slice().sort((x, y) => x.title.localeCompare(y.title));
+  const albums = lib.albums.slice().sort((x, y) => byName(x.title, y.title) || byName(x.artist, y.artist));
   return `${head('Albums')}${albums.map(a => {
     const g = addList(a.tracks, { type: 'album', key: a.key });
     const head = `${cover(a)}<div class="gt"><div class="s t">${esc(a.title)}</div><div class="m num">${esc(a.artist)}${a.year ? ' · ' + esc(a.year) : ''} · ${plural(a.tracks.length, 'track')} · ${mins(a.duration)} min${res(a) ? ' · ' + res(a) : ''}</div></div>`;
@@ -1510,6 +1533,7 @@ function artistPhotoHTML(ar, info) {
     if (!u || u.blob !== blob) { if (u) URL.revokeObjectURL(u.url); u = { blob, url: URL.createObjectURL(blob) }; artistPhotoUrls.set(ar.name, u); }
     return `<div class="cover plc"><img src="${esc(u.url)}" alt="" class="ready now"></div>`;
   }
+  if (info?.photoUrl) return `<div class="cover plc"><img src="${esc(info.photoUrl)}" alt="" class="ready now" referrerpolicy="no-referrer" data-aimg></div>`;
   return ar.albums.length >= 4 ? `<div class="cover plc mosaic">${ar.albums.slice(0, 4).map(a => cover(a)).join('')}</div>` : cover(ar.albums[0]);
 }
 function viewArtist(name) {
@@ -1549,6 +1573,13 @@ async function fillArtist(name) {
     if (!photo || !desc || !about) return;
     const swap = (el, html) => gsap.to(el, { autoAlpha: 0, duration: 0.2, ease: 'drift', onComplete: () => { el.innerHTML = html; hydrateCovers(el); gsap.to(el, { autoAlpha: 1, duration: 0.5, ease: 'power2.out' }); } });
     if (info?.ownPhoto || info?.photo) swap(photo, artistPhotoHTML(ar, info));
+    else if (info?.photoUrl) {
+      // shown only once it has really arrived; offline the album covers simply stay
+      const img = new Image();
+      img.referrerPolicy = 'no-referrer';
+      img.onload = () => { if (photo.isConnected && viewRoute === 'artist' && viewId === name) swap(photo, artistPhotoHTML(ar, info)); };
+      img.src = info.photoUrl;
+    }
     swap(desc, info?.found && info.description ? `<span>${esc(info.description[0].toUpperCase() + info.description.slice(1))}</span>` : '');
     if (info?.found) {
       const paras = info.extract.split(/\n+/).slice(0, 2).map(p => `<p>${esc(p)}</p>`).join('');
@@ -1556,11 +1587,11 @@ async function fillArtist(name) {
     } else gsap.to(about, { autoAlpha: 0, height: 0, marginBottom: 0, duration: 0.4, ease: 'drift', onComplete: () => { about.innerHTML = ''; about.style.display = 'none'; } });
   };
   const cached = await cachedArtist(name).catch(() => null);
-  if (cached?.ownPhoto || cached?.photo) show(cached);
+  if (cached?.ownPhoto || cached?.photo || cached?.photoUrl) show(cached);
   if (!settings.artistInfo) { if (cached) show(cached); return; }
   // placeholders are not people: nothing to look up
   if (/^(unknown artist|various artists)$/i.test(name)) { show(null); return; }
-  try { show(await artistInfo(name)); } catch { show(cached); }
+  try { const info = await artistInfo(name, { albums: ar.albums.map(a => a.title) }); if (info?.at !== cached?.at || !cached) show(info); } catch { if (!cached) show(null); }
 }
 
 // Folders on the phone as an expandable tree. Leaving a folder out leaves out everything inside it.
@@ -1644,18 +1675,20 @@ function viewSettings(sub) {
       <div class="set"><div class="grow"><div class="t">Find lyrics automatically</div><div class="m">Songs without lyrics are looked up when you open Lyrics</div></div>${toggleBtn('autoLyrics', settings.autoLyrics)}</div>
       <div class="set"><div class="grow"><div class="t">Translate</div><div class="m">${supported() ? 'Lyrics in English or Indonesian, and other scripts in Latin letters, made on this device. In Lyrics, press Translate to start and hold it to turn it off' : FIREFOX ? 'Firefox has no translator, so Translate shows other scripts in Latin letters only. Use Edge or Chrome for translation' : 'Translation needs Edge 148 or Chrome 138 or newer. Latin letters work everywhere'}</div></div>${toggleBtn('translate', settings.translate)}</div>
       <a class="set link" href="#/settings/language"><div class="grow"><div class="t">Dictionaries</div><div class="m">${langCount} languages · ${waiting.length ? `${waiting.join(', ')} not downloaded` : 'all on this device'}</div></div><span class="go">Manage${icon.left(16)}</span></a>`,
-      'Lyrics come from the file first, then a .lrc file beside it, then Folio Engine, then the internet when allowed. Synced lyrics win over plain ones.')}
+      'Lyrics you save go into the song’s own file, and lyrics come from there first, then from a .lrc file beside it, then from the internet when allowed.')}
     ${sgroup('Theme', `
       ${themeRow()}
       <div class="set"><div class="grow"><div class="t">Size</div><div class="m">Text and controls scale together</div></div>
-        <div class="seg" role="group" aria-label="Interface size">${Object.keys(UI_SIZES).map(k => `<button class="${uiSize() === k ? 'on' : ''}" data-size="${k}" aria-pressed="${uiSize() === k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div></div>`)}
+        <div class="seg" role="group" aria-label="Interface size">${Object.keys(UI_SIZES).map(k => `<button class="${uiSize() === k ? 'on' : ''}" data-size="${k}" aria-pressed="${uiSize() === k}">${k[0].toUpperCase() + k.slice(1)}</button>`).join('')}</div></div>
+      ${NATIVE ? `<div class="set"><div class="grow"><div class="t">Duration</div><div class="m">How the length of a song is drawn in Now Playing and Lyrics</div></div>
+        <div class="seg" role="group" aria-label="Duration">${[['wave', 'Waveform'], ['bar', 'Normal']].map(([k, l]) => `<button class="${settings.duration === k ? 'on' : ''}" data-dur="${k}" aria-pressed="${settings.duration === k}">${l}</button>`).join('')}</div></div>` : ''}`)}
     ${sgroup('Other', `
       ${NATIVE ? `<div class="set"><div class="grow"><div class="t">Vibration</div><div class="m">A light tap when you press, a firmer one when you hold</div></div>${toggleBtn('haptics', settings.haptics !== false)}</div>` : ''}
       ${navBarRow()}
       <div class="set"><div class="grow"><div class="t">Interface sounds</div><div class="m">Soft taps and chimes</div></div>${toggleBtn('sounds', settings.sounds)}</div>
       ${NATIVE ? frameMeterRow() + storageRow() : ''}`,
       `${NATIVE ? 'Vibration, ' : ''}the menu bar at the bottom${NATIVE ? '' : ' of small windows'}, and interface sounds`)}
-    ${sgroup('Folio Engine', engineModules(), 'Everything here stays on this device. Your music files are never changed.')}
+    ${sgroup('Folio Engine', engineModules(), 'Everything here stays on this device. Your music files change only when you save tags or lyrics, or delete a song.')}
     ${sgroup('About', `
       <div class="set"><div class="grow"><div class="t">Version ${esc(VERSION)}</div><div class="m">${NATIVE ? 'New versions come as an APK on GitHub' : 'Updates arrive on their own'} · <span class="mo">${esc(String(self.FOLIO_BUILD || 'dev'))}</span></div></div><button class="btn ghost sm" data-set="whatsnew">What's new</button></div>
       <div class="set"><div class="grow"><div class="t">Browsers</div><div class="m">${FIREFOX ? 'You are on Firefox: a few things work differently' : 'Edge, Chrome and Firefox, and what each can do'}</div></div><button class="btn ghost sm" data-set="browsers">See</button></div>
@@ -1836,6 +1869,8 @@ document.addEventListener('contextmenu', e => {
     { label: 'Add to playlist…', icon: icon.pladd(16), run: () => openPlaylistPicker([t.id]) },
     { label: 'Edit tags…', icon: icon.edit(16), run: () => openTagEditor([t.id]) },
     { label: 'Song info', icon: icon.info(16), run: () => openInfo(t) },
+    '-',
+    { label: 'Close song', icon: icon.x(16), run: closePlaying },
   ]);
 });
 
@@ -1906,6 +1941,14 @@ document.addEventListener('click', async e => {
   }
   const sa = t.closest('[data-startalbum]');
   if (sa) { const a = lib.albumMap.get(sa.dataset.startalbum); if (a) { sfx('play'); playAlbum(a, 0); } return; }
+  const du = t.closest('[data-dur]');
+  if (du) {
+    sfx('toggle');
+    settings.duration = du.dataset.dur;
+    saveSettings();
+    $$('[data-dur]').forEach(b => { b.classList.toggle('on', b === du); b.setAttribute('aria-pressed', String(b === du)); });
+    return;
+  }
   const sz = t.closest('[data-size]');
   if (sz) {
     sfx('toggle');
@@ -2002,6 +2045,8 @@ document.addEventListener('click', async e => {
   if (t.closest('[data-aphotoset]')) { openArtistPhoto(viewId); return; }
   const et = t.closest('[data-edittags]');
   if (et && viewRoute === 'album') { const a = lib.albumMap.get(viewId); if (a) openTagEditor(a.tracks.map(x => x.id)); return; }
+  const wa = t.closest('[data-writeall]');
+  if (wa) { sfx('tap'); writeWaiting(wa); return; }
   const eng = t.closest('[data-eng]');
   if (eng) { sfx('tap'); openEngineList(eng.dataset.eng); return; }
   const em = t.closest('[data-emodt]');
@@ -2228,7 +2273,7 @@ function openMenu(x, y, items, after, { sticky = false } = {}) {
   el.className = 'cmenu';
   el.setAttribute('role', 'menu');
   el.innerHTML = items.map((it, i) => it === '-' ? '<div class="cm-sep" role="separator"></div>'
-    : `<button class="cm-row" role="menuitem" data-cm="${i}">${it.icon || '<span class="cm-i"></span>'}<span>${esc(it.label)}</span></button>`).join('');
+    : `<button class="cm-row${it.danger ? ' danger' : ''}" role="menuitem" data-cm="${i}">${it.icon || '<span class="cm-i"></span>'}<span>${esc(it.label)}</span></button>`).join('');
   document.body.appendChild(el);
   // Where it goes: next to what was pressed (below it, else above it), never over the status bar, the
   // gesture bar or a search box at the top, and placed again if the screen changes size (the keyboard
@@ -2322,6 +2367,7 @@ function openItemMenu(it, x, y, after, { leaving = false } = {}) {
     for (const n of list) items.push({ label: list.length > 1 ? `Go to ${n}` : 'Go to artist', icon: icon.artists(16), run: go(() => goToGroup('artists', artistOf(n)?.name || n, t.id)) });
     items.push({ label: 'Edit tags…', icon: icon.edit(16), run: () => openTagEditor([t.id]) });
     items.push({ label: 'Song info', icon: icon.info(16), run: () => openInfo(t) });
+    if (!files.cannot(t) || files.cannot(t) === 'format') { items.push('-'); items.push({ label: 'Delete song…', icon: icon.trash(16), danger: true, run: () => askDelete(t, leaving) }); }
   } else {
     const isAlbum = it.kind === 'album';
     const tracks = isAlbum ? it.a.tracks : it.a.tracks || it.a.albums.flatMap(al => al.tracks);
@@ -2334,6 +2380,38 @@ function openItemMenu(it, x, y, after, { leaving = false } = {}) {
     items.push({ label: isAlbum ? 'Go to album' : 'Go to artist', icon: icon[isAlbum ? 'albums' : 'artists'](16), run: () => goToGroup(isAlbum ? 'albums' : 'artists', isAlbum ? it.a.key : it.a.name) });
   }
   openMenu(x, y, items, after);
+}
+
+// Delete a song: its file, for good. Not the song in the bar; that one is changed or closed first.
+function askDelete(t, leaving = false) {
+  if (player.current()?.id === t.id) {
+    toast(isMobile.matches ? 'This song is playing. Change the song, or swipe the bar down to close it, then delete it' : 'This song is playing. Change the song, or close it (right-click the bar), then delete it');
+    return;
+  }
+  const copies = (lib.copies.get(t.id) || []).length;
+  const { el, close } = panel(`<div class="eyebrow">Delete song</div><h2 class="s">${esc(t.title)}</h2>
+    <p class="m">${esc(t.artist)} · ${esc(t.album)}</p>
+    <p class="m delpath mo">${esc((t.path || [t.name]).join('/'))}</p>
+    <p class="m">The file is deleted from this ${NATIVE ? 'phone' : 'computer'} for good${NATIVE ? '' : ' and does not go to the Recycle Bin'}. This cannot be undone.${copies ? ` You have ${copies === 1 ? 'one more copy' : `${copies} more copies`} of this song, which ${copies === 1 ? 'stays' : 'stay'}.` : ''}</p>
+    <div class="foot"><span class="sp"></span><button class="textlink" data-close>Cancel</button><button class="btn sm danger" data-del>Delete</button></div>`, 'plpanel');
+  $('[data-del]', el).onclick = async e => {
+    const b = e.currentTarget;
+    b.disabled = true;
+    let r;
+    try { r = await files.deleteSong(t); } catch (err) { console.warn('[delete]', err); r = 'failed'; }
+    if (r === 'cancelled') { b.disabled = false; return; }
+    if (r === 'done') {
+      dropFromQueue(t.id);
+      sfx('done');
+      if (leaving) requestClose(2); else close();
+      refreshView(); renderMeta();
+      toast(`Deleted ${t.title}`);
+      return;
+    }
+    close();
+    sfx('error');
+    toast(r === 'playing' ? 'The player is about to play this song. Try again after the next song' : r === 'access' ? 'FolioPlayer cannot delete this file from here' : 'The file could not be deleted');
+  };
 }
 
 // Open an album's or an artist's page, and point out one song on it when one is given
@@ -2427,12 +2505,35 @@ function bindDock() {
   // finger and fades; a little way up it is gone and Now Playing appears where the finger is, its lower
   // edge fading into the page, and rises with it. Let go past a third of the screen, or flick, and it
   // settles full screen. Let go before it appears, or while pulling back down, and the bar comes back.
+  // Pull it down instead and the song is closed: the bar sinks with the finger and the music stops.
+  let down = false;
   drag($('.dock .now'), {
     filter: () => isMobile.matches && !!player.current() && !stage && !concertUI,
-    onStart: axis => axis === 'y',
-    onMove: (dx, dy) => pullStage(Math.max(0, -dy)),
-    onEnd: (dx, dy, axis, vx, vy) => pullEnd(Math.max(0, -dy), vy, axis === 'cancel'),
+    onStart: axis => { down = false; return axis === 'y'; },
+    onMove: (dx, dy) => {
+      if (!scene.el && (dy > 0 || down)) { down = dy > 0; if (scene.p) sceneAt(null, 0); gsap.set(dock, { y: Math.max(0, dy) * 0.8, autoAlpha: 1 - Math.min(0.75, Math.max(0, dy) / 90) }); if (down) return; }
+      pullStage(Math.max(0, -dy));
+    },
+    onEnd: (dx, dy, axis, vx, vy) => {
+      if (down) {
+        down = false;
+        if (axis !== 'cancel' && (dy > 36 || vy > 500)) { closePlaying(); return; }
+        gsap.to(dock, { y: 0, autoAlpha: 1, duration: 0.35, ease: 'cozy' });
+        return;
+      }
+      pullEnd(Math.max(0, -dy), vy, axis === 'cancel');
+    },
   });
+}
+// Close the song: the bar goes, the music stops, the queue is empty. Undo brings all of it back.
+async function closePlaying() {
+  const dock = $('.dock');
+  if (!player.current()) return;
+  sfx('close');
+  if (isMobile.matches) await gsap.to(dock, { y: (dock.offsetHeight || 64) + 24, autoAlpha: 0, duration: 0.24, ease: 'drift', overwrite: true });
+  const was = await closeSong();
+  gsap.set(dock, { clearProps: 'transform,opacity,visibility' });
+  if (was) toast('Song closed', 'Undo', () => reopen(was));
 }
 
 // one press animation, scaled from the centre, and the button's own transform is cleared after
@@ -2478,7 +2579,13 @@ async function updateDock(first = false) {
   syncPP();
   const t = player.current();
   dock.classList.toggle('idle', !t);
-  if (!t || t.id === lastTrackId) return;
+  document.documentElement.classList.toggle('noplay', !t);
+  if (!t) {
+    // closed: nothing of the last song stays behind on computers, where the bar itself remains
+    if (lastTrackId) { lastTrackId = null; $('.now', dock).innerHTML = idleNow(); $('.fmt', dock).hidden = true; $('.dur', dock).textContent = $('.cur', dock).textContent = '0:00'; setBar($('.seek .bar i', dock), $('.seek .knob', dock), 0); }
+    return;
+  }
+  if (t.id === lastTrackId) return;
   lastTrackId = t.id;
   const a = lib.albumMap.get(t.albumKey);
   const now = $('.now', dock);
@@ -2495,9 +2602,11 @@ async function updateDock(first = false) {
     if (c.dataset.key) loadCover(c);
   };
   if (first) { swap(); kick(); return; }
-  await gsap.to([txt, $('.cover', now)], { autoAlpha: 0, y: -6, duration: 0.28, ease: 'drift' });
+  // the last song fades out and the new one fades in; skipping quickly, only the newest one is filled in
+  await gsap.to([txt, $('.cover', now)], { autoAlpha: 0, duration: 0.16, ease: 'power2.out', overwrite: true });
+  if (lastTrackId !== t.id) return;
   swap();
-  gsap.fromTo([txt, $('.cover', now)], { autoAlpha: 0, y: 8 }, { autoAlpha: 1, y: 0, duration: 0.8, stagger: 0.05 });
+  gsap.fromTo([txt, $('.cover', now)], { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.32, ease: 'power2.out', overwrite: true });
   kick();
 }
 
@@ -2530,7 +2639,7 @@ function nextChangeIn() {
   if (concertUI) bars.push(widthOf($('.cbar .seek .bar', concertUI.el)));
   else if (!stage) bars.push(widthOf(dockEl('fill', '.dock .seek .bar i')?.parentElement), innerWidth);
   for (const w of bars) if (w) next = Math.min(next, d / (w * 2));
-  if (stage && !concertUI) { const n = $('.wave', stage.el)?.children.length; if (n) next = Math.min(next, d / n); }
+  if (stage && !concertUI) { const n = $('.wave', stage.el)?.children.length; if (n) next = Math.min(next, d / n); const b = $('.sbar .bar', stage.el); if (b && widthOf(b)) next = Math.min(next, d / (widthOf(b) * 2)); }
   if (lyricsShown() && lyr.lyrics?.synced) {
     const lines = lyr.lyrics.lines, at = t - (lyr.offset || 0);
     const i = lyricIndex(lines, at);
@@ -2579,7 +2688,7 @@ function paint() {
     $$('.stage .tcur').forEach(c => { c.textContent = fmt(time); });
   }
   if (stage) {
-    if (!concertUI) $$('.wave', stage.el).forEach(w => paintWave(w, p));
+    if (!concertUI) { $$('.wave', stage.el).forEach(w => paintWave(w, p)); $$('.sbar', stage.el).forEach(b => setBar($('.bar i', b), $('.knob', b), p)); }
   }
   if (lyricsShown()) { paintLyrics(time); if (settings.imLyrics) paintWords(time - (lyr.offset || 0)); }
 }
@@ -2774,7 +2883,13 @@ function bindWave(w) {
   });
 }
 
-const waveHTML = () => `<div class="wave" role="slider" aria-label="Seek" tabindex="0"></div>`;
+// Phones can show a plain bar in place of the waveform (Settings › Theme › Duration)
+const plainBar = () => NATIVE && settings.duration === 'bar';
+const waveHTML = () => (plainBar() ? '<div class="seek sbar" role="slider" aria-label="Seek" tabindex="0"><div class="bar"><i></i></div><div class="knob"></div></div>' : `<div class="wave" role="slider" aria-label="Seek" tabindex="0"></div>`);
+const wireSeek = (root, t, grow) => {
+  $$('.wave', root).forEach(w => { bindWave(w); fillWave(w, t, grow); });
+  $$('.sbar', root).forEach(bindSeek);
+};
 const ctrlsHTML = (s, modes = false) => `${modes ? modeHTML('s', 'shuffle') : ''}<button class="ib" data-s="prev" aria-label="Previous">${icon.prev()}</button>${ppHTML('data-s="toggle"', s)}<button class="ib" data-s="next" aria-label="Next">${icon.next()}</button>${modes ? modeHTML('s', 'repeat') : ''}`;
 
 // ---------- shuffle and repeat ----------
@@ -2858,7 +2973,7 @@ const offLabel = v => (v ? `Timing ${v > 0 ? '+' : ''}${v.toFixed(1)} s` : 'Timi
 
 const sourceText = r => {
   if (!r?.source) return '';
-  if (r.source === 'saved') return `Saved in Folio Engine · ${r.synced ? 'synced' : 'plain'} · ${r.from === 'lrclib' ? 'from LRCLIB' : r.from === 'paste' ? 'pasted' : 'from a .lrc file'}`;
+  if (r.source === 'saved') return `Saved by you · ${r.synced ? 'synced' : 'plain'} · ${r.from === 'lrclib' ? 'from LRCLIB' : r.from === 'paste' ? 'pasted' : 'from a .lrc file'}`;
   return r.source === 'lrc' ? `From the .lrc file next to the song · ${r.synced ? 'synced' : 'plain'}` : `From the file's tags · ${r.synced ? 'synced' : 'plain'}`;
 };
 
@@ -3244,7 +3359,7 @@ function wireStage(grow = true) {
     }
     lyricClick(e);
   };
-  $$('.wave', stage.pane).forEach(w => { bindWave(w); fillWave(w, stage.track, grow); });
+  wireSeek(stage.pane, stage.track, grow);
   hydrateCovers(stage.pane);
   syncPP();
   lastSec = -1;
@@ -3352,10 +3467,10 @@ async function openEngineList(kind) {
   const rowsFor = async () => {
     if (kind === 'lyrics') return (await allSaved()).sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0)).map(e => ({ key: e.key, t: e.title, m: `${e.artist} · ${e.synced ? 'synced' : 'plain'} · ${e.source === 'lrclib' ? 'from LRCLIB' : e.source === 'paste' ? 'pasted' : 'imported'}`, act: 'Remove', info: e }));
     if (kind === 'hidden') return (await hiddenList()).map(e => ({ key: e.key, t: e.title || 'Unknown song', m: `${e.artist || ''}${e.inFile ? ' · lyrics in the file, hidden' : ''}`, act: 'Show again' }));
-    return [...lib.edits.keys()].map(id => lib.tracks.get(id)).filter(Boolean).map(tr => ({ key: tr.id, t: tr.title, m: `${tr.artist} · ${tr.album}`, act: 'Back to file’s tags' }));
+    return [...new Set([...lib.edits.keys(), ...lib.before.keys()])].map(id => lib.tracks.get(id)).filter(Boolean).map(tr => ({ key: tr.id, t: tr.title, m: `${tr.artist} · ${tr.album}${lib.edits.has(tr.id) ? ' · not in the file yet' : ''}`, act: lib.edits.has(tr.id) ? 'Undo' : 'Old tags back' }));
   };
   const title = { lyrics: 'Saved lyrics', hidden: 'Removed lyrics', tags: 'Tag editor' }[kind];
-  const note = { lyrics: 'Found, pasted or imported. Removing one also stops it being looked up again on its own.', hidden: 'Songs whose lyrics you removed. Show again brings back the file’s own lyrics, or lets Folio look them up.', tags: 'Songs with tags you changed. Going back shows the tags inside the file again.' }[kind];
+  const note = { lyrics: 'Found, pasted or imported. Removing one also stops it being looked up again on its own.', hidden: 'Songs whose lyrics you removed. Show again brings back the file’s own lyrics, or lets Folio look them up.', tags: 'Songs with tags you changed. Undo drops a change that is not in the file yet; Old tags back writes the tags the file had before into it again (covers stay).' }[kind];
   const { el } = panel(`<div class="eyebrow">Folio Engine</div><h2 class="s">${title}</h2><p class="m">${note}</p><div class="englist" data-list></div><div class="foot"><span class="sp"></span><button class="textlink" data-close>Close</button></div>`, 'plpanel');
   let rows = [];
   const draw = async () => {
@@ -3369,7 +3484,11 @@ async function openEngineList(kind) {
     const r = rows[+b.dataset.row];
     if (kind === 'lyrics') await dropByKey(r.key, r.info);
     if (kind === 'hidden') await unhide(r.key);
-    if (kind === 'tags') { await resetTagEdit([r.key]); afterTagChange(); }
+    if (kind === 'tags') {
+      if (lib.edits.has(r.key)) await resetTagEdit([r.key]);
+      else { await saveTagEdit([r.key], lib.before.get(r.key)); await forgetBefore(r.key); intoFiles([r.key], 'Old tags are back'); }
+      afterTagChange([r.key]);
+    }
     sfx('tap');
     await draw();
     refreshEngineRows();
@@ -3452,20 +3571,27 @@ function toggleIm() {
 }
 
 // ---------- removing lyrics ----------
-// Lyrics that were found, pasted or loaded are deleted; lyrics inside the file or in a .lrc next to it are hidden,
-// because Folio Engine does not change your files. Either way the song is not looked up again on its own.
+// They leave Folio Engine and the song's own file; a .lrc next to it is only hidden. The text is kept, so Undo and
+// Settings › Removed lyrics can bring it back. The song is not looked up again on its own.
 async function removeSongLyrics() {
   const t = stage?.track;
   if (!t) return;
   const before = await dropLyrics(t);
   sfx('tap');
-  toast('Lyrics removed', 'Undo', async () => { await undoDrop(t, before); if (stage?.track.id === t.id) refreshLyrics(false); });
+  const own = t.lyrics && t.lyricsSrc === 'tags';
+  toast('Lyrics removed', 'Undo', async () => {
+    await undoDrop(t, before);
+    if (stage?.track.id === t.id) refreshLyrics(false);
+    if (own && !t.lyrics) intoFiles([t.id], 'Lyrics are back');
+  });
   if (stage?.track.id === t.id) refreshLyrics(false);
+  // the song is open now, so its file is changed once the player lets go of it; permission is asked for here
+  if (own && !files.cannot(t) && (await files.allow([t]).catch(() => false))) files.write([t.id]);
 }
 
 // ---------- tag editor ----------
-// By hand, or filled from MusicBrainz. Changes are kept by Folio Engine over the file's own tags;
-// the audio files are not rewritten.
+// By hand, or filled from the catalogues in online.js. A change shows everywhere at once and is then written
+// into the song's own file (files.js), so other players and other devices see it too.
 function openTagEditor(ids) {
   ids = ids.filter(id => lib.tracks.has(id));
   if (!ids.length) return;
@@ -3487,10 +3613,10 @@ function openTagEditor(ids) {
         ${!many && album && album.tracks.length > 1 ? `<label class="tcheck"><input type="checkbox" data-whole checked><span>Use album, album artist, year and cover for all ${album.tracks.length} songs of this album</span></label>` : ''}
       </div>
     </div>
-    <div class="tfind"><button class="btn ghost sm" data-tfind>${icon.search(16)}Find tags online</button><span class="m">From MusicBrainz, by title, artist and length</span></div>
+    <div class="tfind"><button class="btn ghost sm" data-tfind>${icon.search(16)}Find tags online</button><span class="m">Compares iTunes, MusicBrainz and LRCLIB by title, artist and length</span></div>
     <div class="tresults" data-tresults></div>
-    <p class="tnote">Saved in Folio Engine on this device and shown everywhere in FolioPlayer. The music files themselves are not changed.</p>
-    <div class="foot">${ids.some(id => lib.edits.has(id)) ? '<button class="textlink" data-treset>Back to the file’s tags</button>' : ''}<span class="sp"></span><button class="textlink" data-close>Cancel</button><button class="btn sm" data-tsave>Save</button></div>`, 'plpanel tagpanel');
+    <p class="tnote">${fileNote(ids)}</p>
+    <div class="foot">${ids.some(id => lib.edits.has(id)) ? '<button class="textlink" data-treset>Undo changes not in the file yet</button>' : ''}<span class="sp"></span><button class="textlink" data-close>Cancel</button><button class="btn sm" data-tsave>Save</button></div>`, 'plpanel tagpanel');
   hydrateCovers(el);
   const val = k => $(`[data-tag="${k}"]`, el)?.value;
   const showCover = blob => { const u = URL.createObjectURL(blob); $('.tcover', el).innerHTML = `<div class="cover plc"><img src="${esc(u)}" alt="" class="ready now"></div>`; setTimeout(() => URL.revokeObjectURL(u), 60000); };
@@ -3509,11 +3635,15 @@ function openTagEditor(ids) {
       const box = $('[data-tresults]', el);
       fb.disabled = true;
       box.innerHTML = `<div class="skel-lines"><span class="skel"></span><span class="skel"></span><span class="skel" style="width:70%"></span></div>`;
-      try {
-        found = await findRecordings({ title: many ? first.title : val('title'), artist: many ? first.artist : val('artist'), duration: first.duration });
-        box.innerHTML = found.length ? found.map((r, i) => `<button class="tres" data-tmb="${i}"><span class="tt"><span>${esc(r.album)}</span><small>${esc(r.title)} · ${esc(r.artist)}${r.year ? ' · ' + esc(r.year) : ''}${r.diff != null ? ` · ${r.diff < 2 ? 'same length' : Math.round(r.diff) + ' s apart'}` : ''}</small></span><span class="m">Use</span></button>`).join('')
-          : `<p class="m">MusicBrainz has nothing that matches. Check the title and artist, then try again.</p>`;
-      } catch { box.innerHTML = `<p class="m">MusicBrainz did not answer. It allows one request a second; try again in a moment.</p>`; }
+      const song = { title: many ? first.title : val('title'), artist: many ? first.artist : val('artist'), album: val('album'), duration: first.duration };
+      const show = (list, asking) => {
+        if (!el.isConnected || $('.tres.on', box)) return;      // one was picked already: the list stays as it is
+        found = list;
+        box.innerHTML = list.map((r, i) => `<button class="tres" data-tmb="${i}"><span class="tt"><span>${esc(r.album)}${r.best ? '<i class="tbest">Best match</i>' : ''}</span><small>${esc(r.title)} · ${esc(r.artist)}${r.year ? ' · ' + esc(r.year) : ''}${r.diff != null ? ` · ${r.diff < 2 ? 'same length' : Math.round(r.diff) + ' s apart'}` : ''}</small><small class="tfrom">${esc(r.from.join(' + '))}</small></span><span class="m">Use</span></button>`).join('')
+          + (asking ? '<p class="m">Still asking…</p>' : list.length ? '' : '<p class="m">Nobody knows a song like this. Check the title and artist above, then try again.</p>');
+      };
+      try { show(await findRecordings(song, (l, left) => { if (left) show(l, left); }), 0); }
+      catch { box.innerHTML = `<p class="m">None of the catalogues answered. Try again in a moment.</p>`; }
       fb.disabled = false;
       return;
     }
@@ -3525,35 +3655,86 @@ function openTagEditor(ids) {
       set('album', r.album); set('albumArtist', r.albumArtist); set('year', r.year);
       $$('.tres', el).forEach(b => b.classList.toggle('on', b === pk));
       sfx('tap');
-      const c = await releaseCover(r.releaseId, r.groupId).catch(() => null);
-      if (c) { newCover = c; showCover(c); }
+      const c = await releaseCover(r).catch(() => null);
+      if (c && pk.classList.contains('on')) { newCover = c; showCover(c); }
       return;
     }
     if (e.target.closest('[data-treset]')) {
       await resetTagEdit(many ? ids : [ids[0]]);
-      sfx('done'); toast('Back to the tags in the file'); close(); afterTagChange();
+      sfx('done'); toast('Back to the tags in the file'); close(); afterTagChange(ids);
       return;
     }
     if (e.target.closest('[data-tsave]')) {
       const albumFields = { album: val('album'), albumArtist: val('albumArtist'), year: val('year') };
       if (!albumFields.album?.trim()) { toast('An album needs a name.'); return; }
       const whole = many || $('[data-whole]', el)?.checked;
+      const sb = e.target.closest('[data-tsave]');
+      sb.disabled = true;
       try {
+        const touched = whole ? [...new Set([...ids, ...(many ? [] : albumIds)])] : [ids[0]];
         if (!many) await saveTagEdit([ids[0]], { title: val('title') || first.title, artist: val('artist') || first.artist, track: val('track'), disc: val('disc'), ...(whole ? {} : albumFields) }, whole ? null : newCover);
         if (whole) await saveTagEdit(many ? ids : albumIds, albumFields, newCover);
-        sfx('done'); toast('Tags saved'); close(); afterTagChange();
-      } catch { sfx('error'); toast('The tags could not be saved.'); }
+        sfx('done'); close(); afterTagChange(touched);
+        intoFiles(touched, 'Tags saved');
+      } catch (err) { console.warn('[tags]', err); sb.disabled = false; sfx('error'); toast('The tags could not be saved.'); }
     }
   });
 }
-// Everything that shows a song picks up the change
-function afterTagChange() {
+// Everything that shows a song picks up the change: the page, the bar, Now Playing, ImConcert, Up next, and
+// the notification. The bar used to keep the old name until FolioPlayer was opened again, because it only
+// looks when the song itself changes.
+function afterTagChange(ids = []) {
   refreshView();
+  lastTrackId = null;
   updateDock(true);
-  if (stage) { const t = player.current(); if (t) { stage.track = t; swapPane({ travel: false }); } }
+  fillConcertBar();
+  drawQueue();
+  refreshInfo(ids);
+  if (stage) { const t = player.current(); if (t) { stage.track = t; swapPane({ travel: false }); if (stage.under) stage.under._track = null; } }
 }
 
-// The artist page's photo: choose one, or go back to Wikipedia's
+// ---------- into the song's own file ----------
+const fileNote = ids => {
+  const why = files.cannot(lib.tracks.get(ids[0]));
+  if (why === 'format') return 'This format has no place for tags, so the change is kept in Folio Engine on this device.';
+  if (why) return 'FolioPlayer has no lasting access to this file, so the change is kept in Folio Engine on this device.';
+  return ids.includes(player.current()?.id) ? 'Written into the file itself, so other players see it too. This song is open now: it is written when the song changes or is closed.' : 'Written into the file itself, so other players see it too. The sound is not touched.';
+};
+// Called right after a press on Save: the browser or Android only asks for permission then
+async function intoFiles(ids, said) {
+  const tracks = await files.changed(ids.map(id => lib.tracks.get(id)).filter(Boolean)), able = tracks.filter(t => !files.cannot(t));
+  if (!tracks.length) { toast(said); return; }
+  if (!able.length) { toast(`${said} in Folio Engine`); return; }
+  let ok = false;
+  try { ok = await files.allow(able); } catch (err) { console.warn('[files]', err); }
+  if (!ok) { toast(`${said} in Folio Engine only. The ${able.length > 1 ? 'files were' : 'file was'} not changed`, 'Allow', () => intoFiles(ids, said)); refreshEngineRows(); return; }
+  if (able.length > 3) toast(`Writing ${plural(able.length, 'file')}…`);
+  tellFiles(await files.write(able.map(t => t.id)), said);
+}
+function tellFiles(r, said) {
+  const n = r.done.length;
+  refreshEngineRows();
+  if (r.failed.length) { const [t, why] = r.failed[0]; sfx('error'); toast(`${r.failed.length === 1 ? `${t.title} was not changed` : `${plural(r.failed.length, 'file')} not changed`}: ${why}. The change stays in Folio Engine`, null, null, { wait: true }); }
+  else if (r.playing.length) toast(`${said}. ${n ? `${plural(n, 'file')} written; the song playing now follows` : 'It goes into the file'} when the song changes or is closed`);
+  else if (n) toast(n > 1 ? `${said} in ${plural(n, 'file')}` : `${said} in the file`);
+}
+// The player let go of a song: what was waiting for its file is written now
+const filesLater = () => files.writeLater(r => {
+  refreshEngineRows();
+  if (r.failed.length) tellFiles(r, '');
+  else toast(r.done.length === 1 ? `${r.done[0].title}: changes are in the file now` : `Changes are in ${plural(r.done.length, 'file')} now`, null, null, { wait: true });
+});
+player.addEventListener('track', filesLater);
+// Everything that still lives only in Folio Engine, written in one go (Settings)
+async function writeWaiting(b) {
+  const list = await files.waiting();
+  if (!list.length) { refreshEngineRows(); return; }
+  b.disabled = true;
+  await intoFiles(list.map(t => t.id), 'Changes saved');
+  b.disabled = false;
+}
+
+// The artist page's photo: choose one, or go back to the one found online
 async function openArtistPhoto(name) {
   const b = $('[data-aphotoset]')?.getBoundingClientRect();
   const has = (await cachedArtist(name).catch(() => null))?.ownPhoto;
@@ -3566,7 +3747,7 @@ async function openArtistPhoto(name) {
   if (!has) { choose(); return; }
   openMenu(b ? b.left : 200, b ? b.bottom + 6 : 200, [
     { label: 'Choose a photo…', icon: icon.image(16), run: choose },
-    { label: 'Use the photo from Wikipedia', icon: icon.artists(16), run: async () => { await setArtistPhoto(name, null); refreshView(); } },
+    { label: 'Use the photo found online', icon: icon.artists(16), run: async () => { await setArtistPhoto(name, null); refreshView(); } },
   ]);
 }
 
@@ -3599,7 +3780,7 @@ function trDownloadWatch(on) {
   if (on && !trDl) {
     const pair = `${langName(lyr.src || 'en')} and ${langName(effTarget() || 'en')}`;
     trDl = { pair, base: null, mb: 0, timer: 0 };
-    toast(`Downloading ${pair} for translation. This happens once per language (about 30 MB each); after that it works offline`);
+    toast(`Downloading ${pair} for translation. This happens once per language (about 30 MB each); after that it works offline`, null, null, { wait: true });
     const poll = async () => {
       if (!trDl || !P?.downloadedBytes) return;
       try {
@@ -3616,7 +3797,7 @@ function trDownloadWatch(on) {
     const pair = trDl.pair;
     trDl = null;
     sfx('done');
-    toast(`${pair} downloaded. Translating now`);
+    toast(`${pair} downloaded. Translating now`, null, null, { wait: true });
   }
 }
 const onTrProgress = loaded => {
@@ -3797,6 +3978,7 @@ function setImmersive(on, quiet = false) {
 // Now Playing and Lyrics: the new layout is laid under the old one, the artwork travels to its
 // new place and size, and the rest cross-fades.
 const SHARED = ['.art .cover']; // only the artwork travels; everything else cross-fades in place
+const SONG_PARTS = '.art, .info > :not(.ctrls):not(.np-actions), .col, .lyrics-foot > .wave, .lyrics-foot > .sbar, .lyrics-foot > .clock';
 function swapPane({ travel = true } = {}) {
   if (!stage) return;
   stage.intro?.progress(1);
@@ -3814,8 +3996,14 @@ function swapPane({ travel = true } = {}) {
   stage.pane = pane;
   wireStage(!travel);
   if (!travel) {
-    // the new song fades in over the old one, which stays as it is until covered: no moment of empty page
-    gsap.fromTo(pane, { autoAlpha: 0 }, { autoAlpha: 1, duration: 0.4, ease: 'power2.out', onComplete: () => old.remove() });
+    // Next and Previous: the picture, the words and the waveform of the last song fade out, then the new ones
+    // fade in. The buttons stay as they are and can be pressed all the way through (the new page lies over
+    // the old one from the start, still see-through). Only opacity moves, so it runs on the compositor.
+    if (!Element.prototype.animate) { old.remove(); return; }
+    const OUT = 150, IN = 320;
+    for (const x of $$(SONG_PARTS, old)) x.animate([{ opacity: 1 }, { opacity: 0 }], { duration: OUT, easing: CSS_EASE.drift, fill: 'forwards' });
+    for (const x of $$(SONG_PARTS, pane)) x.animate([{ opacity: 0 }, { opacity: 1 }], { duration: IN, delay: OUT, easing: CSS_EASE.drift, fill: 'backwards' });
+    pane.animate([{ opacity: 0 }, { opacity: 0 }], { duration: OUT }).finished.then(() => old.remove(), () => old.remove());
     return;
   }
   // "Lift": the artwork travels and resizes; what was there lifts up and away;
@@ -4041,7 +4229,7 @@ function refreshStageTrack() {
     const prime = () => {
       if (!stage || stage.under !== under || stage.track.id !== id || under._track === id) return;
       under.innerHTML = stageInner('now');
-      $$('.wave', under).forEach(w => { bindWave(w); fillWave(w, t, false); });
+      wireSeek(under, t, false);
       hydrateCovers(under);
       under._track = id;
       paintModes();
@@ -4249,7 +4437,9 @@ function closeConcert() {
   concertUI = null;
   removeEventListener('resize', placeVenuePill);
   if (stage) { stage.el.style.visibility = ''; resetLyricViews(); lastSec = -1; paint(); }
-  const later = () => { if (!exiting && audio.state.concert) setTimeout(() => toast(`ImConcert on · ${venueName(audio.state.concert)}`, 'Turn off', () => setConcert(null)), 350); };
+  // said once the page has stepped aside, unless something else was pressed and answered in the meantime
+  const said = toastCount;
+  const later = () => { if (!exiting && audio.state.concert) setTimeout(() => toastCount === said && toast(`ImConcert on · ${venueName(audio.state.concert)}`, 'Turn off', () => setConcert(null)), 350); };
   if (isMobile.matches && !stage) { sceneClose(el); later(); return; }
   intro?.progress(1);
   landFlights();
@@ -4633,6 +4823,7 @@ function engModule(id, name, desc, rows) {
 }
 function eqLine() { const st = audio.state; return st.eqOn ? `${presetName(st.preset)} · on` : 'Off · songs play exactly as they are'; }
 function concertLine() { return audio.state.concert ? `${venueName(audio.state.concert)} · on` : 'Off'; }
+const tagCount = () => { const n = new Set([...(lib.edits?.keys() || []), ...(lib.before?.keys() || [])]).size; return n ? `${plural(n, 'song')} with your own tags` : 'No changes yet'; };
 function engineModules() {
   return [
     engModule('transcript', 'FolioTranscript', 'Lyrics: saved, removed, synced and translated', `
@@ -4651,9 +4842,10 @@ function engineModules() {
     engModule('snl', 'FolioSnL', 'Space and Live, together as ImConcert', `
       <div class="set"><div class="grow"><div class="t">ImConcert</div><div class="m" data-concertline>${esc(concertLine())}</div></div><span data-concertbtns>${concertBtns()}</span></div>`),
     engModule('library', 'FolioLibrary', 'Tags, listening history and artist info', `
-      <div class="set"><div class="grow"><div class="t">Tag editor</div><div class="m" data-tagcount>${lib.edits?.size ? `${plural(lib.edits.size, 'song')} with your own tags` : 'No changes yet'}</div></div><button class="btn ghost sm" data-eng="tags">Manage</button></div>
+      <div class="set" data-filing hidden><div class="grow"><div class="t">Not in the files yet</div><div class="m" data-filingcount></div></div><button class="btn sm" data-writeall>Write to files</button></div>
+      <div class="set"><div class="grow"><div class="t">Tag editor</div><div class="m" data-tagcount>${tagCount()}</div></div><button class="btn ghost sm" data-eng="tags">Manage</button></div>
       <div class="set"><div class="grow"><div class="t">Listening history</div><div class="m" data-playcount>Counting…</div></div><a class="btn ghost sm" href="#/yourself">Yourself</a><button class="btn ghost sm" data-eng="history">Clear</button></div>
-      <div class="set"><div class="grow"><div class="t">Artist info</div><div class="m">Photo and introduction from MusicBrainz and Wikipedia</div></div>${toggleBtn('artistInfo', settings.artistInfo)}</div>`),
+      <div class="set"><div class="grow"><div class="t">Artist info</div><div class="m">Photo from TheAudioDB, introduction from Wikipedia</div></div>${toggleBtn('artistInfo', settings.artistInfo)}</div>`),
   ].join('');
 }
 function concertBtns() {
@@ -4724,7 +4916,7 @@ const lyRO = typeof ResizeObserver === 'function' ? new ResizeObserver(es => {
 }) : null;
 const lv = vp => vp._ly || (lyRO?.observe(vp), vp._ly = { idx: -2, snap: true, free: false, y: 0, timer: 0 });
 function resetLyricViews(snap = true) { for (const vp of lyricViewports()) { const v = lv(vp); v.idx = -2; if (snap) v.snap = true; } }
-const RETURN_AFTER = 2000;     // a view let go by scrolling follows the song again 2 s after the last touch or wheel
+const RETURN_AFTER = 1000;     // a view let go by scrolling follows the song again 1 s after the last touch or wheel
 const lineMid = el => el.offsetTop + el.offsetHeight / 2;
 const centreOf = (vp, el) => Math.round(vp.clientHeight / 2 - lineMid(el));
 // how far the list may move: any line can be brought to the middle, no further
@@ -5049,7 +5241,7 @@ function stageGestures(el) {
 // ---------- Up next ----------
 let queuePanel = null;
 const QUEUE_STEP = 40;
-let queueShown = QUEUE_STEP;
+let queueShown = QUEUE_STEP, pastShown = QUEUE_STEP, queueAt = '';
 function openQueue() {
   const { el } = panel(`<div class="grab"></div>
     <div class="eyebrow">Up next</div>
@@ -5057,7 +5249,7 @@ function openQueue() {
     <div class="q"></div>
     <div class="foot"><button class="textlink" data-clear>Clear up next</button><button class="textlink" data-close>Close</button></div>`, 'queue');
   queuePanel = el;
-  queueShown = QUEUE_STEP;
+  queueShown = pastShown = QUEUE_STEP; queueAt = '';
   drawQueue();
   el.addEventListener('click', e => {
     const rm = e.target.closest('[data-rm]');
@@ -5065,6 +5257,7 @@ function openQueue() {
     const go = e.target.closest('[data-go]');
     if (go) { sfx('play'); jumpTo(+go.dataset.go); return; }
     if (e.target.closest('[data-clear]')) { sfx('tap'); clearUpNext(); }
+    if (e.target.closest('[data-qpast]')) { sfx('tap'); const q = $('.q', el), h = q.scrollHeight - q.scrollTop; pastShown += QUEUE_STEP; drawQueue(); q.scrollTop = q.scrollHeight - h; return; }
     if (e.target.closest('[data-qmore]')) { sfx('tap'); queueShown += QUEUE_STEP; drawQueue(); }
   });
 }
@@ -5074,10 +5267,14 @@ function drawQueue() {
   if (!el?.isConnected) { queuePanel = null; return; }
   const q = $('.q', el);
   const cur = player.current();
+  // The whole queue stays in view: songs before this one are dimmed (played), the one playing and the one right
+  // after it are not, and the ones further on are dimmed until it is their turn.
+  const soon = upNextIndex();
   const item = (t, i, now) => {
+    const past = i < player.index;
     const a = lib.albumMap.get(t.albumKey);
-    return `<div class="qi${now ? ' now' : ''}" data-qi="${i}">
-      ${now ? '' : `<span class="qh" aria-label="Drag to reorder">${icon.grip()}</span>`}
+    return `<div class="qi${now ? ' now' : past ? ' past' : ''}${now || i === soon ? '' : ' dim'}" data-qi="${i}">
+      ${now || past ? '<span class="qh still"></span>' : `<span class="qh" aria-label="Drag to reorder">${icon.grip()}</span>`}
       <button class="qt" ${now ? '' : `data-go="${i}"`}>${cover(a)}<span class="tt"><span>${esc(t.title)}</span><small>${esc(t.artist)}</small></span></button>
       ${now ? '<span class="qnow">Playing</span>' : `<button class="ib" data-rm="${i}" aria-label="Remove">${icon.x()}</button>`}
     </div>`;
@@ -5087,19 +5284,30 @@ function drawQueue() {
   const left = player.queue.length - player.index - 1;
   const shown = Math.min(left, queueShown);
   const upcoming = player.queue.slice(player.index + 1, player.index + 1 + shown).map((id, k) => [lib.tracks.get(id), player.index + 1 + k]).filter(([t]) => t);
-  q.innerHTML = (cur ? item(cur, player.index, true) : '')
+  const from = Math.max(0, player.index - pastShown);
+  const past = player.queue.slice(from, Math.max(0, player.index)).map((id, k) => [lib.tracks.get(id), from + k]).filter(([t]) => t);
+  const top = q.scrollTop;
+  q.innerHTML = (from > 0 ? `<button class="textlink qmore" data-qpast>Show ${Math.min(QUEUE_STEP, from)} earlier</button>` : '')
+    + past.map(([t, i]) => item(t, i, false)).join('')
+    + (cur ? item(cur, player.index, true) : '')
     + (upcoming.length ? upcoming.map(([t, i]) => item(t, i, false)).join('') : '<p class="hint">Nothing after this song. Use the queue button on any song to add it.</p>')
     + (left > shown ? `<button class="textlink qmore" data-qmore>Show ${Math.min(QUEUE_STEP, left - shown)} more · ${plural(left, 'song')} in all</button>` : '');
   hydrateCovers(q);
+  // opened, or on to another song: the song playing now sits near the top with the last one just above it
+  if (queueAt !== player.index + '|' + cur?.id) {
+    queueAt = player.index + '|' + cur?.id;
+    const now = $('.qi.now', q), prev = now?.previousElementSibling;
+    q.scrollTop = now ? now.offsetTop - q.offsetTop - (prev ? prev.offsetHeight + 4 : 0) : 0;
+  } else q.scrollTop = top;
   // drag a handle to reorder
-  for (const h of $$('.qh', q)) {
+  for (const h of $$('.qh:not(.still)', q)) {
     const row = h.closest('.qi');
     drag(h, {
       onStart: axis => axis === 'y',
       onMove: (dx, dy) => { gsap.set(row, { y: dy, zIndex: 2, boxShadow: '0 8px 24px rgba(0,0,0,.35)' }); },
       onEnd: (dx, dy) => {
         const from = +row.dataset.qi;
-        const rows = $$('.qi:not(.now)', q);
+        const rows = $$('.qi:not(.now):not(.past)', q);
         const hgt = row.offsetHeight || 60;
         const steps = Math.round(dy / hgt);
         const pos = rows.indexOf(row);
@@ -5111,6 +5319,7 @@ function drawQueue() {
   }
 }
 player.addEventListener('queue', drawQueue);
+player.addEventListener('modes', drawQueue);
 player.addEventListener('track', drawQueue);
 
 // ---------- phone search: a full screen of its own ----------
@@ -5213,23 +5422,23 @@ function openFind(t, mode = 'search') {
     <label class="search big">${icon.search()}<input value="${esc(t.title + '  ' + t.artist)}" aria-label="Title and artist" spellcheck="false"></label>
     <div class="hint">${icon.globe()}Only title, artist and length leave this device</div>
     <div class="results"></div>
-    <div class="paste" hidden><textarea spellcheck="false" placeholder="Paste lyrics. Lines like [01:23.45] make them synced."></textarea><button class="btn sm" data-savepaste>Save to Folio</button></div>
+    <div class="paste" hidden><textarea spellcheck="false" placeholder="Paste lyrics. Lines like [01:23.45] make them synced."></textarea><button class="btn sm" data-savepaste>Save</button></div>
     <div class="foot"><button class="textlink" data-pastemode>Paste lyrics</button><button class="textlink" data-lrc>Load a .lrc file</button>${stage?.track.id === t.id && lyr.lyrics ? '<button class="textlink danger" data-dropl>Remove lyrics</button>' : ''}<span class="sp"></span><button class="textlink" data-close>Close</button></div>`, 'find');
   const input = $('input', el), out = $('.results', el);
   let found = [];
   const saved = async (raw, source, ref) => {
     await saveLyrics(t, raw, source, ref);
     sfx('done');
-    toast('Saved in Folio Engine');
     close();
     if (stage?.track.id === t.id) refreshLyrics(false);
+    intoFiles([t.id], 'Lyrics saved');
   };
   const draw = () => {
     out.innerHTML = found.length ? found.map((r, i) => `<div class="hit${i === 0 ? ' first' : ''}">
         <div class="hrow"><span class="ht">${esc(r.title)}</span><span class="tag${r.synced ? ' on' : ''}">${r.synced ? 'Synced' : 'Plain'}</span></div>
         <div class="hm">${esc(r.artist)}${r.album ? ' · ' + esc(r.album) : ''} · <span class="mo">${fmt(r.duration)}</span> <span class="${Math.abs(r.diff ?? 99) <= 2 ? 'same' : ''}">${r.diff == null ? '' : Math.abs(r.diff) <= 2 ? 'Same length' : (r.diff > 0 ? '+' : '') + r.diff + ' s'}</span></div>
         <div class="hp" data-pv="${i}">${preview(r.raw).map(esc).join('<br>')}</div>
-        <div class="ha"><button class="btn ${i === 0 ? '' : 'ghost '}sm" data-pick="${i}">${i === 0 ? 'Save to Folio' : 'Preview'}</button></div>
+        <div class="ha"><button class="btn ${i === 0 ? '' : 'ghost '}sm" data-pick="${i}">${i === 0 ? 'Save' : 'Preview'}</button></div>
       </div>`).join('') : '';
     gsap.from($$('.hit', out), { autoAlpha: 0, y: 10, stagger: 0.05, duration: 0.6 });
   };
@@ -5252,7 +5461,7 @@ function openFind(t, mode = 'search') {
         const pv = pick.closest('.hit')?.querySelector('[data-pv]');
         if (!pv) return;
         pv.innerHTML = r.raw.replace(/\[[^\]]*\]/g, '').split('\n').map(l => l.trim()).filter(Boolean).slice(0, 10).map(esc).join('<br>');
-        pick.textContent = 'Save to Folio';
+        pick.textContent = 'Save';
         sfx('tap');
       } else saved(r.raw, 'lrclib', r.id);
     }
@@ -5522,8 +5731,9 @@ async function startApp() {
   if (lib.songs.some(t => /[\u4e00-\u9fff]/.test(t.title + t.artist + t.album))) {
     dictionaryCached().then(ok => ok && (window.requestIdleCallback || setTimeout)(() => loadTokenizer().then(() => setSearchRomanizer(romanizeText)).catch(() => {}), { timeout: 4000 }));
   }
-  if (lib.root && folderState === 'granted') backgroundScan();
-  if (folderState === 'session') setTimeout(() => toast(`Firefox needs ${lib.rootName} chosen again before songs play`, 'Choose', chooseAgain), 1400);
+  if (lib.root && folderState === 'granted') backgroundScan().then(filesLater);
+  files.finishCutOff().then(left => left && toast('A change to a song was cut off last time. FolioPlayer can finish it', 'Finish', () => files.finishCutOff(true).then(l => toast(l ? 'Not finished. The song may not play until it is' : 'Finished. The song is whole again')), { wait: true }));
+  if (folderState === 'session') setTimeout(() => toast(`Firefox needs ${lib.rootName} chosen again before songs play`, 'Choose', chooseAgain, { wait: true }), 1400);
 }
 
 async function boot() {
@@ -5538,7 +5748,7 @@ async function boot() {
       if (!hadController) return;
       // the download page has nothing to lose, so it simply reloads; the player asks first
       if (!appStarted) location.reload();
-      else toast('A new version of FolioPlayer is ready.', 'Reload', () => location.reload());
+      else toast('A new version of FolioPlayer is ready.', 'Reload', () => location.reload(), { wait: true });
     }, { once: true });
   }
   Object.assign(settings, (await db.get('kv', 'settings').catch(() => null)) || {});
